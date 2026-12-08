@@ -5,6 +5,7 @@ import 'package:foodlink/screens/auth_screen.dart';
 import 'package:foodlink/screens/dashboard_screen.dart';
 import 'package:foodlink/screens/add_donation_screen.dart';
 import 'package:foodlink/screens/role_selection_screen.dart';
+import 'package:foodlink/state/donor_state.dart';
 import 'package:foodlink/screens/welcome_screen.dart';
 
 void main() {
@@ -40,28 +41,47 @@ void main() {
       expect(find.text('$role Dashboard'), findsOneWidget);
       await tester.tap(find.byTooltip('Back to welcome'));
       await tester.pumpAndSettle();
+      // Phase 1: the Donor dashboard asks for logout confirmation.
+      if (role == 'Donor') {
+        await tester.tap(find.text('Log Out'));
+        await tester.pumpAndSettle();
+      }
       expect(find.text('Get Started'), findsOneWidget);
     });
   }
 
-  testWidgets('donor form shows its preview result', (tester) async {
+  // Updated for Phase 1: the donor form now really creates a donation
+  // (the old test asserted the preview message "Nothing was saved").
+  testWidgets('donor form creates a donation', (tester) async {
+    // The role-selection test above logs the shared DonorState
+    // singleton out; creating a donation requires a signed-in donor
+    // (DonorState.createDonation throws otherwise), so sign the
+    // sample donor back in first.
+    DonorState.instance.auth.loginAsSampleDonor();
     await tester.pumpWidget(
       const MaterialApp(home: DashboardScreen(role: 'Donor')),
     );
     await tester.tap(find.text('Add Donation'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'Rice');
-    await tester.scrollUntilVisible(
-      find.text('Preview Donation'),
-      200,
-      scrollable: find.byType(Scrollable).last,
-    );
-    await tester.tap(find.text('Preview Donation'));
+    await tester.enterText(find.byType(TextField).at(1), '5');
+    await tester.enterText(find.byType(TextField).at(2), 'F-7, Islamabad');
+    // The form's ListView is the scrollable to drag: picking
+    // `find.byType(Scrollable).last` selects a TextField's internal
+    // scrollable (viewport 72, range 0..0), which can never reveal
+    // the submit button.
+    // The submit button sits below the fold and ListView builds
+    // children lazily, so it is not in the element tree yet: drag
+    // the form's ListView up until the button is built and visible.
+    // (scrollUntilVisible cannot target the ListView's Scrollable:
+    // every TextField inside it has its own internal Scrollable.)
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pumpAndSettle();
-    expect(
-      find.text('UI preview complete. Nothing was saved.'),
-      findsOneWidget,
-    );
+    expect(find.text('Create Donation'), findsOneWidget);
+    await tester.tap(find.text('Create Donation'));
+    await tester.pumpAndSettle();
+    expect(find.text('Donation created.'), findsOneWidget);
+    expect(find.text('Donor Dashboard'), findsOneWidget);
   });
 
   testWidgets('NGO pickup button explains preview behavior', (tester) async {

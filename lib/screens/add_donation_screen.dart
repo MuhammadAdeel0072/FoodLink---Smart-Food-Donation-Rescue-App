@@ -1,62 +1,48 @@
 import 'package:flutter/material.dart';
 
+import '../state/donor_state.dart';
+import 'donor/donation_form.dart';
+
+/// Create donation (SRS FR-06). Donor-only screen; the shared
+/// [DonationForm] holds all SRS fields and validation, and
+/// [DonorState.createDonation] enforces the business rules.
 class AddDonationScreen extends StatelessWidget {
-  const AddDonationScreen({super.key});
+  const AddDonationScreen({super.key, DonorState? state}) : _state = state;
+
+  final DonorState? _state;
+
+  DonorState get _donorState => _state ?? DonorState.instance;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Add Donation')),
-      body: Center(
-        child: SizedBox(
-          width: 440,
-          child: ListView(
-            padding: const EdgeInsets.all(24),
-            children: [
-              const Text(
-                'Share your surplus food',
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              const Text('Form preview only. Donations are not saved.'),
-              const SizedBox(height: 24),
-              const TextField(
-                decoration: InputDecoration(labelText: 'Food name'),
-              ),
-              const SizedBox(height: 16),
-              const TextField(
-                keyboardType: TextInputType.number,
-                decoration: InputDecoration(labelText: 'Quantity (portions)'),
-              ),
-              const SizedBox(height: 16),
-              const TextField(
-                decoration: InputDecoration(labelText: 'Pickup address'),
-              ),
-              const SizedBox(height: 16),
-              const TextField(
-                decoration: InputDecoration(
-                  labelText: 'Safe-use date',
-                  hintText: 'For example: 25 October, 6 PM',
-                ),
-              ),
-              const SizedBox(height: 16),
-              const TextField(
-                maxLines: 3,
-                decoration: InputDecoration(labelText: 'Notes'),
-              ),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('UI preview complete. Nothing was saved.'),
-                  ),
-                ),
-                child: const Text('Preview Donation'),
-              ),
-            ],
-          ),
-        ),
-      ),
+    final state = _donorState;
+    return DonationForm(
+      title: 'Add Donation',
+      submitLabel: 'Create Donation',
+      onSubmit:
+          ({
+            required String foodName,
+            required String category,
+            required double quantity,
+            required String unit,
+            required DateTime safeUseDeadline,
+            required DateTime pickupStart,
+            required DateTime pickupEnd,
+            required String pickupArea,
+            required String notes,
+          }) {
+            state.createDonation(
+              foodName: foodName,
+              category: category,
+              quantity: quantity,
+              unit: unit,
+              safeUseDeadline: safeUseDeadline,
+              pickupStart: pickupStart,
+              pickupEnd: pickupEnd,
+              pickupArea: pickupArea,
+              notes: notes,
+            );
+          },
     );
   }
 }

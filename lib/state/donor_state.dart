@@ -1,0 +1,627 @@
+import 'package:flutter/foundation.dart';
+
+import '../models/donation_history_model.dart';
+import '../models/donation_model.dart';
+import '../models/pickup_request_model.dart';
+import '../models/user_model.dart';
+import '../repositories/donation_repository.dart';
+import '../repositories/local_auth_repository.dart';
+import '../repositories/pickup_request_repository.dart';
+
+/// Central donor state for Phase 1.
+///
+/// Holds the in-memory repositories, the signed-in donor, and the
+/// history log. All SRS business rules live here (not in the UI), so
+/// Phase 2 can keep the same rules behind Firestore repositories.
+///
+/// A single shared instance is used by the app ([instance]); tests
+/// create their own [DonorState] with fresh repositories.
+class DonorState extends ChangeNotifier {
+  DonorState({
+    LocalAuthRepository? auth,
+    DonationRepository? donations,
+    PickupRequestRepository? requests,
+    bool seed = true,
+  }) : auth = auth ?? InMemoryLocalAuthRepository(),
+       donationRepository = donations ?? InMemoryDonationRepository(),
+       requestRepository = requests ?? InMemoryPickupRequestRepository() {
+    if (seed) {
+      _seedSampleData();
+    }
+  }
+
+  static final DonorState instance = DonorState();
+
+  final LocalAuthRepository auth;
+  final DonationRepository donationRepository;
+  final PickupRequestRepository requestRepository;
+
+  final List<DonationHistoryModel> _history = <DonationHistoryModel>[];
+  int _idCounter = 0;
+
+  UserModel? get currentDonor => auth.currentUser;
+
+  /// Re-notify listeners after a change made through a repository
+  /// directly (for example a profile update in [LocalAuthRepository]).
+  void refresh() => notifyListeners();
+
+  List<DonationHistoryModel> get history =>
+      List<DonationHistoryModel>.unmodifiable(_history);
+
+  String _nextId(String prefix) {
+    _idCounter++;
+    return '$prefix-${DateTime.now().millisecondsSinceEpoch}-$_idCounter';
+  }
+
+  void _addHistory({
+    required String donationId,
+    required String donationName,
+    required String eventType,
+    required String description,
+    DateTime? timestamp,
+  }) {
+    _history.add(
+      DonationHistoryModel(
+        id: _nextId('hist'),
+        donationId: donationId,
+        donationName: donationName,
+        eventType: eventType,
+        description: description,
+        timestamp: timestamp ?? DateTime.now(),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Sample data (clearly labelled; in-memory only, dates relative to
+  // DateTime.now() so deadlines are not already expired).
+  // ------------------------------------------------------------------
+
+  void _seedSampleData() {
+    final now = DateTime.now();
+    final donor = auth.loginAsSampleDonor();
+
+    DateTime day(int daysFromNow, int hour, [int minute = 0]) {
+      final base = now.add(Duration(days: daysFromNow));
+      return DateTime(base.year, base.month, base.day, hour, minute);
+    }
+
+    final donations = <DonationModel>[
+      DonationModel(
+        id: 'don-1',
+        donorId: donor.id,
+        donorName: donor.name,
+        foodName: 'Cooked Rice',
+        category: 'Cooked Food',
+        quantity: 10,
+        unit: 'portions',
+        safeUseDeadline: day(1, 18),
+        pickupStart: day(0, 17),
+        pickupEnd: day(0, 19),
+        pickupArea: 'F-7 Markaz, Islamabad',
+        notes: 'Freshly cooked, packed in clean containers.',
+        status: DonationStatus.requested,
+        createdAt: now.subtract(const Duration(hours: 5)),
+        updatedAt: now.subtract(const Duration(hours: 2)),
+      ),
+      DonationModel(
+        id: 'don-2',
+        donorId: donor.id,
+        donorName: donor.name,
+        foodName: 'Fresh Bread',
+        category: 'Bakery',
+        quantity: 25,
+        unit: 'pieces',
+        safeUseDeadline: day(2, 20),
+        pickupStart: day(0, 9),
+        pickupEnd: day(0, 12),
+        pickupArea: 'G-9 Markaz, Islamabad',
+        notes: 'Baked this morning.',
+        status: DonationStatus.available,
+        createdAt: now.subtract(const Duration(hours: 3)),
+        updatedAt: now.subtract(const Duration(hours: 3)),
+      ),
+      DonationModel(
+        id: 'don-3',
+        donorId: donor.id,
+        donorName: donor.name,
+        foodName: 'Vegetable Biryani',
+        category: 'Cooked Food',
+        quantity: 15,
+        unit: 'portions',
+        safeUseDeadline: day(3, 19),
+        pickupStart: day(1, 12),
+        pickupEnd: day(1, 14),
+        pickupArea: 'F-7 Markaz, Islamabad',
+        notes: 'Mild spices, suitable for children.',
+        status: DonationStatus.reserved,
+        createdAt: now.subtract(const Duration(days: 1)),
+        updatedAt: now.subtract(const Duration(hours: 6)),
+      ),
+      // Historical completed donation (NGO collected and delivered it;
+      // the donor does not get collect/deliver buttons — SRS FR-17).
+      DonationModel(
+        id: 'don-4',
+        donorId: donor.id,
+        donorName: donor.name,
+        foodName: 'Chicken Curry',
+        category: 'Cooked Food',
+        quantity: 8,
+        unit: 'portions',
+        safeUseDeadline: day(-2, 18),
+        pickupStart: day(-2, 12),
+        pickupEnd: day(-2, 14),
+        pickupArea: 'F-7 Markaz, Islamabad',
+        notes: '',
+        status: DonationStatus.delivered,
+        createdAt: now.subtract(const Duration(days: 3)),
+        updatedAt: now.subtract(const Duration(days: 2)),
+      ),
+      DonationModel(
+        id: 'don-5',
+        donorId: donor.id,
+        donorName: donor.name,
+        foodName: 'Seasonal Fruit Box',
+        category: 'Fruits',
+        quantity: 5,
+        unit: 'boxes',
+        safeUseDeadline: day(1, 12),
+        pickupStart: day(0, 10),
+        pickupEnd: day(0, 13),
+        pickupArea: 'I-8 Markaz, Islamabad',
+        notes: 'Mixed fruit, some pieces ripening fast.',
+        status: DonationStatus.cancelled,
+        createdAt: now.subtract(const Duration(days: 1, hours: 4)),
+        updatedAt: now.subtract(const Duration(hours: 8)),
+      ),
+    ];
+    for (final d in donations) {
+      donationRepository.create(d);
+    }
+
+    final requests = <PickupRequestModel>[
+      PickupRequestModel(
+        id: 'req-1',
+        donationId: 'don-1',
+        donationName: 'Cooked Rice',
+        ngoId: 'ngo-1',
+        ngoName: 'Community Kitchen',
+        ngoContact: 'community@foodlink.demo',
+        requestedQuantity: 6,
+        unit: 'portions',
+        proposedPickupTime: day(0, 18),
+        status: PickupRequestStatus.pending,
+        createdAt: now.subtract(const Duration(hours: 2)),
+        message: 'We can collect this evening for dinner service.',
+      ),
+      PickupRequestModel(
+        id: 'req-2',
+        donationId: 'don-1',
+        donationName: 'Cooked Rice',
+        ngoId: 'ngo-2',
+        ngoName: 'Hope Foundation',
+        ngoContact: 'hope@foodlink.demo',
+        requestedQuantity: 4,
+        unit: 'portions',
+        proposedPickupTime: day(0, 18, 30),
+        status: PickupRequestStatus.pending,
+        createdAt: now.subtract(const Duration(hours: 1)),
+        message: 'For our shelter in F-6.',
+      ),
+      PickupRequestModel(
+        id: 'req-3',
+        donationId: 'don-3',
+        donationName: 'Vegetable Biryani',
+        ngoId: 'ngo-3',
+        ngoName: 'City Food Bank',
+        ngoContact: 'cityfood@foodlink.demo',
+        requestedQuantity: 10,
+        unit: 'portions',
+        proposedPickupTime: day(1, 12, 30),
+        status: PickupRequestStatus.approved,
+        createdAt: now.subtract(const Duration(hours: 6)),
+        message: 'Approved for tomorrow lunch distribution.',
+      ),
+      PickupRequestModel(
+        id: 'req-4',
+        donationId: 'don-2',
+        donationName: 'Fresh Bread',
+        ngoId: 'ngo-2',
+        ngoName: 'Hope Foundation',
+        ngoContact: 'hope@foodlink.demo',
+        requestedQuantity: 10,
+        unit: 'pieces',
+        proposedPickupTime: day(0, 10),
+        status: PickupRequestStatus.rejected,
+        createdAt: now.subtract(const Duration(hours: 4)),
+        message: 'We asked for too little; will request again later.',
+      ),
+    ];
+    for (final r in requests) {
+      requestRepository.create(r);
+    }
+
+    _addHistory(
+      donationId: 'don-4',
+      donationName: 'Chicken Curry',
+      eventType: 'created',
+      description: 'Donation created.',
+      timestamp: now.subtract(const Duration(days: 3)),
+    );
+    _addHistory(
+      donationId: 'don-4',
+      donationName: 'Chicken Curry',
+      eventType: 'donationCollected',
+      description: 'Collected by Community Kitchen.',
+      timestamp: now.subtract(const Duration(days: 2, hours: 2)),
+    );
+    _addHistory(
+      donationId: 'don-4',
+      donationName: 'Chicken Curry',
+      eventType: 'donationDelivered',
+      description: 'Delivered by Community Kitchen.',
+      timestamp: now.subtract(const Duration(days: 2)),
+    );
+    _addHistory(
+      donationId: 'don-1',
+      donationName: 'Cooked Rice',
+      eventType: 'created',
+      description: 'Donation created.',
+      timestamp: now.subtract(const Duration(hours: 5)),
+    );
+    _addHistory(
+      donationId: 'don-1',
+      donationName: 'Cooked Rice',
+      eventType: 'requestReceived',
+      description: 'Pickup request received from Community Kitchen.',
+      timestamp: now.subtract(const Duration(hours: 2)),
+    );
+    _addHistory(
+      donationId: 'don-1',
+      donationName: 'Cooked Rice',
+      eventType: 'requestReceived',
+      description: 'Pickup request received from Hope Foundation.',
+      timestamp: now.subtract(const Duration(hours: 1)),
+    );
+    _addHistory(
+      donationId: 'don-3',
+      donationName: 'Vegetable Biryani',
+      eventType: 'requestApproved',
+      description: 'Pickup request approved for City Food Bank.',
+      timestamp: now.subtract(const Duration(hours: 6)),
+    );
+    _addHistory(
+      donationId: 'don-2',
+      donationName: 'Fresh Bread',
+      eventType: 'requestRejected',
+      description: 'Pickup request rejected for Hope Foundation.',
+      timestamp: now.subtract(const Duration(hours: 4)),
+    );
+    _addHistory(
+      donationId: 'don-5',
+      donationName: 'Seasonal Fruit Box',
+      eventType: 'donationCancelled',
+      description: 'Donation cancelled by donor.',
+      timestamp: now.subtract(const Duration(hours: 8)),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Donor queries
+  // ------------------------------------------------------------------
+
+  List<DonationModel> get myDonations {
+    final donor = currentDonor;
+    if (donor == null) return const <DonationModel>[];
+    return donationRepository.getByDonor(donor.id);
+  }
+
+  /// Own donations, earliest safe-use deadline first (SRS FR-20).
+  List<DonationModel> get myDonationsByDeadline {
+    final list = List<DonationModel>.from(myDonations);
+    list.sort((a, b) => a.safeUseDeadline.compareTo(b.safeUseDeadline));
+    return list;
+  }
+
+  /// Eligible donations only (SRS FR-19): not cancelled/reserved and
+  /// not expired. Expired Available/Requested donations are excluded.
+  List<DonationModel> get eligibleDonations {
+    return myDonationsByDeadline
+        .where((d) => d.isEligible && !d.isExpired)
+        .toList();
+  }
+
+  int get totalDonations => myDonations.length;
+
+  int get availableCount =>
+      myDonations.where((d) => d.status == DonationStatus.available).length;
+
+  int get completedCount => myDonations
+      .where(
+        (d) =>
+            d.status == DonationStatus.delivered ||
+            d.status == DonationStatus.collected,
+      )
+      .length;
+
+  List<PickupRequestModel> get myRequests {
+    final ids = myDonations.map((d) => d.id).toList();
+    final list = requestRepository.getByDonorDonations(ids);
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  int get pendingRequestCount =>
+      myRequests.where((r) => r.status == PickupRequestStatus.pending).length;
+
+  List<PickupRequestModel> requestsFor(String donationId) {
+    final list = requestRepository.getByDonation(donationId);
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  List<DonationHistoryModel> get sortedHistory {
+    final list = List<DonationHistoryModel>.from(_history);
+    list.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return list;
+  }
+
+  // ------------------------------------------------------------------
+  // Donation actions — SRS business rules enforced here.
+  // ------------------------------------------------------------------
+
+  DonationModel createDonation({
+    required String foodName,
+    required String category,
+    required double quantity,
+    required String unit,
+    required DateTime safeUseDeadline,
+    required DateTime pickupStart,
+    required DateTime pickupEnd,
+    required String pickupArea,
+    String notes = '',
+  }) {
+    final donor = currentDonor;
+    if (donor == null) {
+      throw StateError('No donor is signed in.');
+    }
+    if (foodName.trim().isEmpty) {
+      throw ArgumentError('Please enter the food name.');
+    }
+    if (!foodCategories.contains(category)) {
+      throw ArgumentError('Please choose a food category.');
+    }
+    if (quantity <= 0) {
+      throw ArgumentError('Quantity must be greater than zero.');
+    }
+    if (safeUseDeadline.isBefore(DateTime.now())) {
+      throw ArgumentError('Safe-use deadline must be in the future.');
+    }
+    if (!pickupEnd.isAfter(pickupStart)) {
+      throw ArgumentError('Pickup end time must be after the start time.');
+    }
+    if (pickupArea.trim().isEmpty) {
+      throw ArgumentError('Please enter the pickup area or address.');
+    }
+    final now = DateTime.now();
+    final donation = DonationModel(
+      id: _nextId('don'),
+      donorId: donor.id,
+      donorName: donor.name,
+      foodName: foodName.trim(),
+      category: category,
+      quantity: quantity,
+      unit: unit,
+      safeUseDeadline: safeUseDeadline,
+      pickupStart: pickupStart,
+      pickupEnd: pickupEnd,
+      pickupArea: pickupArea.trim(),
+      notes: notes.trim(),
+      status: DonationStatus.available,
+      createdAt: now,
+      updatedAt: now,
+    );
+    donationRepository.create(donation);
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'created',
+      description: 'Donation created.',
+    );
+    notifyListeners();
+    return donation;
+  }
+
+  DonationModel updateDonation(
+    DonationModel existing, {
+    required String foodName,
+    required String category,
+    required double quantity,
+    required String unit,
+    required DateTime safeUseDeadline,
+    required DateTime pickupStart,
+    required DateTime pickupEnd,
+    required String pickupArea,
+    String notes = '',
+  }) {
+    if (!existing.status.isEditable) {
+      throw StateError(
+        'This donation cannot be edited because it is ${existing.status.label}.',
+      );
+    }
+    if (foodName.trim().isEmpty) {
+      throw ArgumentError('Please enter the food name.');
+    }
+    if (quantity <= 0) {
+      throw ArgumentError('Quantity must be greater than zero.');
+    }
+    if (safeUseDeadline.isBefore(DateTime.now())) {
+      throw ArgumentError('Safe-use deadline must be in the future.');
+    }
+    if (!pickupEnd.isAfter(pickupStart)) {
+      throw ArgumentError('Pickup end time must be after the start time.');
+    }
+    final updated = existing.copyWith(
+      foodName: foodName.trim(),
+      category: category,
+      quantity: quantity,
+      unit: unit,
+      safeUseDeadline: safeUseDeadline,
+      pickupStart: pickupStart,
+      pickupEnd: pickupEnd,
+      pickupArea: pickupArea.trim(),
+      notes: notes.trim(),
+      updatedAt: DateTime.now(),
+    );
+    donationRepository.update(updated);
+    _addHistory(
+      donationId: updated.id,
+      donationName: updated.foodName,
+      eventType: 'donationUpdated',
+      description: 'Donation details updated.',
+    );
+    notifyListeners();
+    return updated;
+  }
+
+  void cancelDonation(String donationId) {
+    final donation = donationRepository.getById(donationId);
+    if (donation == null) {
+      throw StateError('Donation not found.');
+    }
+    if (!donation.status.isEditable) {
+      throw StateError(
+        'This donation cannot be cancelled because it is ${donation.status.label}.',
+      );
+    }
+    donationRepository.update(
+      donation.copyWith(
+        status: DonationStatus.cancelled,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    // Pending requests for a cancelled donation are cancelled too,
+    // so their status stays consistent with the donation (FR-23).
+    for (final request in requestsFor(donationId)) {
+      if (request.status == PickupRequestStatus.pending) {
+        requestRepository.update(
+          request.copyWith(status: PickupRequestStatus.cancelled),
+        );
+      }
+    }
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'donationCancelled',
+      description: 'Donation cancelled by donor.',
+    );
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------------
+  // Pickup-request decisions — SRS FR-10, FR-22, FR-23, FR-24.
+  // ------------------------------------------------------------------
+
+  void approveRequest(String requestId) {
+    final request = requestRepository.getById(requestId);
+    if (request == null) {
+      throw StateError('Pickup request not found.');
+    }
+    if (request.status != PickupRequestStatus.pending) {
+      throw StateError(
+        'Only a pending request can be approved. This request is ${request.status.label}.',
+      );
+    }
+    final donation = donationRepository.getById(request.donationId);
+    if (donation == null) {
+      throw StateError('The donation for this request was not found.');
+    }
+    if (currentDonor != null && donation.donorId != currentDonor!.id) {
+      throw StateError(
+        'Only the donor who owns this donation can approve its requests.',
+      );
+    }
+    // FR-22: at most one active approved request per donation.
+    final alreadyApproved = requestRepository
+        .getByDonation(donation.id)
+        .any((r) => r.isActiveApproved);
+    if (alreadyApproved) {
+      throw StateError(
+        'This donation already has an approved pickup request. '
+        'A donation cannot have more than one active approved request.',
+      );
+    }
+    if (donation.status == DonationStatus.reserved ||
+        donation.status == DonationStatus.collected ||
+        donation.status == DonationStatus.delivered ||
+        donation.status == DonationStatus.cancelled) {
+      throw StateError(
+        'This donation cannot be approved because it is ${donation.status.label}.',
+      );
+    }
+    requestRepository.update(
+      request.copyWith(status: PickupRequestStatus.approved),
+    );
+    donationRepository.update(
+      donation.copyWith(
+        status: DonationStatus.reserved,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'requestApproved',
+      description: 'Pickup request approved for ${request.ngoName}.',
+    );
+    notifyListeners();
+  }
+
+  void rejectRequest(String requestId) {
+    final request = requestRepository.getById(requestId);
+    if (request == null) {
+      throw StateError('Pickup request not found.');
+    }
+    if (request.status != PickupRequestStatus.pending) {
+      throw StateError(
+        'Only a pending request can be rejected. This request is ${request.status.label}.',
+      );
+    }
+    final donation = donationRepository.getById(request.donationId);
+    if (donation == null) {
+      throw StateError('The donation for this request was not found.');
+    }
+    if (currentDonor != null && donation.donorId != currentDonor!.id) {
+      throw StateError(
+        'Only the donor who owns this donation can reject its requests.',
+      );
+    }
+    requestRepository.update(
+      request.copyWith(status: PickupRequestStatus.rejected),
+    );
+    // FR-23: if no approved request remains, the donation goes back
+    // to Available (or stays Requested while other requests are pending).
+    final others = requestRepository.getByDonation(donation.id);
+    final hasApproved = others.any((r) => r.isActiveApproved);
+    final hasPending = others.any(
+      (r) => r.status == PickupRequestStatus.pending,
+    );
+    if (!hasApproved) {
+      donationRepository.update(
+        donation.copyWith(
+          status: hasPending
+              ? DonationStatus.requested
+              : DonationStatus.available,
+          updatedAt: DateTime.now(),
+        ),
+      );
+    }
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'requestRejected',
+      description: 'Pickup request rejected for ${request.ngoName}.',
+    );
+    notifyListeners();
+  }
+}

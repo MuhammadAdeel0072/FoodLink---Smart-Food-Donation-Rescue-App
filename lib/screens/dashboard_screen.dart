@@ -1,9 +1,29 @@
 import 'package:flutter/material.dart';
 
-import 'add_donation_screen.dart';
+import 'donor/donor_dashboard_screen.dart';
 
+/// Role dispatcher for dashboards (SRS FR-03).
+///
+/// Donor role: the new complete [DonorDashboardScreen].
+/// NGO / Admin roles: the previous dashboard, moved verbatim into
+/// [_LegacyDashboardScreen] below — its behaviour is unchanged, so
+/// collaborators' NGO/Admin screens are not affected.
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key, required this.role});
+
+  final String role;
+
+  @override
+  Widget build(BuildContext context) {
+    if (role == 'Donor') {
+      return const DonorDashboardScreen();
+    }
+    return _LegacyDashboardScreen(role: role);
+  }
+}
+
+class _LegacyDashboardScreen extends StatelessWidget {
+  const _LegacyDashboardScreen({required this.role});
 
   final String role;
 
@@ -103,19 +123,6 @@ class DashboardScreen extends StatelessWidget {
                   ),
                 ),
               ] else ...[
-                if (role == 'Donor') ...[
-                  FilledButton.icon(
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add Donation'),
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const AddDonationScreen(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                ],
                 Text(
                   role == 'Donor' ? 'My Donations' : 'Available Donations',
                   style: const TextStyle(
