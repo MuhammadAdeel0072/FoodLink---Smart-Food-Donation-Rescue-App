@@ -38,14 +38,25 @@ void main() {
       await tester.ensureVisible(find.text('View Demo'));
       await tester.tap(find.text('View Demo'));
       await tester.pumpAndSettle();
-      expect(find.text('$role Dashboard'), findsOneWidget);
-      await tester.tap(find.byTooltip('Back to welcome'));
+      // NGO / Admin now sign in as their seeded demo accounts and open
+      // their real dashboards (no longer the legacy preview screen).
+      expect(
+        find.text(
+          role == 'Donor'
+              ? 'Donor Dashboard'
+              : role == 'NGO'
+              ? 'FoodLink NGO'
+              : 'FoodLink - Admin',
+        ),
+        findsOneWidget,
+      );
+      // All three dashboards ask for logout confirmation.
+      await tester.tap(
+        find.byTooltip(role == 'Donor' ? 'Back to welcome' : 'Log out'),
+      );
       await tester.pumpAndSettle();
-      // Phase 1: the Donor dashboard asks for logout confirmation.
-      if (role == 'Donor') {
-        await tester.tap(find.text('Log Out'));
-        await tester.pumpAndSettle();
-      }
+      await tester.tap(find.text('Log Out'));
+      await tester.pumpAndSettle();
       expect(find.text('Get Started'), findsOneWidget);
     });
   }
@@ -84,16 +95,24 @@ void main() {
     expect(find.text('Donor Dashboard'), findsOneWidget);
   });
 
-  testWidgets('NGO pickup button explains preview behavior', (tester) async {
+  // Updated for the NGO/Admin integration: the NGO pickup button now
+  // creates a real request in the shared repository instead of
+  // showing the old preview message.
+  testWidgets('NGO pickup button creates a real request', (tester) async {
+    // The role-selection test above logs the shared DonorState
+    // singleton out; requesting a pickup requires a signed-in NGO.
+    DonorState.instance.auth.loginAsSampleNgo();
     await tester.pumpWidget(
       const MaterialApp(home: DashboardScreen(role: 'NGO')),
     );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Request Pickup').first);
     await tester.pumpAndSettle();
     expect(
-      find.text('Pickup preview only. No request was sent.'),
+      find.text('Pickup request submitted successfully.'),
       findsOneWidget,
     );
+    expect(find.text('Request Submitted'), findsWidgets);
   });
 
   for (final width in [320.0, 800.0]) {

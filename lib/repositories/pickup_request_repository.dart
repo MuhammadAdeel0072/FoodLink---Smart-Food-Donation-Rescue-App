@@ -9,6 +9,7 @@ abstract class PickupRequestRepository {
   List<PickupRequestModel> getAll();
   List<PickupRequestModel> getByDonation(String donationId);
   List<PickupRequestModel> getByDonorDonations(List<String> donationIds);
+  List<PickupRequestModel> getByNgo(String ngoId);
   PickupRequestModel? getById(String id);
   PickupRequestModel create(PickupRequestModel request);
   PickupRequestModel update(PickupRequestModel request);
@@ -36,6 +37,11 @@ class InMemoryPickupRequestRepository implements PickupRequestRepository {
   @override
   List<PickupRequestModel> getByDonorDonations(List<String> donationIds) {
     return _requests.where((r) => donationIds.contains(r.donationId)).toList();
+  }
+
+  @override
+  List<PickupRequestModel> getByNgo(String ngoId) {
+    return _requests.where((r) => r.ngoId == ngoId).toList();
   }
 
   @override

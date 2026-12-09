@@ -10,6 +10,7 @@ enum DonationStatus {
   collected,
   delivered,
   cancelled,
+  removed,
 }
 
 extension DonationStatusLabel on DonationStatus {
@@ -27,6 +28,8 @@ extension DonationStatusLabel on DonationStatus {
         return 'Delivered';
       case DonationStatus.cancelled:
         return 'Cancelled';
+      case DonationStatus.removed:
+        return 'Removed';
     }
   }
 
@@ -95,7 +98,8 @@ class DonationModel {
   bool get isExpired {
     if (status == DonationStatus.collected ||
         status == DonationStatus.delivered ||
-        status == DonationStatus.cancelled) {
+        status == DonationStatus.cancelled ||
+        status == DonationStatus.removed) {
       return false;
     }
     return safeUseDeadline.isBefore(DateTime.now());

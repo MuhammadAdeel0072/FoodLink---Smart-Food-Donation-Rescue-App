@@ -381,6 +381,7 @@ class DonorState extends ChangeNotifier {
     required String pickupArea,
     String notes = '',
   }) {
+    _requireNotSuspended();
     final donor = currentDonor;
     if (donor == null) {
       throw StateError('No donor is signed in.');
@@ -444,6 +445,7 @@ class DonorState extends ChangeNotifier {
     required String pickupArea,
     String notes = '',
   }) {
+    _requireNotSuspended();
     if (!existing.status.isEditable) {
       throw StateError(
         'This donation cannot be edited because it is ${existing.status.label}.',
@@ -485,6 +487,7 @@ class DonorState extends ChangeNotifier {
   }
 
   void cancelDonation(String donationId) {
+    _requireNotSuspended();
     final donation = donationRepository.getById(donationId);
     if (donation == null) {
       throw StateError('Donation not found.');
@@ -523,6 +526,7 @@ class DonorState extends ChangeNotifier {
   // ------------------------------------------------------------------
 
   void approveRequest(String requestId) {
+    _requireNotSuspended();
     final request = requestRepository.getById(requestId);
     if (request == null) {
       throw StateError('Pickup request not found.');
@@ -578,6 +582,7 @@ class DonorState extends ChangeNotifier {
   }
 
   void rejectRequest(String requestId) {
+    _requireNotSuspended();
     final request = requestRepository.getById(requestId);
     if (request == null) {
       throw StateError('Pickup request not found.');
@@ -622,6 +627,329 @@ class DonorState extends ChangeNotifier {
       eventType: 'requestRejected',
       description: 'Pickup request rejected for ${request.ngoName}.',
     );
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------------
+  // NGO queries and actions — shared data, same repositories as the
+  // Donor side. The NGO reads the same donation/request lists, so a
+  // request created here is the same object the donor sees and
+  // approves in the donor Pickup Requests screen (FR-09 / FR-10).
+  //
+  // NOTE: DonorState now serves all roles. The name is kept so the
+  // Phase 1 donor files do not need to change.
+  // ------------------------------------------------------------------
+
+  /// Donations any NGO may browse (SRS FR-19 / FR-20): eligible across
+  /// ALL donors — not donor-scoped like [eligibleDonations] — earliest
+  /// safe-use deadline first.
+  List<DonationModel> get ngoAvailableDonations {
+    final list = donationRepository
+        .getAll()
+        .where((d) => d.isEligible && !d.isExpired)
+        .toList();
+    list.sort((a, b) => a.safeUseDeadline.compareTo(b.safeUseDeadline));
+    return list;
+  }
+
+  /// The signed-in NGO's own requests, newest first.
+  List<PickupRequestModel> get myNgoRequests {
+    final ngo = currentDonor;
+    if (ngo == null) return const <PickupRequestModel>[];
+    final list = requestRepository.getByNgo(ngo.id);
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  /// Lookup of the NGO (or donor) behind a request, for the donor's
+  /// Request Details screen. Returns null if the id is unknown.
+  UserModel? userById(String id) {
+    final matches = auth.users.where((u) => u.id == id);
+    return matches.isEmpty ? null : matches.first;
+  }
+
+  /// NGO requests a pickup for a donation (original full-quantity
+  /// rule): the request covers the whole donation quantity.
+  ///
+  /// The request is created in the shared [requestRepository] with
+  /// the signed-in NGO's real id, name and contact, so it appears in
+  /// the donor's Pickup Requests screen immediately.
+  PickupRequestModel requestPickup(String donationId) {
+    final ngo = currentDonor;
+    if (ngo == null || ngo.role != 'NGO') {
+      throw StateError('Please sign in with an NGO account.');
+    }
+    final donation = donationRepository.getById(donationId);
+    if (donation == null ||
+        donation.status != DonationStatus.available ||
+        donation.isExpired) {
+      throw StateError('This donation is no longer available.');
+    }
+    final alreadyRequested = requestRepository
+        .getByNgo(ngo.id)
+        .any(
+          (r) =>
+              r.donationId == donationId &&
+              (r.status == PickupRequestStatus.pending ||
+                  r.status == PickupRequestStatus.approved),
+        );
+    if (alreadyRequested) {
+      throw StateError('You have already requested this donation.');
+    }
+    final request = PickupRequestModel(
+      id: _nextId('req'),
+      donationId: donation.id,
+      donationName: donation.foodName,
+      ngoId: ngo.id,
+      ngoName: ngo.name,
+      ngoContact: ngo.email,
+      requestedQuantity: donation.quantity,
+      unit: donation.unit,
+      proposedPickupTime: donation.pickupStart,
+      status: PickupRequestStatus.pending,
+      createdAt: DateTime.now(),
+      message: 'Pickup requested by ${ngo.name}.',
+    );
+    requestRepository.create(request);
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'requestReceived',
+      description: 'Pickup request received from ${ngo.name}.',
+    );
+    notifyListeners();
+    return request;
+  }
+
+  /// NGO profile editing (original fields and validations).
+  void updateNgoProfile({
+    required String fullName,
+    required String description,
+    required String workingArea,
+    required String communitiesServed,
+  }) {
+    auth.updateNgoProfile(
+      fullName: fullName,
+      description: description,
+      workingArea: workingArea,
+      communitiesServed: communitiesServed,
+    );
+    final ngo = currentDonor;
+    if (ngo != null) {
+      _addHistory(
+        donationId: '',
+        donationName: ngo.name,
+        eventType: 'profileUpdated',
+        description: 'NGO profile updated.',
+      );
+    }
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------------
+  // Admin queries and actions.
+  // ------------------------------------------------------------------
+
+  /// Admin summary counts, computed live from the shared data
+  /// (replaces the hardcoded values in the original dashboard).
+  int get totalUsers => auth.users.length;
+
+  int get totalDonationCount => donationRepository.getAll().length;
+
+  int get totalPendingRequestCount => requestRepository
+      .getAll()
+      .where((r) => r.status == PickupRequestStatus.pending)
+      .length;
+
+  /// Collected + delivered donations (same definition as the
+  /// original repository's completed-donations count).
+  int get totalCollectedCount => donationRepository
+      .getAll()
+      .where(
+        (d) =>
+            d.status == DonationStatus.collected ||
+            d.status == DonationStatus.delivered,
+      )
+      .length;
+
+  /// All users (admin views).
+  List<UserModel> get allUsers => auth.users;
+
+  /// All donations, newest first (admin views).
+  List<DonationModel> get allDonations {
+    final list = List<DonationModel>.from(donationRepository.getAll());
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  /// All pickup requests, newest first (admin views).
+  List<PickupRequestModel> get allRequests {
+    final list = List<PickupRequestModel>.from(requestRepository.getAll());
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  int get totalDonors =>
+      auth.users.where((u) => u.role == 'Donor').length;
+
+  int get totalNgos => auth.users.where((u) => u.role == 'NGO').length;
+
+  int get activeUserCount =>
+      auth.users.where((u) => u.status == AccountStatus.active).length;
+
+  int get suspendedUserCount =>
+      auth.users.where((u) => u.status == AccountStatus.suspended).length;
+
+  int donationCountByStatus(DonationStatus status) =>
+      donationRepository.getAll().where((d) => d.status == status).length;
+
+  int requestCountByStatus(PickupRequestStatus status) =>
+      requestRepository.getAll().where((r) => r.status == status).length;
+
+  void _requireAdmin() {
+    if (currentDonor?.role != 'Admin') {
+      throw StateError('Only an administrator can perform this action.');
+    }
+  }
+
+  void _requireNotSuspended() {
+    if (currentDonor?.status == AccountStatus.suspended) {
+      throw StateError('Your account is suspended.');
+    }
+  }
+
+  /// Suspend a user account. Only an admin may do this; an admin
+  /// cannot suspend their own account or the only active admin.
+  void suspendUser(String userId) {
+    _requireAdmin();
+    final target = auth.getUserById(userId);
+    if (target == null) {
+      throw StateError('User not found.');
+    }
+    if (userId == currentDonor!.id) {
+      throw StateError('You cannot suspend your own account.');
+    }
+    if (target.role == 'Admin' &&
+        !auth.users.any(
+          (u) =>
+              u.role == 'Admin' &&
+              u.status == AccountStatus.active &&
+              u.id != userId,
+        )) {
+      throw StateError('Cannot suspend the only administrator account.');
+    }
+    if (target.status != AccountStatus.active) {
+      throw StateError('Only an active account can be suspended.');
+    }
+    auth.updateUser(target.copyWith(status: AccountStatus.suspended));
+    notifyListeners();
+  }
+
+  /// Reactivate a suspended user account. Only an admin may do this.
+  void activateUser(String userId) {
+    _requireAdmin();
+    final target = auth.getUserById(userId);
+    if (target == null) {
+      throw StateError('User not found.');
+    }
+    if (target.status != AccountStatus.suspended) {
+      throw StateError('Only a suspended account can be activated.');
+    }
+    auth.updateUser(target.copyWith(status: AccountStatus.active));
+    notifyListeners();
+  }
+
+  /// Remove a donation listing. Only an admin may do this. Reserved,
+  /// collected and delivered donations cannot be removed; cancelled
+  /// and already-removed listings are rejected with their own
+  /// messages. Pending requests for the donation are cancelled.
+  void removeDonation(String donationId) {
+    _requireAdmin();
+    final donation = donationRepository.getById(donationId);
+    if (donation == null) {
+      throw StateError('Donation not found.');
+    }
+    if (donation.status == DonationStatus.reserved ||
+        donation.status == DonationStatus.collected ||
+        donation.status == DonationStatus.delivered) {
+      throw StateError(
+        'This donation cannot be removed because it is ${donation.status.label}.',
+      );
+    }
+    if (donation.status == DonationStatus.cancelled) {
+      throw StateError('This listing has already been cancelled.');
+    }
+    if (donation.status == DonationStatus.removed) {
+      throw StateError('This listing has already been removed.');
+    }
+    donationRepository.update(
+      donation.copyWith(
+        status: DonationStatus.removed,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    for (final request in requestsFor(donationId)) {
+      if (request.status == PickupRequestStatus.pending) {
+        requestRepository.update(
+          request.copyWith(status: PickupRequestStatus.cancelled),
+        );
+      }
+    }
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'donationRemoved',
+      description: 'Donation removed by admin.',
+    );
+    notifyListeners();
+  }
+
+  /// Update the signed-in admin's own profile.
+  UserModel updateAdminProfile({
+    required String name,
+    required String phone,
+  }) {
+    _requireAdmin();
+    final updated = auth.updateProfile(name: name, phone: phone);
+    notifyListeners();
+    return updated;
+  }
+
+  /// Create an admin account. Only a signed-in Admin may do this.
+  /// The new admin is NOT signed in automatically.
+  void createAdminAccount({
+    required String fullName,
+    required String email,
+    required String phone,
+    required String password,
+  }) {
+    if (currentDonor?.role != 'Admin') {
+      throw StateError('Only an administrator can create admin accounts.');
+    }
+    if (fullName.trim().isEmpty ||
+        email.trim().isEmpty ||
+        phone.trim().isEmpty ||
+        password.isEmpty) {
+      throw StateError('Please complete all required fields.');
+    }
+    if (password.length < 8) {
+      throw ArgumentError('Password must be at least 8 characters.');
+    }
+    final cleanEmail = email.trim().toLowerCase();
+    if (auth.users.any((u) => u.email.toLowerCase() == cleanEmail)) {
+      throw StateError('An account with this email already exists.');
+    }
+    final admin = UserModel(
+      id: 'admin-${DateTime.now().millisecondsSinceEpoch}',
+      name: fullName.trim(),
+      email: cleanEmail,
+      phone: phone.trim(),
+      role: 'Admin',
+      password: password,
+    );
+    // register() cannot create Admins, so the account is added
+    // through the repository's addUser path (same user list).
+    auth.addUser(admin);
     notifyListeners();
   }
 }

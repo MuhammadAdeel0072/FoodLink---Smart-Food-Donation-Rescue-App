@@ -1,21 +1,23 @@
 import 'package:flutter/material.dart';
 
-import '../repositories/local_auth_repository.dart';
+import '../core/utils/validators.dart';
+import '../models/user_role.dart';
 import '../state/donor_state.dart';
 import 'dashboard_screen.dart';
 
 /// Authentication screen (shared entry point, SRS FR-01 / FR-02).
 ///
-/// Donor role: real LOCAL prototype authentication via
-/// [LocalAuthRepository] — register / login against the in-memory
-/// sample users, with validation and error feedback. This is clearly
-/// separated from future Firebase Authentication; no Firebase code
-/// is used here.
+/// Real LOCAL prototype authentication via [LocalAuthRepository] for
+/// all three roles — Donor, NGO and Admin register / log in against
+/// the in-memory sample users, with validation and error feedback.
+/// This is clearly separated from future Firebase Authentication; no
+/// Firebase code is used here.
 ///
-/// NGO / Admin roles: unchanged demo preview flow, exactly as
-/// before — "View Demo" opens the role dashboard without checking
-/// an account. Their real authentication is their collaborators'
-/// responsibility and is not touched here.
+/// Demo accounts (local prototype only, plain-text passwords in
+/// memory — NEVER do this in production):
+///   Donor  adeel@foodlink.demo   / demo1234
+///   NGO    iqtedarNGO@gmail.com  / Pass1234
+///   Admin  admin@gmail.com       / Admin@12345
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key, this.role = 'Donor', this.isSignup = false});
 
@@ -33,6 +35,19 @@ class _AuthScreenState extends State<AuthScreen> {
   late final TextEditingController _phoneController;
   late final TextEditingController _emailController;
   late final TextEditingController _passwordController;
+  late final TextEditingController _confirmPasswordController;
+
+  // Donor types from the original signup screen (Phase 1 lists are
+  // canonical for food categories/units; donor types were not part
+  // of Phase 1 and are restored here as a small constant).
+  static const List<String> donorTypes = <String>[
+    'Household',
+    'Restaurant',
+    'Bakery',
+    'Supermarket',
+  ];
+  String _donorType = 'Household';
+  bool _agreed = false;
 
   DonorState get _state => DonorState.instance;
 
@@ -44,6 +59,7 @@ class _AuthScreenState extends State<AuthScreen> {
     _phoneController = TextEditingController();
     _emailController = TextEditingController();
     _passwordController = TextEditingController();
+    _confirmPasswordController = TextEditingController();
   }
 
   @override
@@ -52,11 +68,25 @@ class _AuthScreenState extends State<AuthScreen> {
     _phoneController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
-  bool get _isDonorFlow =>
-      widget.isSignup ? widget.role == 'Donor' : selectedRole == 'Donor';
+  /// The role this form acts for: fixed on signup, chosen in the
+  /// dropdown on login.
+  String get _formRole => widget.isSignup ? widget.role : selectedRole;
+
+  UserRole get _formUserRole {
+    switch (_formRole) {
+      case 'NGO':
+        return UserRole.ngo;
+      case 'Admin':
+        return UserRole.admin;
+      case 'Donor':
+      default:
+        return UserRole.donor;
+    }
+  }
 
   void _goToDashboard(String role) {
     Navigator.pushAndRemoveUntil(
@@ -71,41 +101,60 @@ class _AuthScreenState extends State<AuthScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _fillDemo(String email, String password, String role) {
+    setState(() {
+      _emailController.text = email;
+      _passwordController.text = password;
+      selectedRole = role;
+    });
+  }
+
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
-    // NGO / Admin keep the old demo behaviour.
-    if (!_isDonorFlow) {
-      _goToDashboard(widget.isSignup ? widget.role : selectedRole);
+    if (widget.isSignup && !_agreed) {
+      _showError(
+        'Please agree to the usage guidance before creating your account.',
+      );
       return;
     }
     try {
       if (widget.isSignup) {
-        _state.auth.register(
+        final user = _state.auth.register(
           name: _nameController.text,
           email: _emailController.text,
           phone: _phoneController.text,
           password: _passwordController.text,
+          role: _formUserRole,
+          donorType: _donorType,
         );
+        _goToDashboard(user.role);
       } else {
-        _state.auth.login(
+        final user = _state.auth.login(
           email: _emailController.text,
           password: _passwordController.text,
         );
+        _goToDashboard(user.role);
       }
     } on ArgumentError catch (e) {
       _showError(e.message);
       return;
+    } on StateError catch (e) {
+      _showError(e.message);
+      return;
     }
-    _goToDashboard('Donor');
   }
 
   void _viewDemo() {
-    if (_isDonorFlow) {
-      _state.auth.loginAsSampleDonor();
-      _goToDashboard('Donor');
-    } else {
-      _goToDashboard(widget.isSignup ? widget.role : selectedRole);
+    switch (_formRole) {
+      case 'NGO':
+        _state.auth.loginAsSampleNgo();
+      case 'Admin':
+        _state.auth.loginAsSampleAdmin();
+      case 'Donor':
+      default:
+        _state.auth.loginAsSampleDonor();
     }
+    _goToDashboard(_formRole);
   }
 
   @override
@@ -197,6 +246,28 @@ class _AuthScreenState extends State<AuthScreen> {
                           ),
                         ),
                         const SizedBox(height: 16),
+                        if (widget.role == 'Donor') ...[
+                          DropdownButtonFormField<String>(
+                            isExpanded: true,
+                            initialValue: _donorType,
+                            decoration: const InputDecoration(
+                              labelText: 'Donor type',
+                            ),
+                            items: [
+                              for (final type in donorTypes)
+                                DropdownMenuItem(
+                                  value: type,
+                                  child: Text(type),
+                                ),
+                            ],
+                            onChanged: (value) {
+                              if (value != null) {
+                                setState(() => _donorType = value);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 16),
+                        ],
                       ],
                       TextFormField(
                         controller: _emailController,
@@ -205,15 +276,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           labelText: 'Email',
                           prefixIcon: Icon(Icons.email_outlined),
                         ),
-                        validator: (value) {
-                          if (value == null ||
-                              !InMemoryLocalAuthRepository.isValidEmail(
-                                value,
-                              )) {
-                            return 'Please enter a valid email address.';
-                          }
-                          return null;
-                        },
+                        validator: Validators.validateEmail,
                       ),
                       const SizedBox(height: 16),
                       TextFormField(
@@ -227,26 +290,57 @@ class _AuthScreenState extends State<AuthScreen> {
                           if (value == null || value.isEmpty) {
                             return 'Please enter your password.';
                           }
-                          if (widget.isSignup && value.length < 6) {
-                            return 'Password must be at least 6 characters.';
+                          if (widget.isSignup) {
+                            return Validators.validatePasswordMin(
+                              value,
+                              _formUserRole == UserRole.donor ? 6 : 8,
+                            );
                           }
                           return null;
                         },
                       ),
-                      const SizedBox(height: 24),
-                      // Only the Donor flow has a real submit action.
-                      // NGO / Admin keep the old single "View Demo"
-                      // button below: at HEAD their screen had exactly
-                      // one "View Demo" button and the AppBar title
-                      // "Log In", and the existing navigation test
-                      // expects exactly one of each.
-                      if (_isDonorFlow)
-                        FilledButton(
-                          onPressed: _submit,
-                          child: Text(
-                            widget.isSignup ? 'Create Account' : 'Log In',
+                      if (widget.isSignup) ...[
+                        const SizedBox(height: 16),
+                        TextFormField(
+                          controller: _confirmPasswordController,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Confirm password',
+                            prefixIcon: Icon(Icons.lock_outline),
                           ),
+                          validator: (value) {
+                            if (value == null || value.isEmpty) {
+                              return 'Please confirm your password.';
+                            }
+                            if (value != _passwordController.text) {
+                              return 'Passwords do not match. '
+                                  'Please re-enter them.';
+                            }
+                            return null;
+                          },
                         ),
+                        const SizedBox(height: 8),
+                        CheckboxListTile(
+                          value: _agreed,
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: const Text(
+                            'I agree to share only safe, usable food and '
+                            'follow the pickup guidance.',
+                            style: TextStyle(fontSize: 14),
+                          ),
+                          onChanged: (value) {
+                            setState(() => _agreed = value ?? false);
+                          },
+                        ),
+                      ],
+                      const SizedBox(height: 24),
+                      FilledButton(
+                        onPressed: _submit,
+                        child: Text(
+                          widget.isSignup ? 'Create Account' : 'Log In',
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -256,12 +350,58 @@ class _AuthScreenState extends State<AuthScreen> {
                   child: const Text('View Demo'),
                 ),
                 const SizedBox(height: 16),
-                Text(
-                  _isDonorFlow
-                      ? 'Local prototype only. Sample donor: adeel@foodlink.demo / demo1234. No data leaves the device.'
-                      : 'Demo only. No account is checked or created.',
+                // Demo accounts (local prototype only). Tap one to fill
+                // the form with its credentials.
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          'Demo accounts — tap to fill',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 4),
+                        TextButton(
+                          onPressed: () => _fillDemo(
+                            'adeel@foodlink.demo',
+                            'demo1234',
+                            'Donor',
+                          ),
+                          child: const Text(
+                            'Donor: adeel@foodlink.demo / demo1234',
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _fillDemo(
+                            'iqtedarNGO@gmail.com',
+                            'Pass1234',
+                            'NGO',
+                          ),
+                          child: const Text(
+                            'NGO: iqtedarNGO@gmail.com / Pass1234',
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _fillDemo(
+                            'admin@gmail.com',
+                            'Admin@12345',
+                            'Admin',
+                          ),
+                          child: const Text(
+                            'Admin: admin@gmail.com / Admin@12345',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Local prototype only. No data leaves the device.',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.black54),
+                  style: TextStyle(color: Colors.black54),
                 ),
               ],
             ),
