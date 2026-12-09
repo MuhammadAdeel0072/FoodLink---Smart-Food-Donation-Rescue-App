@@ -46,3 +46,29 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Secrets and private credentials (never commit; see CLAUDE.md §9)
+.env
+.env.*
+*service-account*.json
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+*.jks
+*.keystore
+*.p12
+*.pem
+**/android/key.properties
+**/functions/.runtimeconfig.json
+**/functions/.secret.local
+
+# Firebase local/emulator artefacts
+.firebase/
+firebase-debug.log
+firestore-debug.log
+database-debug.log
+storage-debug.log
+pubsub-debug.log
+ui-debug.log
+
+# Claude Code personal settings (team settings live in .claude/settings.json)
+.claude/settings.local.json
