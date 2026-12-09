@@ -237,9 +237,8 @@ class _RoleNavShellState extends State<RoleNavShell> {
 ///
 /// The centre button is 56x56 with radius 18, [DonorColors.primary] —
 /// the committed Donor green, not the prototype's #0E5A3A, so the
-/// unified design system NGO/Admin share is kept — raised 26px above
-/// the bar like the prototype's -26px margin, with a green-tinted
-/// shadow. It is a button, not a tab: tapping it pushes the existing
+/// unified design system NGO/Admin share is kept — raised 14px above
+/// the bar, with a white ring and a green-tinted shadow. It is a button, not a tab: tapping it pushes the existing
 /// [openAddDonation] flow above the shell, so the bar is hidden on the
 /// form and popping returns to the same tab.
 class _DonorBottomBar extends StatelessWidget {
@@ -264,16 +263,16 @@ class _DonorBottomBar extends StatelessWidget {
         border: Border(top: BorderSide(color: DonorColors.line)),
         boxShadow: [
           BoxShadow(
-            color: Color(0x0F10281C),
-            blurRadius: 12,
-            offset: Offset(0, -4),
+            color: Color(0x1410281C),
+            blurRadius: 18,
+            offset: Offset(0, -6),
           ),
         ],
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 64,
+          height: 70,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
@@ -282,16 +281,18 @@ class _DonorBottomBar extends StatelessWidget {
                 children: [
                   Expanded(child: _item(0)),
                   Expanded(child: _item(1)),
-                  // Reserved slot for the raised centre button.
+                  // Reserved slot for the centre button.
                   const SizedBox(width: 72),
                   Expanded(child: _item(2)),
                   Expanded(child: _item(3)),
                 ],
               ),
+              // Only lifted slightly above the bar so it sits closer to
+              // the destinations instead of floating over the content.
               Positioned(
                 left: 0,
                 right: 0,
-                top: -26,
+                top: -14,
                 child: Center(child: _CreateButton(onTap: onCreate)),
               ),
             ],
@@ -303,69 +304,229 @@ class _DonorBottomBar extends StatelessWidget {
 
   Widget _item(int index) {
     final tab = tabs[index];
-    final selected = index == selectedIndex;
-    final color = selected ? DonorColors.primaryDark : DonorColors.muted;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () => onDestinationSelected(index),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              selected ? tab.selectedIcon : tab.icon,
-              size: 22,
-              color: color,
+    return _DonorNavItem(
+      label: tab.label,
+      icon: tab.icon,
+      selectedIcon: tab.selectedIcon,
+      selected: index == selectedIndex,
+      onTap: () => onDestinationSelected(index),
+    );
+  }
+}
+
+/// One destination of the Donor bottom bar.
+///
+/// Selected, hovered and pressed states all turn the icon and label
+/// green. The selected state adds an animated soft-green pill behind the
+/// icon, a short indicator line at the top of the slot, and a small icon
+/// bounce. Pressing scales the item down briefly for tactile feedback.
+class _DonorNavItem extends StatefulWidget {
+  const _DonorNavItem({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_DonorNavItem> createState() => _DonorNavItemState();
+}
+
+class _DonorNavItemState extends State<_DonorNavItem> {
+  static const _duration = Duration(milliseconds: 260);
+  static const _curve = Curves.easeOutCubic;
+
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = widget.selected;
+    final active = selected || _hovered || _pressed;
+    final color = active ? DonorColors.primary : DonorColors.muted;
+    final pillColor = selected
+        ? DonorColors.primarySoft
+        : (_hovered || _pressed)
+        ? DonorColors.primarySoft.withValues(alpha: 0.6)
+        : DonorColors.primarySoft.withValues(alpha: 0);
+
+    return Semantics(
+      selected: selected,
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onTap,
+          onHover: (value) => setState(() => _hovered = value),
+          onHighlightChanged: (value) => setState(() => _pressed = value),
+          mouseCursor: SystemMouseCursors.click,
+          splashColor: DonorColors.primary.withValues(alpha: 0.12),
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
+          child: AnimatedScale(
+            scale: _pressed ? 0.92 : 1,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+            child: Stack(
+              children: [
+                // Top indicator line for the selected destination.
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: AnimatedContainer(
+                    duration: _duration,
+                    curve: _curve,
+                    width: selected ? 26 : 0,
+                    height: 3,
+                    decoration: BoxDecoration(
+                      color: DonorColors.primary,
+                      borderRadius: const BorderRadius.vertical(
+                        bottom: Radius.circular(3),
+                      ),
+                    ),
+                  ),
+                ),
+                Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AnimatedContainer(
+                        duration: _duration,
+                        curve: _curve,
+                        width: selected ? 52 : 40,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: pillColor,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        alignment: Alignment.center,
+                        child: AnimatedScale(
+                          scale: selected ? 1.1 : 1,
+                          duration: _duration,
+                          curve: Curves.easeOutBack,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 200),
+                            transitionBuilder: (child, animation) =>
+                                ScaleTransition(
+                                  scale: animation,
+                                  child: FadeTransition(
+                                    opacity: animation,
+                                    child: child,
+                                  ),
+                                ),
+                            child: TweenAnimationBuilder<Color?>(
+                              key: ValueKey(selected),
+                              tween: ColorTween(end: color),
+                              duration: _duration,
+                              builder: (context, value, _) => Icon(
+                                selected ? widget.selectedIcon : widget.icon,
+                                size: 22,
+                                color: value,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      AnimatedDefaultTextStyle(
+                        duration: _duration,
+                        curve: _curve,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.15,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w600,
+                          color: color,
+                        ),
+                        child: Text(
+                          widget.label,
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 2),
-            Text(
-              tab.label,
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// The raised green centre button of the Donor bottom bar.
-class _CreateButton extends StatelessWidget {
+/// The green centre button of the Donor bottom bar.
+///
+/// Hover lifts it slightly with a stronger glow; pressing shrinks it and
+/// gives the + icon a quarter turn before the create flow opens.
+class _CreateButton extends StatefulWidget {
   const _CreateButton({required this.onTap});
 
   final VoidCallback onTap;
 
   @override
+  State<_CreateButton> createState() => _CreateButtonState();
+}
+
+class _CreateButtonState extends State<_CreateButton> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
   Widget build(BuildContext context) {
+    final scale = _pressed ? 0.9 : (_hovered ? 1.06 : 1.0);
     return Tooltip(
       message: 'New donation',
-      child: Container(
-        width: 56,
-        height: 56,
-        decoration: BoxDecoration(
-          color: DonorColors.primary,
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x40176B45),
-              blurRadius: 12,
-              offset: Offset(0, 6),
-            ),
-          ],
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
+      child: AnimatedScale(
+        scale: scale,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutBack,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          width: 56,
+          height: 56,
+          decoration: BoxDecoration(
+            color: DonorColors.primary,
             borderRadius: BorderRadius.circular(18),
-            onTap: onTap,
-            child: const Icon(Icons.add, size: 26, color: Colors.white),
+            border: Border.all(color: DonorColors.surface, width: 3),
+            boxShadow: [
+              BoxShadow(
+                color: DonorColors.primary.withValues(
+                  alpha: _hovered || _pressed ? 0.45 : 0.28,
+                ),
+                blurRadius: _hovered ? 18 : 12,
+                offset: Offset(0, _pressed ? 3 : 6),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(15),
+              onTap: widget.onTap,
+              onHover: (value) => setState(() => _hovered = value),
+              onHighlightChanged: (value) => setState(() => _pressed = value),
+              mouseCursor: SystemMouseCursors.click,
+              splashColor: Colors.white.withValues(alpha: 0.25),
+              highlightColor: Colors.transparent,
+              hoverColor: Colors.white.withValues(alpha: 0.08),
+              child: AnimatedRotation(
+                turns: _pressed ? 0.25 : 0,
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOut,
+                child: const Icon(Icons.add, size: 28, color: Colors.white),
+              ),
+            ),
           ),
         ),
       ),
