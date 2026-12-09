@@ -1,196 +1,139 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/donation_card.dart';
-import '../../widgets/empty_state.dart';
-import '../../widgets/status_chip.dart';
+import '../../widgets/donor/donor_cards.dart';
+import '../../widgets/donor/donor_components.dart';
+import 'donor_actions.dart';
 import 'request_details_screen.dart';
 
 /// Pickup requests received by the donor (SRS FR-09, FR-10).
+///
+/// Each pending request can be approved or rejected right from its card.
+/// Approval is disabled, with the reason shown, when the business rules
+/// would refuse it (e.g. another NGO is already approved). Rejecting asks
+/// for confirmation first.
 class PickupRequestsScreen extends StatefulWidget {
-  const PickupRequestsScreen({super.key, DonorState? state}) : _state = state;
+  const PickupRequestsScreen({
+    super.key,
+    DonorState? state,
+    this.initialFilter = 'All',
+  }) : _state = state;
 
   final DonorState? _state;
+
+  /// 'All' or a [PickupRequestStatus] label.
+  final String initialFilter;
 
   @override
   State<PickupRequestsScreen> createState() => _PickupRequestsScreenState();
 }
 
 class _PickupRequestsScreenState extends State<PickupRequestsScreen> {
-  String _filter = 'All';
+  late String _filter = widget.initialFilter;
   DonorState get _state => widget._state ?? DonorState.instance;
-
-  Future<void> _decide(
-    BuildContext context,
-    PickupRequestModel request,
-    bool approve,
-  ) async {
-    try {
-      if (approve) {
-        _state.approveRequest(request.id);
-      } else {
-        _state.rejectRequest(request.id);
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            approve
-                ? 'Request approved for ${request.ngoName}. Donation is now Reserved.'
-                : 'Request rejected for ${request.ngoName}.',
-          ),
-        ),
-      );
-    } on StateError catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        var requests = state.myRequests;
-        if (_filter != 'All') {
-          final status = PickupRequestStatus.values.firstWhere(
-            (s) => s.label == _filter,
-            orElse: () => PickupRequestStatus.pending,
-          );
-          requests = requests.where((r) => r.status == status).toList();
-        }
-        return Scaffold(
-          appBar: AppBar(title: const Text('Pickup Requests')),
-          body: Center(
-            child: SizedBox(
-              width: 600,
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final all = state.myRequests;
+          final options = <(String, int)>[
+            ('All', all.length),
+            for (final s in PickupRequestStatus.values)
+              (s.label, all.where((r) => r.status == s).length),
+          ];
+          final requests = _filter == 'All'
+              ? all
+              : all.where((r) => r.status.label == _filter).toList();
+
+          return Scaffold(
+            appBar: AppBar(title: const Text('Pickup Requests')),
+            body: DonorBody(
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                    child: DropdownButtonFormField<String>(
-                      isExpanded: true,
-                      initialValue: _filter,
-                      decoration: const InputDecoration(
-                        labelText: 'Filter by status',
-                      ),
-                      items:
-                          [
-                                'All',
-                                for (final s in PickupRequestStatus.values)
-                                  s.label,
-                              ]
-                              .map(
-                                (label) => DropdownMenuItem(
-                                  value: label,
-                                  child: Text(label),
-                                ),
-                              )
-                              .toList(),
-                      onChanged: (value) {
-                        if (value != null) setState(() => _filter = value);
-                      },
+                    padding: const EdgeInsets.fromLTRB(
+                      DonorSpace.page,
+                      0,
+                      DonorSpace.page,
+                      DonorSpace.md,
+                    ),
+                    child: Text(
+                      'Requests NGOs have sent for your donations. Approve '
+                      'one NGO per donation.',
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: DonorColors.muted),
                     ),
                   ),
+                  DonorFilterBar(
+                    options: options,
+                    selected: _filter,
+                    onSelected: (value) => setState(() => _filter = value),
+                  ),
+                  const SizedBox(height: DonorSpace.sm),
                   Expanded(
                     child: requests.isEmpty
-                        ? const EmptyState(
-                            icon: Icons.local_shipping_outlined,
-                            title: 'No pickup requests',
-                            message: 'When an NGO requests one of your donations, it will appear here.',
+                        ? SingleChildScrollView(
+                            child: DonorEmptyState(
+                              icon: Icons.inbox_outlined,
+                              title: _filter == 'Pending'
+                                  ? 'You’re all caught up'
+                                  : 'No pickup requests',
+                              message: _filter == 'All'
+                                  ? 'When an NGO requests one of your '
+                                        'donations, it will appear here.'
+                                  : 'No ${_filter.toLowerCase()} requests '
+                                        'right now.',
+                              actionLabel: _filter == 'All'
+                                  ? null
+                                  : 'Show all requests',
+                              onAction: () => setState(() => _filter = 'All'),
+                            ),
                           )
                         : ListView.builder(
-                            padding: const EdgeInsets.all(20),
+                            padding: const EdgeInsets.fromLTRB(
+                              DonorSpace.page,
+                              DonorSpace.sm,
+                              DonorSpace.page,
+                              DonorSpace.xxxl,
+                            ),
                             itemCount: requests.length,
                             itemBuilder: (context, index) {
                               final request = requests[index];
-                              final pending =
-                                  request.status == PickupRequestStatus.pending;
-                              return Card(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              request.ngoName,
-                                              style: const TextStyle(
-                                                fontSize: 18,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ),
-                                          StatusChip.request(request.status),
-                                        ],
+                              return Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: DonorSpace.md,
+                                ),
+                                child: DonorRequestCard(
+                                  request: request,
+                                  blockedReason: approvalBlockedReason(
+                                    state,
+                                    request,
+                                  ),
+                                  onTap: () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => RequestDetailsScreen(
+                                        requestId: request.id,
+                                        state: state,
                                       ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        '${request.donationName} • ${formatQuantity(request.requestedQuantity, request.unit)}',
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Proposed pickup: ${formatDateTime(request.proposedPickupTime)}',
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Requested: ${formatDateTime(request.createdAt)}',
-                                      ),
-                                      const SizedBox(height: 12),
-                                      // Wrap (not Row): the three buttons
-                                      // overflowed by ~0.5px in tests; they
-                                      // now wrap to a second line on narrow
-                                      // screens instead of overflowing.
-                                      Wrap(
-                                        spacing: 12,
-                                        runSpacing: 8,
-                                        children: [
-                                          OutlinedButton(
-                                            onPressed: () => Navigator.push(
-                                              context,
-                                              MaterialPageRoute(
-                                                builder: (_) =>
-                                                    RequestDetailsScreen(
-                                                      requestId: request.id,
-                                                      state: state,
-                                                    ),
-                                              ),
-                                            ),
-                                            child: const Text('View Details'),
-                                          ),
-                                          if (pending) ...[
-                                            FilledButton(
-                                              onPressed: () => _decide(
-                                                context,
-                                                request,
-                                                true,
-                                              ),
-                                              child: const Text('Approve'),
-                                            ),
-                                            OutlinedButton(
-                                              onPressed: () => _decide(
-                                                context,
-                                                request,
-                                                false,
-                                              ),
-                                              style: OutlinedButton.styleFrom(
-                                                foregroundColor: const Color(
-                                                  0xFFB91C1C,
-                                                ),
-                                              ),
-                                              child: const Text('Reject'),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ],
+                                    ),
+                                  ),
+                                  onApprove: () => approveRequestNow(
+                                    context,
+                                    state,
+                                    request,
+                                  ),
+                                  onReject: () => confirmRejectRequest(
+                                    context,
+                                    state,
+                                    request,
                                   ),
                                 ),
                               );
@@ -200,9 +143,9 @@ class _PickupRequestsScreenState extends State<PickupRequestsScreen> {
                 ],
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

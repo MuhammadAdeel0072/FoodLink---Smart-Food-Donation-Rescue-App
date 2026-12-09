@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../models/donation_model.dart';
+import '../../core/theme/donor_theme.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/donor/donor_components.dart';
 import 'donation_form.dart';
 
 /// Edit donation (SRS FR-08). Only Available / Requested donations
@@ -28,34 +30,47 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
     final state = _state;
     final donation = state.donationRepository.getById(widget.donationId);
     if (donation == null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Edit Donation')),
-        body: const Center(child: Text('Donation not found.')),
+      return DonorTheme(
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Edit Donation')),
+          body: const Center(
+            child: DonorEmptyState(
+              icon: Icons.search_off_rounded,
+              title: 'Donation not found',
+              message: 'It may have been removed.',
+            ),
+          ),
+        ),
       );
     }
     if (!donation.status.isEditable) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Edit Donation')),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.block, size: 48, color: Color(0xFFB91C1C)),
-                const SizedBox(height: 16),
-                Text(
-                  '“${donation.foodName}” cannot be edited because it is ${donation.status.label}.',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 16, height: 1.5),
+      return DonorTheme(
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Edit Donation')),
+          body: Center(
+            child: SingleChildScrollView(
+              child: DonorBody(
+                child: Padding(
+                  padding: const EdgeInsets.all(DonorSpace.page),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DonorEmptyState(
+                        icon: Icons.lock_outline_rounded,
+                        title: 'This donation can’t be edited',
+                        message:
+                            '“${donation.foodName}” cannot be edited because '
+                            'it is ${donation.status.label}. Only Available or '
+                            'Requested donations can be edited.',
+                      ),
+                      OutlinedButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Go back'),
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Only Available or Requested donations can be edited.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.black54),
-                ),
-              ],
+              ),
             ),
           ),
         ),

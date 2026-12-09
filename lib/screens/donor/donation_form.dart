@@ -1,16 +1,21 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
+import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
+import '../../widgets/donor/donor_components.dart';
 
 /// Shared donation form used by Create (FR-06) and Edit (FR-08).
 ///
-/// All SRS fields are present: food name, category dropdown, quantity
-/// (positive), unit dropdown, safe-use deadline (date + time picker,
-/// must be in the future), pickup start/end (time pickers, end after
-/// start), pickup area/address, and notes. Validation is done by the
-/// [Form] and again by [DonorState]; [onSubmit] throws
-/// [ArgumentError]/[StateError] with a user-readable message, which
-/// this form shows in a SnackBar.
+/// All SRS fields are present: food name, category, quantity (positive),
+/// unit, safe-use deadline (date + time, must be in the future), pickup
+/// start/end (end after start), pickup area/address, and notes. Fields
+/// are grouped into three short sections so the form never feels long.
+///
+/// Validation is done inline by the [Form] (and live for the time
+/// fields) and again by [DonorState]; [onSubmit] throws
+/// [ArgumentError]/[StateError] with a user-readable message, which this
+/// form shows in a snack bar.
 class DonationForm extends StatefulWidget {
   const DonationForm({
     super.key,
@@ -56,6 +61,10 @@ class _DonationFormState extends State<DonationForm> {
   late DateTime _pickupStart;
   late DateTime _pickupEnd;
 
+  /// Time-field errors are shown after the first submit attempt (or
+  /// once the donor changes a time), not before they have done anything.
+  bool _showTimeErrors = false;
+
   @override
   void initState() {
     super.initState();
@@ -93,69 +102,84 @@ class _DonationFormState extends State<DonationForm> {
     super.dispose();
   }
 
-  String _dateLabel(DateTime value) {
-    return '${value.day}/${value.month}/${value.year}';
-  }
+  String? get _deadlineError => _deadline.isBefore(DateTime.now())
+      ? 'Safe-use deadline must be in the future.'
+      : null;
 
-  String _timeLabel(DateTime value) {
-    final hour = value.hour.toString().padLeft(2, '0');
-    final minute = value.minute.toString().padLeft(2, '0');
-    return '$hour:$minute';
-  }
+  String? get _windowError => _pickupEnd.isAfter(_pickupStart)
+      ? null
+      : 'Pickup end time must be after the start time.';
 
-  Future<void> _pickDeadline() async {
+  /// Picks a date then a time, starting from [current].
+  Future<DateTime?> _pickDateTime(DateTime current) async {
+    final now = DateTime.now();
+    final today = DateUtils.dateOnly(now);
+    final initialDay = DateUtils.dateOnly(current);
+    // The picker requires initialDate >= firstDate, so allow an earlier
+    // first date when editing a donation whose time is already past.
+    final firstDate = initialDay.isBefore(today) ? initialDay : today;
+    var lastDate = today.add(const Duration(days: 365));
+    if (initialDay.isAfter(lastDate)) lastDate = initialDay;
     final date = await showDatePicker(
       context: context,
-      initialDate: _deadline,
-      firstDate: DateTime.now(),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      initialDate: initialDay,
+      firstDate: firstDate,
+      lastDate: lastDate,
     );
-    if (date == null || !mounted) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(_deadline),
-    );
-    if (time == null || !mounted) return;
-    setState(() {
-      _deadline = DateTime(
-        date.year,
-        date.month,
-        date.day,
-        time.hour,
-        time.minute,
-      );
-    });
-  }
-
-  Future<void> _pickPickupTime({required bool isStart}) async {
-    final current = isStart ? _pickupStart : _pickupEnd;
+    if (date == null || !mounted) return null;
     final time = await showTimePicker(
       context: context,
       initialTime: TimeOfDay.fromDateTime(current),
     );
-    if (time == null || !mounted) return;
+    if (time == null || !mounted) return null;
+    return DateTime(date.year, date.month, date.day, time.hour, time.minute);
+  }
+
+  Future<void> _pickDeadline() async {
+    final value = await _pickDateTime(_deadline);
+    if (value == null) return;
     setState(() {
-      final updated = DateTime(
-        current.year,
-        current.month,
-        current.day,
-        time.hour,
-        time.minute,
-      );
+      _deadline = value;
+      _showTimeErrors = true;
+    });
+  }
+
+  Future<void> _pickPickupTime({required bool isStart}) async {
+    final value = await _pickDateTime(isStart ? _pickupStart : _pickupEnd);
+    if (value == null) return;
+    setState(() {
       if (isStart) {
-        _pickupStart = updated;
+        _pickupStart = value;
       } else {
-        _pickupEnd = updated;
+        _pickupEnd = value;
       }
+      _showTimeErrors = true;
     });
   }
 
   void _submit() {
-    if (!_formKey.currentState!.validate()) return;
+    FocusScope.of(context).unfocus();
+    final fieldsValid = _formKey.currentState!.validate();
+    setState(() => _showTimeErrors = true);
+    if (!fieldsValid) {
+      showDonorSnack(
+        context,
+        'Please check the highlighted fields.',
+        error: true,
+      );
+      return;
+    }
+    final timeError = _deadlineError ?? _windowError;
+    if (timeError != null) {
+      showDonorSnack(context, timeError, error: true);
+      return;
+    }
     final quantity = double.tryParse(_quantityController.text.trim());
     if (quantity == null || quantity <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Quantity must be greater than zero.')),
+      showDonorSnack(
+        context,
+        'Quantity must be greater than zero.',
+        error: true,
       );
       return;
     }
@@ -172,12 +196,10 @@ class _DonationFormState extends State<DonationForm> {
         notes: _notesController.text,
       );
     } on ArgumentError catch (e) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      showDonorSnack(context, '${e.message}', error: true);
       return;
     } on StateError catch (e) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      showDonorSnack(context, e.message, error: true);
       return;
     }
     if (!mounted) return;
@@ -186,140 +208,370 @@ class _DonationFormState extends State<DonationForm> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: Center(
-        child: SizedBox(
-          width: 440,
-          child: Form(
-            key: _formKey,
+    final startsAfterDeadline = _pickupStart.isAfter(_deadline);
+    return DonorTheme(
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.title)),
+        bottomNavigationBar: DonorBottomBar(
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _submit,
+              child: Text(widget.submitLabel),
+            ),
+          ),
+        ),
+        body: Form(
+          key: _formKey,
+          child: DonorBody(
+            // The whole form is one ListView child so every field is
+            // built up-front (validation reaches all of them) while the
+            // screen still scrolls as a single list.
             child: ListView(
-              padding: const EdgeInsets.all(24),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                DonorSpace.page,
+                DonorSpace.sm,
+                DonorSpace.page,
+                DonorSpace.xxxl,
+              ),
               children: [
-                TextFormField(
-                  controller: _foodNameController,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(labelText: 'Food name'),
-                  validator: (value) => (value == null || value.trim().isEmpty)
-                      ? 'Please enter the food name.'
-                      : null,
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<String>(
-                  isExpanded: true,
-                  initialValue: _category,
-                  decoration: const InputDecoration(labelText: 'Category'),
-                  items: foodCategories
-                      .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                      .toList(),
-                  onChanged: (value) {
-                    if (value != null) setState(() => _category = value);
-                  },
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextFormField(
-                        controller: _quantityController,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
+                    _FormSection(
+                      step: 1,
+                      title: 'What are you donating?',
+                      subtitle:
+                          'Describe the food so NGOs can judge whether it '
+                          'suits the people they serve.',
+                      children: [
+                        TextFormField(
+                          controller: _foodNameController,
+                          textCapitalization: TextCapitalization.sentences,
+                          textInputAction: TextInputAction.next,
+                          decoration: const InputDecoration(
+                            labelText: 'Food name',
+                            hintText: 'e.g. Vegetable biryani',
+                            prefixIcon: Icon(Icons.restaurant_menu_rounded),
+                          ),
+                          validator: (value) =>
+                              (value == null || value.trim().isEmpty)
+                              ? 'Please enter the food name.'
+                              : null,
                         ),
-                        decoration: const InputDecoration(
-                          labelText: 'Quantity',
+                        const SizedBox(height: DonorSpace.lg),
+                        const _FieldLabel('Category'),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final c in foodCategories)
+                              ChoiceChip(
+                                selected: c == _category,
+                                onSelected: (_) =>
+                                    setState(() => _category = c),
+                                avatar: Icon(
+                                  DonorCategory.icon(c),
+                                  size: 18,
+                                  color: c == _category
+                                      ? DonorColors.primaryDark
+                                      : DonorColors.muted,
+                                ),
+                                label: Text(c),
+                                side: BorderSide(
+                                  color: c == _category
+                                      ? DonorColors.primary
+                                      : DonorColors.line,
+                                ),
+                                labelStyle: Theme.of(context)
+                                    .textTheme
+                                    .labelLarge
+                                    ?.copyWith(
+                                      fontSize: 13.5,
+                                      color: c == _category
+                                          ? DonorColors.primaryDark
+                                          : DonorColors.ink,
+                                    ),
+                              ),
+                          ],
                         ),
-                        validator: (value) {
-                          final parsed = double.tryParse(value?.trim() ?? '');
-                          if (parsed == null) {
-                            return 'Enter a number.';
-                          }
-                          if (parsed <= 0) {
-                            return 'Must be greater than zero.';
-                          }
-                          return null;
-                        },
-                      ),
+                        const SizedBox(height: DonorSpace.lg),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: TextFormField(
+                                controller: _quantityController,
+                                textInputAction: TextInputAction.next,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Quantity',
+                                  hintText: 'e.g. 20',
+                                  prefixIcon: Icon(Icons.scale_outlined),
+                                ),
+                                validator: (value) {
+                                  final parsed = double.tryParse(
+                                    value?.trim() ?? '',
+                                  );
+                                  if (parsed == null) {
+                                    return 'Enter a number.';
+                                  }
+                                  if (parsed <= 0) {
+                                    return 'Must be greater than zero.';
+                                  }
+                                  return null;
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: DonorSpace.md),
+                            Expanded(
+                              flex: 2,
+                              child: DropdownButtonFormField<String>(
+                                isExpanded: true,
+                                initialValue: _unit,
+                                decoration: const InputDecoration(
+                                  labelText: 'Unit',
+                                ),
+                                items: quantityUnits
+                                    .map(
+                                      (u) => DropdownMenuItem(
+                                        value: u,
+                                        child: Text(u),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (value) {
+                                  if (value != null) {
+                                    setState(() => _unit = value);
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        initialValue: _unit,
-                        decoration: const InputDecoration(labelText: 'Unit'),
-                        items: quantityUnits
-                            .map(
-                              (u) => DropdownMenuItem(value: u, child: Text(u)),
-                            )
-                            .toList(),
-                        onChanged: (value) {
-                          if (value != null) setState(() => _unit = value);
-                        },
-                      ),
+                    const SizedBox(height: DonorSpace.lg),
+                    _FormSection(
+                      step: 2,
+                      title: 'When can it be picked up?',
+                      subtitle:
+                          'The listing is hidden from NGOs once the '
+                          'safe-use deadline passes.',
+                      children: [
+                        _PickerField(
+                          label: 'Safe-use deadline',
+                          value: DonorFormat.dateTime(_deadline),
+                          icon: Icons.event_available_outlined,
+                          errorText: _showTimeErrors ? _deadlineError : null,
+                          onTap: _pickDeadline,
+                        ),
+                        const SizedBox(height: DonorSpace.md),
+                        _PickerField(
+                          label: 'Pickup available from',
+                          value: DonorFormat.dateTime(_pickupStart),
+                          icon: Icons.schedule_outlined,
+                          onTap: () => _pickPickupTime(isStart: true),
+                        ),
+                        const SizedBox(height: DonorSpace.md),
+                        _PickerField(
+                          label: 'Pickup available until',
+                          value: DonorFormat.dateTime(_pickupEnd),
+                          icon: Icons.schedule_outlined,
+                          errorText: _showTimeErrors ? _windowError : null,
+                          onTap: () => _pickPickupTime(isStart: false),
+                        ),
+                        if (startsAfterDeadline) ...[
+                          const SizedBox(height: DonorSpace.md),
+                          const DonorNotice(
+                            tone: DonorTone.warning,
+                            message:
+                                'Pickup starts after the safe-use deadline. '
+                                'NGOs may not be able to collect it in time.',
+                          ),
+                        ],
+                      ],
                     ),
+                    const SizedBox(height: DonorSpace.lg),
+                    _FormSection(
+                      step: 3,
+                      title: 'Where should NGOs collect it?',
+                      children: [
+                        TextFormField(
+                          controller: _pickupAreaController,
+                          textCapitalization: TextCapitalization.words,
+                          textInputAction: TextInputAction.next,
+                          decoration: const InputDecoration(
+                            labelText: 'Pickup area / address',
+                            hintText: 'Shop, street, landmark',
+                            helperText: 'Visible to NGOs browsing donations.',
+                            prefixIcon: Icon(Icons.place_outlined),
+                          ),
+                          validator: (value) =>
+                              (value == null || value.trim().isEmpty)
+                              ? 'Please enter the pickup area or address.'
+                              : null,
+                        ),
+                        const SizedBox(height: DonorSpace.lg),
+                        TextFormField(
+                          controller: _notesController,
+                          maxLines: 3,
+                          textCapitalization: TextCapitalization.sentences,
+                          decoration: const InputDecoration(
+                            labelText: 'Notes for NGOs (optional)',
+                            hintText: 'Packaging, allergens, how to find you…',
+                            alignLabelWithHint: true,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: DonorSpace.lg),
+                    const FoodSafetyNote(),
                   ],
                 ),
-                const SizedBox(height: 16),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Safe-use deadline'),
-                  subtitle: Text(
-                    '${_dateLabel(_deadline)} at ${_timeLabel(_deadline)}',
-                  ),
-                  trailing: const Icon(Icons.calendar_today),
-                  onTap: _pickDeadline,
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Pickup start'),
-                  subtitle: Text(
-                    '${_dateLabel(_pickupStart)} at ${_timeLabel(_pickupStart)}',
-                  ),
-                  trailing: const Icon(Icons.access_time),
-                  onTap: () => _pickPickupTime(isStart: true),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Pickup end'),
-                  subtitle: Text(
-                    '${_dateLabel(_pickupEnd)} at ${_timeLabel(_pickupEnd)}',
-                  ),
-                  trailing: const Icon(Icons.access_time),
-                  onTap: () => _pickPickupTime(isStart: false),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  controller: _pickupAreaController,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(
-                    labelText: 'Pickup area / address',
-                  ),
-                  validator: (value) => (value == null || value.trim().isEmpty)
-                      ? 'Please enter the pickup area or address.'
-                      : null,
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  controller: _notesController,
-                  maxLines: 3,
-                  decoration: const InputDecoration(
-                    labelText: 'Additional notes (optional)',
-                  ),
-                ),
-                const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: _submit,
-                  child: Text(widget.submitLabel),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'FoodLink does not certify food safety. Only share food '
-                  'you believe is safe to eat.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.black54),
-                ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A numbered card grouping related fields.
+class _FormSection extends StatelessWidget {
+  const _FormSection({
+    required this.step,
+    required this.title,
+    required this.children,
+    this.subtitle,
+  });
+
+  final int step;
+  final String title;
+  final String? subtitle;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return DonorCard(
+      padding: const EdgeInsets.all(DonorSpace.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                alignment: Alignment.center,
+                decoration: const BoxDecoration(
+                  color: DonorColors.primary,
+                  shape: BoxShape.circle,
+                ),
+                child: Text(
+                  '$step',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              const SizedBox(width: DonorSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(title, style: theme.titleMedium),
+                    ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 3),
+                      Text(subtitle!, style: theme.bodySmall),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: DonorSpace.lg),
+          ...children,
+        ],
+      ),
+    );
+  }
+}
+
+class _FieldLabel extends StatelessWidget {
+  const _FieldLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: DonorSpace.sm, left: 2),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: DonorColors.muted,
+        ),
+      ),
+    );
+  }
+}
+
+/// Tappable field that opens a date / time picker. Looks like a text
+/// field (label, icon, error) but is not editable by typing.
+class _PickerField extends StatelessWidget {
+  const _PickerField({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.onTap,
+    this.errorText,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+  final VoidCallback onTap;
+  final String? errorText;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '$label: $value. Tap to change.',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(DonorRadius.control),
+        child: InputDecorator(
+          isFocused: false,
+          decoration: InputDecoration(
+            labelText: label,
+            prefixIcon: Icon(icon),
+            suffixIcon: const Icon(Icons.edit_calendar_outlined, size: 20),
+            errorText: errorText,
+          ),
+          child: Text(
+            value,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: DonorColors.ink,
             ),
           ),
         ),

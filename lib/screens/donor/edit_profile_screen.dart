@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/donor/donor_components.dart';
 
 /// Edit donor profile (SRS FR-04).
 class EditProfileScreen extends StatefulWidget {
@@ -35,6 +37,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   }
 
   void _save() {
+    FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
     try {
       _state.auth.updateProfile(
@@ -45,53 +48,82 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       if (!mounted) return;
       Navigator.pop(context, true);
     } on ArgumentError catch (e) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      showDonorSnack(context, '${e.message}', error: true);
     } on StateError catch (e) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      showDonorSnack(context, e.message, error: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final donor = _state.currentDonor;
-    return Scaffold(
-      appBar: AppBar(title: const Text('Edit Profile')),
-      body: Center(
-        child: SizedBox(
-          width: 440,
-          child: Form(
-            key: _formKey,
+    return DonorTheme(
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Edit Profile')),
+        bottomNavigationBar: DonorBottomBar(
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: _save,
+              child: const Text('Save Profile'),
+            ),
+          ),
+        ),
+        body: Form(
+          key: _formKey,
+          child: DonorBody(
             child: ListView(
-              padding: const EdgeInsets.all(24),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(
+                DonorSpace.page,
+                DonorSpace.sm,
+                DonorSpace.page,
+                DonorSpace.xxxl,
+              ),
               children: [
+                Text(
+                  'Keep your details up to date so approved NGOs can reach '
+                  'you about pickups.',
+                  style: Theme.of(context).textTheme.bodyMedium
+                      ?.copyWith(color: DonorColors.muted),
+                ),
+                const SizedBox(height: DonorSpace.xl),
                 TextFormField(
                   controller: _nameController,
                   textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(labelText: 'Full name'),
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.name],
+                  decoration: const InputDecoration(
+                    labelText: 'Full name or organisation',
+                    prefixIcon: Icon(Icons.person_outline_rounded),
+                  ),
                   validator: (value) => (value == null || value.trim().isEmpty)
                       ? 'Please enter your full name.'
                       : null,
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: DonorSpace.lg),
                 TextFormField(
                   controller: _phoneController,
                   keyboardType: TextInputType.phone,
-                  decoration: const InputDecoration(labelText: 'Phone'),
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.telephoneNumber],
+                  onFieldSubmitted: (_) => _save(),
+                  decoration: const InputDecoration(
+                    labelText: 'Phone',
+                    hintText: 'e.g. 0300-1234567',
+                    prefixIcon: Icon(Icons.phone_outlined),
+                  ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: DonorSpace.lg),
                 TextFormField(
                   initialValue: donor?.email ?? '',
                   enabled: false,
                   decoration: const InputDecoration(
-                    labelText: 'Email (cannot be changed in this prototype)',
+                    labelText: 'Email',
+                    helperText: 'Email cannot be changed in this prototype.',
+                    prefixIcon: Icon(Icons.email_outlined),
+                    suffixIcon: Icon(Icons.lock_outline_rounded, size: 18),
                   ),
-                ),
-                const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: _save,
-                  child: const Text('Save Profile'),
                 ),
               ],
             ),

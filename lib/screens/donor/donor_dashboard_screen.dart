@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
+import '../../core/utils/donor_format.dart';
+import '../../models/donation_model.dart';
+import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/confirm_dialog.dart';
-import '../../widgets/donation_card.dart';
-import '../add_donation_screen.dart';
+import '../../widgets/donor/donor_cards.dart';
+import '../../widgets/donor/donor_components.dart';
 import 'donation_details_screen.dart';
 import 'donation_history_screen.dart';
+import 'donor_actions.dart';
 import 'donor_profile_screen.dart';
 import 'my_donations_screen.dart';
 import 'pickup_requests_screen.dart';
@@ -15,6 +19,10 @@ import 'pickup_requests_screen.dart';
 /// / reject actions. The screen listens to the state via
 /// [AnimatedBuilder], so a change made on another screen is reflected
 /// when the user returns here.
+///
+/// Layout, top to bottom: greeting + the primary "Add Donation" action,
+/// a prompt when pickup requests are waiting, impact statistics, quick
+/// navigation, and the active donations with the nearest deadlines.
 class DonorDashboardScreen extends StatelessWidget {
   const DonorDashboardScreen({super.key, DonorState? state}) : _state = state;
 
@@ -22,286 +30,535 @@ class DonorDashboardScreen extends StatelessWidget {
 
   DonorState get _donorState => _state ?? DonorState.instance;
 
+  static const _activeStatuses = {
+    DonationStatus.available,
+    DonationStatus.requested,
+    DonationStatus.reserved,
+    DonationStatus.collected,
+  };
+
+  void _open(BuildContext context, Widget screen) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = _donorState;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final donor = state.currentDonor;
-        final recent = state.myDonationsByDeadline.take(3).toList();
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('Donor Dashboard'),
-            automaticallyImplyLeading: false,
-            actions: [
-              IconButton(
-                // Tooltip kept as 'Back to welcome' so the existing
-                // navigation test and the shared logout behaviour match.
-                tooltip: 'Back to welcome',
-                icon: const Icon(Icons.logout),
-                onPressed: () async {
-                  final confirmed = await showConfirmDialog(
-                    context,
-                    title: 'Log out?',
-                    message:
-                        'You will be signed out of the sample donor account.',
-                    confirmLabel: 'Log Out',
-                  );
-                  if (!confirmed) return;
-                  if (!context.mounted) return;
-                  state.auth.logout();
-                  Navigator.popUntil(context, (route) => route.isFirst);
-                },
-              ),
-            ],
-          ),
-          body: Center(
-            child: SizedBox(
-              width: 600,
-              child: ListView(
-                padding: const EdgeInsets.all(20),
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final donor = state.currentDonor;
+          final active = state.myDonationsByDeadline
+              .where((d) => _activeStatuses.contains(d.status))
+              .toList();
+          final priority = active.take(3).toList();
+          final pending = state.pendingRequestCount;
+          final requests = state.myRequests;
+
+          int pendingFor(String donationId) => requests
+              .where(
+                (r) =>
+                    r.donationId == donationId &&
+                    r.status == PickupRequestStatus.pending,
+              )
+              .length;
+
+          return Scaffold(
+            appBar: AppBar(
+              automaticallyImplyLeading: false,
+              titleSpacing: DonorSpace.page,
+              title: const Row(
                 children: [
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Row(
-                        children: [
-                          const CircleAvatar(
-                            radius: 26,
-                            backgroundColor: Color(0xFFE7F4ED),
-                            foregroundColor: Color(0xFF16845B),
-                            child: Icon(Icons.volunteer_activism),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Hello, ${donor?.name ?? 'Donor'}',
-                                  style: const TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  donor?.email ?? '',
-                                  style: const TextStyle(color: Colors.black54),
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  'Small acts. Big impact.',
-                                  style: TextStyle(color: Colors.black54),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  _BrandMark(),
+                  SizedBox(width: 10),
+                  Flexible(child: Text('Donor Dashboard')),
+                ],
+              ),
+              actions: [
+                IconButton(
+                  tooltip: 'Profile',
+                  icon: const Icon(Icons.account_circle_outlined),
+                  onPressed: () =>
+                      _open(context, DonorProfileScreen(state: state)),
+                ),
+                IconButton(
+                  // Tooltip kept as 'Back to welcome' so the existing
+                  // navigation test and the shared logout behaviour match.
+                  tooltip: 'Back to welcome',
+                  icon: const Icon(Icons.logout_rounded),
+                  onPressed: () => confirmDonorLogout(context, state),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ),
+            body: DonorBody(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  DonorSpace.page,
+                  DonorSpace.sm,
+                  DonorSpace.page,
+                  DonorSpace.xxxl,
+                ),
+                children: [
+                  _HeroCard(
+                    name: donor?.name ?? 'Donor',
+                    activeCount: active.length,
+                    onAdd: () => openAddDonation(context, state),
                   ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _CountCard(
-                          label: 'Total donations',
-                          value: state.totalDonations,
-                        ),
+                  const SizedBox(height: DonorSpace.lg),
+                  _QuickActions(
+                    actions: [
+                      _QuickAction(
+                        icon: Icons.restaurant_menu_rounded,
+                        label: 'My Donations',
+                        onTap: () =>
+                            _open(context, MyDonationsScreen(state: state)),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _CountCard(
-                          label: 'Available',
-                          value: state.availableCount,
-                        ),
+                      _QuickAction(
+                        icon: Icons.local_shipping_outlined,
+                        label: 'Pickup Requests',
+                        badge: pending,
+                        onTap: () =>
+                            _open(context, PickupRequestsScreen(state: state)),
+                      ),
+                      _QuickAction(
+                        icon: Icons.history_rounded,
+                        label: 'History',
+                        onTap: () =>
+                            _open(context, DonationHistoryScreen(state: state)),
+                      ),
+                      _QuickAction(
+                        icon: Icons.person_outline_rounded,
+                        label: 'Profile',
+                        onTap: () =>
+                            _open(context, DonorProfileScreen(state: state)),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _CountCard(
-                          label: 'Pending requests',
-                          value: state.pendingRequestCount,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _CountCard(
-                          label: 'Completed',
-                          value: state.completedCount,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  FilledButton.icon(
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add Donation'),
-                    onPressed: () async {
-                      final created = await Navigator.push<bool>(
+                  if (pending > 0) ...[
+                    const SizedBox(height: DonorSpace.lg),
+                    _RequestsPrompt(
+                      count: pending,
+                      onReview: () => _open(
                         context,
-                        MaterialPageRoute(
-                          builder: (_) => AddDonationScreen(state: state),
+                        PickupRequestsScreen(
+                          state: state,
+                          initialFilter: 'Pending',
                         ),
-                      );
-                      if (created == true && context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Donation created.')),
-                        );
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Quick actions',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 12),
-                  Card(
-                    child: Column(
-                      children: [
-                        ListTile(
-                          leading: const Icon(
-                            Icons.restaurant,
-                            color: Color(0xFF16845B),
-                          ),
-                          title: const Text('My Donations'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => MyDonationsScreen(state: state),
-                            ),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: const Icon(
-                            Icons.local_shipping_outlined,
-                            color: Color(0xFF16845B),
-                          ),
-                          title: const Text('Pickup Requests'),
-                          trailing: Text(
-                            state.pendingRequestCount.toString(),
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  PickupRequestsScreen(state: state),
-                            ),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: const Icon(
-                            Icons.history,
-                            color: Color(0xFF16845B),
-                          ),
-                          title: const Text('History'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  DonationHistoryScreen(state: state),
-                            ),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: const Icon(
-                            Icons.person_outline,
-                            color: Color(0xFF16845B),
-                          ),
-                          title: const Text('Profile'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => DonorProfileScreen(state: state),
-                            ),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
+                  ],
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Your impact',
+                    subtitle: 'Updated with every donation and decision',
                   ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Recent donations',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 12),
-                  if (recent.isEmpty)
-                    const Card(
-                      child: ListTile(
-                        title: Text('No donations yet'),
-                        subtitle: Text(
-                          'Tap Add Donation to share surplus food.',
+                  _StatsGrid(
+                    tiles: [
+                      DonorStatCard(
+                        icon: Icons.inventory_2_outlined,
+                        value: state.totalDonations,
+                        label: 'Total donations',
+                        onTap: () =>
+                            _open(context, MyDonationsScreen(state: state)),
+                      ),
+                      DonorStatCard(
+                        icon: Icons.storefront_outlined,
+                        value: state.availableCount,
+                        label: 'Available',
+                        color: DonorColors.secondary,
+                        background: DonorColors.primarySoft,
+                        onTap: () => _open(
+                          context,
+                          MyDonationsScreen(
+                            state: state,
+                            initialFilter: 'Available',
+                          ),
                         ),
+                      ),
+                      DonorStatCard(
+                        icon: Icons.mark_email_unread_outlined,
+                        value: pending,
+                        label: 'Pending requests',
+                        color: DonorColors.accentInk,
+                        background: DonorColors.accentSoft,
+                        onTap: () => _open(
+                          context,
+                          PickupRequestsScreen(
+                            state: state,
+                            initialFilter: 'Pending',
+                          ),
+                        ),
+                      ),
+                      DonorStatCard(
+                        icon: Icons.volunteer_activism_outlined,
+                        value: state.completedCount,
+                        label: 'Completed',
+                        color: DonorColors.teal,
+                        background: DonorColors.tealSoft,
+                        onTap: () =>
+                            _open(context, DonationHistoryScreen(state: state)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  DonorSectionHeader(
+                    title: 'Pickup priority',
+                    subtitle: 'Active donations, earliest deadline first',
+                    actionLabel: active.isEmpty ? null : 'View all',
+                    onAction: () =>
+                        _open(context, MyDonationsScreen(state: state)),
+                  ),
+                  if (priority.isEmpty)
+                    DonorCard(
+                      child: DonorEmptyState(
+                        icon: Icons.eco_outlined,
+                        title: 'No active donations',
+                        message:
+                            'Share surplus food and nearby NGOs can request '
+                            'it. It takes about a minute.',
+                        actionLabel: 'Create a donation',
+                        onAction: () => openAddDonation(context, state),
                       ),
                     )
                   else
-                    for (final donation in recent)
+                    for (final donation in priority)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: DonationCard(
+                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
+                        child: DonorDonationCard(
                           donation: donation,
-                          onTap: () => Navigator.push(
+                          compact: true,
+                          pendingRequests: pendingFor(donation.id),
+                          onTap: () => _open(
                             context,
-                            MaterialPageRoute(
-                              builder: (_) => DonationDetailsScreen(
-                                donationId: donation.id,
-                                state: state,
-                              ),
+                            DonationDetailsScreen(
+                              donationId: donation.id,
+                              state: state,
                             ),
                           ),
                         ),
                       ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: DonorSpace.md),
+                  const FoodSafetyNote(),
+                  const SizedBox(height: DonorSpace.lg),
                   const Text(
                     'Sample data only — in-memory prototype, not saved after restart.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.black54),
+                    style: TextStyle(color: DonorColors.muted, fontSize: 12.5),
                   ),
                 ],
               ),
             ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _BrandMark extends StatelessWidget {
+  const _BrandMark();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 34,
+      height: 34,
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [DonorColors.primary, DonorColors.secondary],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: const Icon(
+        Icons.volunteer_activism_rounded,
+        color: Colors.white,
+        size: 19,
+      ),
+    );
+  }
+}
+
+class _HeroCard extends StatelessWidget {
+  const _HeroCard({
+    required this.name,
+    required this.activeCount,
+    required this.onAdd,
+  });
+
+  final String name;
+  final int activeCount;
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: const LinearGradient(
+          colors: [DonorColors.deep, DonorColors.primary],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        boxShadow: DonorShadows.raised,
+      ),
+      child: Stack(
+        children: [
+          // Two soft circles add depth without distracting from content.
+          Positioned(
+            right: -40,
+            top: -50,
+            child: _Glow(size: 170, opacity: 0.08),
           ),
+          Positioned(
+            right: 40,
+            bottom: -70,
+            child: _Glow(size: 130, opacity: 0.06),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(DonorSpace.xl),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  DonorFormat.longDate(),
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.75),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${DonorFormat.greeting()}, ${DonorFormat.firstName(name)}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 24,
+                    height: 1.2,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  activeCount == 0
+                      ? 'Have surplus food today? Share it before it goes to waste.'
+                      : activeCount == 1
+                      ? 'You have 1 active donation. Small acts, big impact.'
+                      : 'You have $activeCount active donations. Small acts, big impact.',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    fontSize: 14,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: DonorSpace.xl),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: DonorColors.primaryDark,
+                    minimumSize: const Size(0, 50),
+                  ),
+                  icon: const Icon(Icons.add_rounded),
+                  label: const Text('Add Donation'),
+                  onPressed: onAdd,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Glow extends StatelessWidget {
+  const _Glow({required this.size, required this.opacity});
+
+  final double size;
+  final double opacity;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white.withValues(alpha: opacity),
+      ),
+    );
+  }
+}
+
+class _RequestsPrompt extends StatelessWidget {
+  const _RequestsPrompt({required this.count, required this.onReview});
+
+  final int count;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    return DonorCard(
+      onTap: onReview,
+      color: DonorColors.accentSoft,
+      borderColor: const Color(0xFFF1DFB5),
+      shadow: false,
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: const BoxDecoration(
+              color: DonorColors.accent,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.notifications_active_outlined,
+              color: DonorColors.deep,
+            ),
+          ),
+          const SizedBox(width: DonorSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  count == 1
+                      ? '1 request needs your decision'
+                      : '$count requests need your decision',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: DonorColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  'Review and approve one NGO per donation.',
+                  style: TextStyle(fontSize: 13, color: DonorColors.accentInk),
+                ),
+              ],
+            ),
+          ),
+          const Icon(Icons.chevron_right_rounded, color: DonorColors.accentInk),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatsGrid extends StatelessWidget {
+  const _StatsGrid({required this.tiles});
+
+  final List<Widget> tiles;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Four across on wide screens, two-by-two on phones.
+        final columns = constraints.maxWidth >= 560 ? 4 : 2;
+        const gap = DonorSpace.md;
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final tile in tiles) SizedBox(width: width, child: tile),
+          ],
         );
       },
     );
   }
 }
 
-class _CountCard extends StatelessWidget {
-  const _CountCard({required this.label, required this.value});
+class _QuickAction {
+  const _QuickAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.badge = 0,
+  });
 
+  final IconData icon;
   final String label;
-  final int value;
+  final VoidCallback onTap;
+  final int badge;
+}
+
+/// Four primary destinations: one row on wide screens, 2 x 2 on phones.
+class _QuickActions extends StatelessWidget {
+  const _QuickActions({required this.actions});
+
+  final List<_QuickAction> actions;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 520 ? 4 : 2;
+        const gap = 10.0;
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
           children: [
-            Text(
-              value.toString(),
-              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 4),
-            Text(label, style: const TextStyle(color: Colors.black54)),
+            for (final action in actions)
+              SizedBox(
+                width: width,
+                child: _QuickActionTile(action: action),
+              ),
           ],
-        ),
+        );
+      },
+    );
+  }
+}
+
+class _QuickActionTile extends StatelessWidget {
+  const _QuickActionTile({required this.action});
+
+  final _QuickAction action;
+
+  @override
+  Widget build(BuildContext context) {
+    return DonorCard(
+      onTap: action.onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: DonorColors.primarySoft,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(action.icon, color: DonorColors.primary, size: 20),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              action.label,
+              maxLines: 2,
+              style: const TextStyle(
+                fontSize: 14,
+                height: 1.2,
+                fontWeight: FontWeight.w600,
+                color: DonorColors.ink,
+              ),
+            ),
+          ),
+          if (action.badge > 0) ...[
+            const SizedBox(width: 4),
+            DonorCountBadge(count: action.badge),
+          ],
+        ],
       ),
     );
   }
