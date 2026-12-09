@@ -1,9 +1,9 @@
 /// One entry in a donation's history (SRS FR-11).
 ///
 /// Event types used in Phase 1: created, requestReceived,
-/// requestApproved, requestRejected, donationCollected,
+/// requestApproved, requestRejected, requestCancelled, donationCollected,
 /// donationDelivered, donationCancelled, donationUpdated,
-/// profileUpdated.
+/// donationRemoved, profileUpdated.
 class DonationHistoryModel {
   const DonationHistoryModel({
     required this.id,
@@ -39,6 +39,12 @@ class DonationHistoryModel {
         return 'Donation cancelled';
       case 'donationUpdated':
         return 'Donation updated';
+      case 'requestCancelled':
+        return 'Request cancelled';
+      case 'donationRemoved':
+        return 'Donation removed by admin';
+      case 'profileUpdated':
+        return 'Profile updated';
       default:
         return 'Activity';
     }

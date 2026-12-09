@@ -34,18 +34,37 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(role));
       await tester.pumpAndSettle();
-      expect(find.text(role == 'Admin' ? 'Log In' : 'Sign Up'), findsOneWidget);
+      // 'Log In' appears twice on the Admin auth screen — the
+      // AppBar title and the submit button — while 'Sign Up'
+      // appears once (AppBar title only; its submit button reads
+      // 'Create Account'). Both are genuine UI, not a duplication
+      // bug, so the Admin case expects both widgets.
+      expect(
+        find.text(role == 'Admin' ? 'Log In' : 'Sign Up'),
+        role == 'Admin' ? findsWidgets : findsOneWidget,
+      );
       await tester.ensureVisible(find.text('View Demo'));
       await tester.tap(find.text('View Demo'));
       await tester.pumpAndSettle();
-      expect(find.text('$role Dashboard'), findsOneWidget);
-      await tester.tap(find.byTooltip('Back to welcome'));
+      // NGO / Admin now sign in as their seeded demo accounts and open
+      // their real dashboards (no longer the legacy preview screen).
+      expect(
+        find.text(
+          role == 'Donor'
+              ? 'Donor Dashboard'
+              : role == 'NGO'
+              ? 'FoodLink NGO'
+              : 'FoodLink - Admin',
+        ),
+        findsOneWidget,
+      );
+      // All three dashboards ask for logout confirmation.
+      await tester.tap(
+        find.byTooltip(role == 'Donor' ? 'Back to welcome' : 'Log out'),
+      );
       await tester.pumpAndSettle();
-      // Phase 1: the Donor dashboard asks for logout confirmation.
-      if (role == 'Donor') {
-        await tester.tap(find.text('Log Out'));
-        await tester.pumpAndSettle();
-      }
+      await tester.tap(find.text('Log Out'));
+      await tester.pumpAndSettle();
       expect(find.text('Get Started'), findsOneWidget);
     });
   }
@@ -84,16 +103,39 @@ void main() {
     expect(find.text('Donor Dashboard'), findsOneWidget);
   });
 
-  testWidgets('NGO pickup button explains preview behavior', (tester) async {
+  // Updated for the NGO/Admin integration: the NGO pickup button now
+  // creates a real request in the shared repository instead of
+  // showing the old preview message.
+  testWidgets('NGO pickup button creates a real request', (tester) async {
+    // The role-selection test above logs the shared DonorState
+    // singleton out; requesting a pickup requires a signed-in NGO.
+    DonorState.instance.auth.loginAsSampleNgo();
     await tester.pumpWidget(
       const MaterialApp(home: DashboardScreen(role: 'NGO')),
     );
+    await tester.pumpAndSettle();
+    // The button sits below the fold of the default 800x600 test
+    // viewport — the NGO dashboard is a scrollable list — so scroll
+    // it into view first, exactly as a user would scroll. The
+    // request itself is still created by the real shared state.
+    await tester.ensureVisible(find.text('Request Pickup').first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Request Pickup').first);
     await tester.pumpAndSettle();
+    // NGO module: Request Pickup now opens the request form (quantity
+    // and proposed pickup time, SRS FR-13 / FR-14), pre-filled with
+    // valid defaults. Submitting it creates the request and returns
+    // to the dashboard with the same success message as before.
+    expect(find.text('Quantity needed'), findsOneWidget);
+    await tester.ensureVisible(find.text('Submit Request'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Submit Request'));
+    await tester.pumpAndSettle();
     expect(
-      find.text('Pickup preview only. No request was sent.'),
+      find.text('Pickup request submitted successfully.'),
       findsOneWidget,
     );
+    expect(find.text('Request Submitted'), findsWidgets);
   });
 
   for (final width in [320.0, 800.0]) {

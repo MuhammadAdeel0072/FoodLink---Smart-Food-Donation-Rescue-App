@@ -57,7 +57,7 @@ void main() {
           name: 'Bad',
           email: 'not-an-email',
           phone: '',
-          password: 'secret1',
+          password: 'secret12',
         ),
         throwsArgumentError,
       );

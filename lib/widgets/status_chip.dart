@@ -17,6 +17,8 @@ Color _donationColor(DonationStatus status) {
       return const Color(0xFF047857);
     case DonationStatus.cancelled:
       return const Color(0xFFB91C1C);
+    case DonationStatus.removed:
+      return const Color(0xFF6B7280);
   }
 }
 
