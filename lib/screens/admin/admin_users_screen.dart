@@ -191,45 +191,13 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
                         child: Card(
-                          child: ListTile(
-                            leading: CircleAvatar(
-                              backgroundColor: const Color(0xFFE7F4ED),
-                              foregroundColor: const Color(0xFF16845B),
-                              child: Text(
-                                user.name.isNotEmpty
-                                    ? user.name[0].toUpperCase()
-                                    : '?',
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            title: Text(user.name),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(user.email),
-                                if (user.phone.isNotEmpty)
-                                  Text(user.phone),
-                              ],
-                            ),
-                            trailing: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                StatusChip(
-                                  label: user.role,
-                                  color: _roleColor(user.role),
-                                ),
-                                const SizedBox(height: 4),
-                                StatusChip(
-                                  label: user.status.label,
-                                  color: user.status == AccountStatus.active
-                                      ? const Color(0xFF16845B)
-                                      : const Color(0xFF6B7280),
-                                ),
-                              ],
-                            ),
+                          // Custom row instead of ListTile: ListTile
+                          // caps its trailing slot at 56px, so the two
+                          // chips (role + status, 58px) overflowed by
+                          // 2px. The Row keeps the same look with no
+                          // height cap on the chips.
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
                             onTap: () => Navigator.push(
                               context,
                               MaterialPageRoute(
@@ -237,6 +205,66 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                                   userId: user.id,
                                   state: state,
                                 ),
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  CircleAvatar(
+                                    backgroundColor: const Color(0xFFE7F4ED),
+                                    foregroundColor: const Color(0xFF16845B),
+                                    child: Text(
+                                      user.name.isNotEmpty
+                                          ? user.name[0].toUpperCase()
+                                          : '?',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 16),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          user.name,
+                                          style: const TextStyle(
+                                            fontSize: 16,
+                                          ),
+                                        ),
+                                        Text(user.email),
+                                        if (user.phone.isNotEmpty)
+                                          Text(user.phone),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      StatusChip(
+                                        label: user.role,
+                                        color: _roleColor(user.role),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      StatusChip(
+                                        label: user.status.label,
+                                        color: user.status ==
+                                                AccountStatus.active
+                                            ? const Color(0xFF16845B)
+                                            : const Color(0xFF6B7280),
+                                      ),
+                                    ],
+                                  ),
+                                ],
                               ),
                             ),
                           ),

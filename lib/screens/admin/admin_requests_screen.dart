@@ -198,45 +198,12 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                               return Padding(
                                 padding: const EdgeInsets.only(bottom: 12),
                                 child: Card(
-                                  child: ListTile(
-                                    title: Text(
-                                      request.donationName,
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    subtitle: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text('NGO: ${request.ngoName}'),
-                                        Text(
-                                          'Quantity: ${formatQuantity(request.requestedQuantity, request.unit)}',
-                                        ),
-                                        Text(
-                                          'Pickup: ${formatDateTime(request.proposedPickupTime)}',
-                                        ),
-                                      ],
-                                    ),
-                                    trailing: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.end,
-                                      children: [
-                                        StatusChip.request(request.status),
-                                        const SizedBox(height: 4),
-                                        if (donation != null)
-                                          StatusChip.donation(donation.status)
-                                        else
-                                          const Text(
-                                            'Unknown',
-                                            style: TextStyle(
-                                              color: Colors.black54,
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
+                                  // Custom row instead of ListTile: same
+                                  // 56px trailing cap as the users screen —
+                                  // the two chips (request + donation
+                                  // status, 58px) overflowed by 2px.
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(16),
                                     onTap: () => Navigator.push(
                                       context,
                                       MaterialPageRoute(
@@ -245,6 +212,66 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                                               requestId: request.id,
                                               state: state,
                                             ),
+                                      ),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 12,
+                                      ),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  request.donationName,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 16,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  'NGO: ${request.ngoName}',
+                                                ),
+                                                Text(
+                                                  'Quantity: ${formatQuantity(request.requestedQuantity, request.unit)}',
+                                                ),
+                                                Text(
+                                                  'Pickup: ${formatDateTime(request.proposedPickupTime)}',
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.end,
+                                            children: [
+                                              StatusChip.request(
+                                                request.status,
+                                              ),
+                                              const SizedBox(height: 4),
+                                              if (donation != null)
+                                                StatusChip.donation(
+                                                  donation.status,
+                                                )
+                                              else
+                                                const Text(
+                                                  'Unknown',
+                                                  style: TextStyle(
+                                                    color: Colors.black54,
+                                                    fontSize: 12,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),

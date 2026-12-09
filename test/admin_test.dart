@@ -652,6 +652,15 @@ void main() {
     testWidgets('dashboard renders live stats and its card opens users', (
       tester,
     ) async {
+      // The dashboard is a long ListView: at the default 800x600
+      // test size its lower sections are never built, so the 'NGOs'
+      // card and the 'Donations' / 'Pickup Requests' headings are
+      // not in the tree. Pump it in a tall viewport instead — the
+      // assertions below are unchanged.
+      tester.view.physicalSize = const Size(800, 2000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final state = adminState();
       await tester.pumpWidget(
         MaterialApp(home: AdminDashboard(state: state)),

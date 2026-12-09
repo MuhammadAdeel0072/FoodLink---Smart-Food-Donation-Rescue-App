@@ -181,3 +181,48 @@ flutter test test/admin_test.dart
 `flutter analyze` is expected at 0 errors (plus the known pre-existing
 `material.dart` deprecation infos from Flutter 3.50). Do not treat the
 implementation as verified until these commands have actually run and passed.
+
+## 9. Windows verification 2026-12-09 and test fixes (unpushed)
+
+Anti ran the suite on Windows (Flutter 3.47.5, branch
+`review-foodlink-admin` at `7d5996f`): **79 passed, 7 failed**.
+Root causes found by independent investigation, all fixed in this workspace
+on top of `7d5996f` (no commit/push yet — awaiting Anti's approval):
+
+1. **Password test vs approved rule.** `ngo_admin_test.dart` expected a
+   6-character donor password (`'short1'`) to be rejected under a global
+   min-8 rule, but approved decision D5 sets Donor min-6 and NGO min-8, and
+   `register()` already enforces exactly that. Test corrected: rejection
+   uses a 5-character password, and a new case locks in that 6 characters
+   is valid for a Donor but rejected for an NGO. UI validation
+   (`auth_screen.dart`) and repository already agreed; no app code changed.
+2. **Dashboard labels "not found".** `AdminDashboard` is a long `ListView`;
+   at the default 800x600 test size its lower sections are never built, so
+   the `NGOs` card and `Donations` heading were not in the tree. The
+   labels and counts were present and correct — the tests now pump the
+   dashboard in a tall (800x2000) viewport. Assertions unchanged.
+3. **Users screen 2px overflow (and the same defect in the requests
+   screen).** `ListTile` caps its trailing slot at 56px; the two stacked
+   `StatusChip`s are 58px. Both `admin_users_screen.dart` and
+   `admin_requests_screen.dart` now use a custom `Row` (avatar/info/chips)
+   with the same visuals and navigation instead of `ListTile`. No other
+   screen uses the two-chip trailing pattern.
+4. **Duplicate "Log In".** Genuine UI, not a bug: the Admin auth screen
+   shows `Log In` twice — AppBar title and submit button. The widget test
+   now expects both for Admin (`findsWidgets`); `Sign Up` still expects
+   one (its submit button reads `Create Account`).
+5. **NGO pickup button — genuine bug, not just a scroll issue.**
+   `DonorState.requestPickup` rejected every `Requested` donation, while
+   `DonationModel.isEligible` (Available **or** Requested, not expired)
+   lists Requested donations as available to NGOs — so the first NGO
+   dashboard card (don-1, earliest deadline) offered a button that could
+   never succeed. Fixed the guard to `!donation.isEligible`, matching the
+   SRS rule that only one *approved* request reserves a donation. The
+   test also scrolls the button into view first (`ensureVisible`).
+   Reserved/expired/duplicate requests are still rejected, as before.
+
+**After fixes — VM re-run (Flutter 3.50.2, Dart 3.14.2): `flutter test`
+86/86 passed; `flutter analyze lib test`: 0 errors, 0 warnings, 67 infos
+(all pre-existing: `material.dart` deprecation + `prefer_initializing_formals`).
+`pubspec.lock` unchanged by the VM run. Anti should re-run the suite on
+Windows (Flutter 3.47.5) to confirm before these fixes are pushed.

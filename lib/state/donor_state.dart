@@ -680,9 +680,12 @@ class DonorState extends ChangeNotifier {
       throw StateError('Please sign in with an NGO account.');
     }
     final donation = donationRepository.getById(donationId);
-    if (donation == null ||
-        donation.status != DonationStatus.available ||
-        donation.isExpired) {
+    // Eligible means Available or Requested and not expired: several
+    // NGOs may hold pending requests for one donation, and only an
+    // approval reserves it. The old `status != available` guard
+    // rejected Requested donations that the NGO dashboard lists as
+    // available, so their "Request Pickup" button always failed.
+    if (donation == null || !donation.isEligible) {
       throw StateError('This donation is no longer available.');
     }
     final alreadyRequested = requestRepository

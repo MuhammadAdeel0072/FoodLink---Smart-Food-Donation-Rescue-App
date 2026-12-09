@@ -34,7 +34,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(role));
       await tester.pumpAndSettle();
-      expect(find.text(role == 'Admin' ? 'Log In' : 'Sign Up'), findsOneWidget);
+      // 'Log In' appears twice on the Admin auth screen — the
+      // AppBar title and the submit button — while 'Sign Up'
+      // appears once (AppBar title only; its submit button reads
+      // 'Create Account'). Both are genuine UI, not a duplication
+      // bug, so the Admin case expects both widgets.
+      expect(
+        find.text(role == 'Admin' ? 'Log In' : 'Sign Up'),
+        role == 'Admin' ? findsWidgets : findsOneWidget,
+      );
       await tester.ensureVisible(find.text('View Demo'));
       await tester.tap(find.text('View Demo'));
       await tester.pumpAndSettle();
@@ -105,6 +113,12 @@ void main() {
     await tester.pumpWidget(
       const MaterialApp(home: DashboardScreen(role: 'NGO')),
     );
+    await tester.pumpAndSettle();
+    // The button sits below the fold of the default 800x600 test
+    // viewport — the NGO dashboard is a scrollable list — so scroll
+    // it into view first, exactly as a user would scroll. The
+    // request itself is still created by the real shared state.
+    await tester.ensureVisible(find.text('Request Pickup').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Request Pickup').first);
     await tester.pumpAndSettle();

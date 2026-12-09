@@ -65,14 +65,39 @@ void main() {
       expect(state.currentDonor?.email, 'newngo@foodlink.demo');
     });
 
-    test('registration rejects a short password under the new min-8 rule', () {
+    // Approved rule (Admin brief D5): Donor registration needs at
+    // least 6 characters, NGO at least 8. The old "min-8 for
+    // everyone" premise was outdated: a 6-character donor password
+    // is valid, so the rejection case uses 5 characters, and the
+    // NGO minimum is locked in by its own case below.
+    test('registration rejects a too-short password (Donor min 6, NGO min 8)',
+        () {
       final state = freshState();
       expect(
         () => state.auth.register(
           name: 'Short',
           email: 'short@foodlink.demo',
           phone: '',
+          password: 'short',
+        ),
+        throwsArgumentError,
+      );
+      // A 6-character password is valid for a Donor but too short
+      // for an NGO.
+      final six = state.auth.register(
+        name: 'Six Chars',
+        email: 'six@foodlink.demo',
+        phone: '',
+        password: 'short1',
+      );
+      expect(six.email, 'six@foodlink.demo');
+      expect(
+        () => state.auth.register(
+          name: 'Short NGO',
+          email: 'shortngo@foodlink.demo',
+          phone: '',
           password: 'short1',
+          role: UserRole.ngo,
         ),
         throwsArgumentError,
       );
@@ -346,6 +371,14 @@ void main() {
 
     testWidgets('admin dashboard shows computed counts, not hardcoded values',
         (tester) async {
+      // Tall viewport: the dashboard is a long ListView and at the
+      // default 800x600 test size the 'Donations' section is never
+      // built, so its heading is not in the tree. Assertions below
+      // are unchanged.
+      tester.view.physicalSize = const Size(800, 2000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final state = freshState();
       state.auth.loginAsSampleAdmin();
       await tester.pumpWidget(
