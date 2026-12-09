@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/app.dart';
+import 'package:foodlink/core/theme/donor_theme.dart';
 import 'package:foodlink/screens/auth_screen.dart';
 import 'package:foodlink/screens/dashboard_screen.dart';
 import 'package:foodlink/screens/add_donation_screen.dart';
@@ -172,4 +173,97 @@ void main() {
       }
     });
   }
+
+  // Donor bottom bar redesign: four destinations plus a raised green
+  // centre button for creating a donation; History is no longer a tab
+  // (it stays reachable from the dashboard quick action).
+  group('Donor bottom bar', () {
+    Future<void> pumpDonorShell(WidgetTester tester) async {
+      tester.view.physicalSize = const Size(320, 780);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      DonorState.instance.auth.loginAsSampleDonor();
+      await tester.pumpWidget(
+        const MaterialApp(home: DashboardScreen(role: 'Donor')),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder barItem(String label) => find.descendant(
+      of: find.byKey(const ValueKey('donor_bottom_bar')),
+      matching: find.text(label),
+    );
+
+    testWidgets('shows four destinations and a green create button', (
+      tester,
+    ) async {
+      await pumpDonorShell(tester);
+      expect(tester.takeException(), isNull);
+      expect(barItem('Home'), findsOneWidget);
+      expect(barItem('My Donations'), findsOneWidget);
+      expect(barItem('Pickup Requests'), findsOneWidget);
+      expect(barItem('Profile'), findsOneWidget);
+      expect(barItem('History'), findsNothing);
+      // The only 'History' on screen is the dashboard quick action.
+      expect(find.text('History'), findsOneWidget);
+      expect(find.byTooltip('New donation'), findsOneWidget);
+      final fab = find.descendant(
+        of: find.byTooltip('New donation'),
+        matching: find.byType(Container),
+      );
+      expect(fab, findsOneWidget);
+      final decoration = tester.widget<Container>(fab).decoration;
+      expect(decoration, isA<BoxDecoration>());
+      expect(
+        (decoration as BoxDecoration).color,
+        DonorColors.primary,
+        reason: 'the + button is the committed Donor green',
+      );
+    });
+
+    testWidgets('create button opens the add-donation flow', (tester) async {
+      await pumpDonorShell(tester);
+      await tester.tap(find.byTooltip('New donation'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsWidgets);
+      expect(find.text('Donor Dashboard'), findsNothing);
+      // The submit button sits below the fold of the form's ListView
+      // and is only built once scrolled into view (same pattern as
+      // the 'donor form creates a donation' test above).
+      await tester.drag(find.byType(ListView), const Offset(0, -500));
+      await tester.pumpAndSettle();
+      expect(find.text('Create Donation'), findsOneWidget);
+    });
+
+    testWidgets('Pickup Requests tab switches to the inbox', (tester) async {
+      await pumpDonorShell(tester);
+      await tester.tap(barItem('Pickup Requests'));
+      await tester.pumpAndSettle();
+      expect(find.text('Donor Dashboard'), findsNothing);
+      // The inbox is a lazily-built ListView, and earlier tests in this
+      // file add items to the shared singleton state, so the seeded
+      // request can sit below the fold — scroll until it is built,
+      // the same pattern donor_test.dart uses for its lists.
+      await tester.scrollUntilVisible(
+        find.text('Community Kitchen'),
+        200,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('Community Kitchen'), findsWidgets);
+    });
+
+    testWidgets('History stays reachable from the dashboard', (tester) async {
+      await pumpDonorShell(tester);
+      await tester.tap(find.text('History'));
+      await tester.pumpAndSettle();
+      // The history screen's AppBar title; the dashboard (offstage)
+      // is skipped by the finder, so this is the pushed screen.
+      expect(find.text('History'), findsOneWidget);
+      expect(find.text('Donor Dashboard'), findsNothing);
+    });
+  });
 }
