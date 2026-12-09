@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/empty_state.dart';
-import '../../widgets/status_chip.dart';
+import '../../widgets/donor/donor_components.dart';
 import 'admin_user_details_screen.dart';
 
 /// Admin user management: search and filter every account, then tap
-/// a row to open its details (suspend / activate).
+/// a card to open its details (suspend / activate).
 class AdminUsersScreen extends StatefulWidget {
   const AdminUsersScreen({
     super.key,
@@ -61,44 +61,48 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     });
   }
 
-  Color _roleColor(String role) {
+  (Color, Color) _roleTint(String role) {
     switch (role) {
       case 'NGO':
-        return const Color(0xFF1D4ED8);
+        return (DonorColors.info, DonorColors.infoSoft);
       case 'Admin':
-        return const Color(0xFF6D28D9);
+        return (DonorColors.violet, DonorColors.violetSoft);
       case 'Donor':
       default:
-        return const Color(0xFF16845B);
+        return (DonorColors.primary, DonorColors.primarySoft);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final state = widget._adminState;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final query = _searchQuery.trim().toLowerCase();
-        final filtered = state.allUsers.where((user) {
-          if (query.isNotEmpty &&
-              !user.name.toLowerCase().contains(query) &&
-              !user.email.toLowerCase().contains(query)) {
-            return false;
-          }
-          if (_roleFilter != null && user.role != _roleFilter) return false;
-          if (_statusFilter != null && user.status != _statusFilter) {
-            return false;
-          }
-          return true;
-        }).toList();
-        return Scaffold(
-          appBar: AppBar(title: const Text('Manage Users')),
-          body: Center(
-            child: SizedBox(
-              width: 600,
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final query = _searchQuery.trim().toLowerCase();
+          final filtered = state.allUsers.where((user) {
+            if (query.isNotEmpty &&
+                !user.name.toLowerCase().contains(query) &&
+                !user.email.toLowerCase().contains(query)) {
+              return false;
+            }
+            if (_roleFilter != null && user.role != _roleFilter) return false;
+            if (_statusFilter != null && user.status != _statusFilter) {
+              return false;
+            }
+            return true;
+          }).toList();
+          return Scaffold(
+            appBar: AppBar(title: const Text('Manage Users')),
+            body: DonorBody(
               child: ListView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.fromLTRB(
+                  DonorSpace.page,
+                  DonorSpace.lg,
+                  DonorSpace.page,
+                  DonorSpace.xxxl,
+                ),
                 children: [
                   TextField(
                     controller: _searchController,
@@ -106,18 +110,14 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                       prefixIcon: Icon(Icons.search),
                       hintText: 'Search by name or email',
                     ),
-                    onChanged: (value) =>
-                        setState(() => _searchQuery = value),
+                    onChanged: (value) => setState(() => _searchQuery = value),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.md),
                   DropdownButtonFormField<String>(
                     value: _roleFilter,
                     decoration: const InputDecoration(labelText: 'Role'),
                     items: const [
-                      DropdownMenuItem<String>(
-                        value: null,
-                        child: Text('All'),
-                      ),
+                      DropdownMenuItem<String>(value: null, child: Text('All')),
                       DropdownMenuItem<String>(
                         value: 'Donor',
                         child: Text('Donor'),
@@ -131,10 +131,9 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                         child: Text('Admin'),
                       ),
                     ],
-                    onChanged: (value) =>
-                        setState(() => _roleFilter = value),
+                    onChanged: (value) => setState(() => _roleFilter = value),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.md),
                   DropdownButtonFormField<AccountStatus>(
                     value: _statusFilter,
                     decoration: const InputDecoration(labelText: 'Status'),
@@ -152,8 +151,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                         child: Text('Suspended'),
                       ),
                     ],
-                    onChanged: (value) =>
-                        setState(() => _statusFilter = value),
+                    onChanged: (value) => setState(() => _statusFilter = value),
                   ),
                   if (_hasActiveFilters)
                     Align(
@@ -163,23 +161,26 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                         child: const Text('Clear filters'),
                       ),
                     ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: DonorSpace.sm),
                   if (state.allUsers.isEmpty)
-                    const EmptyState(
-                      icon: Icons.people_outline,
-                      title: 'No users yet',
-                      message:
-                          'User accounts will appear here once people register.',
+                    const DonorCard(
+                      child: DonorEmptyState(
+                        icon: Icons.people_outline,
+                        title: 'No users yet',
+                        message: 'User accounts will appear here once people register.',
+                      ),
                     )
                   else if (filtered.isEmpty)
                     Column(
                       children: [
-                        const EmptyState(
-                          icon: Icons.search_off_outlined,
-                          title: 'No matching users',
-                          message:
-                              'Try a different search or clear the filters to see all users.',
+                        const DonorCard(
+                          child: DonorEmptyState(
+                            icon: Icons.search_off_outlined,
+                            title: 'No matching users',
+                            message: 'Try a different search or clear the filters to see all users.',
+                          ),
                         ),
+                        const SizedBox(height: DonorSpace.sm),
                         TextButton(
                           onPressed: _clearFilters,
                           child: const Text('Clear filters'),
@@ -189,82 +190,16 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                   else
                     for (final user in filtered)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Card(
-                          // Custom row instead of ListTile: ListTile
-                          // caps its trailing slot at 56px, so the two
-                          // chips (role + status, 58px) overflowed by
-                          // 2px. The Row keeps the same look with no
-                          // height cap on the chips.
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => AdminUserDetailsScreen(
-                                  userId: user.id,
-                                  state: state,
-                                ),
-                              ),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 12,
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  CircleAvatar(
-                                    backgroundColor: const Color(0xFFE7F4ED),
-                                    foregroundColor: const Color(0xFF16845B),
-                                    child: Text(
-                                      user.name.isNotEmpty
-                                          ? user.name[0].toUpperCase()
-                                          : '?',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          user.name,
-                                          style: const TextStyle(
-                                            fontSize: 16,
-                                          ),
-                                        ),
-                                        Text(user.email),
-                                        if (user.phone.isNotEmpty)
-                                          Text(user.phone),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      StatusChip(
-                                        label: user.role,
-                                        color: _roleColor(user.role),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      StatusChip(
-                                        label: user.status.label,
-                                        color: user.status ==
-                                                AccountStatus.active
-                                            ? const Color(0xFF16845B)
-                                            : const Color(0xFF6B7280),
-                                      ),
-                                    ],
-                                  ),
-                                ],
+                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
+                        child: _UserCard(
+                          user: user,
+                          roleTint: _roleTint(user.role),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AdminUserDetailsScreen(
+                                userId: user.id,
+                                state: state,
                               ),
                             ),
                           ),
@@ -273,9 +208,127 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                 ],
               ),
             ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// One account row.
+///
+/// Custom Row layout, not a ListTile: ListTile caps its trailing slot
+/// at 56px, so the two chips (role + status, 58px) overflowed by 2px.
+/// The Row keeps the same look with no height cap on the chips.
+class _UserCard extends StatelessWidget {
+  const _UserCard({
+    required this.user,
+    required this.roleTint,
+    required this.onTap,
+  });
+
+  final UserModel user;
+  final (Color, Color) roleTint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final suspended = user.status == AccountStatus.suspended;
+    return DonorCard(
+      onTap: onTap,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InitialsAvatar(name: user.name),
+          const SizedBox(width: DonorSpace.lg),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  user.name,
+                  style: theme.titleMedium,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  user.email,
+                  style: theme.bodySmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (user.phone.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    user.phone,
+                    style: theme.bodySmall,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
           ),
-        );
-      },
+          const SizedBox(width: DonorSpace.md),
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              _Pill(
+                label: user.role,
+                foreground: roleTint.$1,
+                background: roleTint.$2,
+              ),
+              const SizedBox(height: 6),
+              _Pill(
+                label: user.status.label,
+                foreground: suspended
+                    ? DonorColors.neutral
+                    : DonorColors.primary,
+                background: suspended
+                    ? DonorColors.neutralSoft
+                    : DonorColors.primarySoft,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Small tinted label pill (role / account status).
+class _Pill extends StatelessWidget {
+  const _Pill({
+    required this.label,
+    required this.foreground,
+    required this.background,
+  });
+
+  final String label;
+  final Color foreground;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(DonorRadius.pill),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: foreground,
+          fontWeight: FontWeight.w700,
+          fontSize: 12,
+        ),
+      ),
     );
   }
 }

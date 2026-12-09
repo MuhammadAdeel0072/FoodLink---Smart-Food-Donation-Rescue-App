@@ -1,10 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
+import '../../core/utils/donor_format.dart';
 import '../../models/ngo_request_stage.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/donation_card.dart';
+import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
-import '../../widgets/status_chip.dart';
 import 'ngo_actions.dart';
 
 /// One of the NGO's own pickup requests (SRS FR-15 – FR-18): status
@@ -24,71 +25,87 @@ class NgoRequestDetailsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = _state ?? DonorState.instance;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final request = state.requestRepository.getById(requestId);
-        final me = state.currentDonor;
-        if (request == null || me == null || request.ngoId != me.id) {
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final request = state.requestRepository.getById(requestId);
+          final me = state.currentDonor;
+          if (request == null || me == null || request.ngoId != me.id) {
+            return Scaffold(
+              appBar: AppBar(title: const Text('Request Details')),
+              body: const Center(child: Text('Pickup request not found.')),
+            );
+          }
+          final stage = state.requestStage(request);
+          final donation = state.donationRepository.getById(request.donationId);
+          final donor = donation == null
+              ? null
+              : state.userById(donation.donorId);
+          final contactShared =
+              stage == NgoRequestStage.approved ||
+              stage == NgoRequestStage.collected ||
+              stage == NgoRequestStage.delivered;
+          final actions = ngoRequestActionButtons(
+            context,
+            state,
+            request,
+            stage,
+          );
+          final theme = Theme.of(context).textTheme;
           return Scaffold(
             appBar: AppBar(title: const Text('Request Details')),
-            body: const Center(child: Text('Pickup request not found.')),
-          );
-        }
-        final stage = state.requestStage(request);
-        final donation = state.donationRepository.getById(request.donationId);
-        final donor = donation == null ? null : state.userById(donation.donorId);
-        final contactShared =
-            stage == NgoRequestStage.approved ||
-            stage == NgoRequestStage.collected ||
-            stage == NgoRequestStage.delivered;
-        final actions = ngoRequestActionButtons(context, state, request, stage);
-        return Scaffold(
-          appBar: AppBar(title: const Text('Request Details')),
-          body: NgoPage(
-            children: [
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
+            body: NgoPage(
+              children: [
+                DonorCard(
+                  padding: const EdgeInsets.all(DonorSpace.xl),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(
                             child: Text(
                               donation?.foodName ?? request.donationName,
-                              style: const TextStyle(
+                              style: theme.headlineSmall?.copyWith(
                                 fontSize: 22,
-                                fontWeight: FontWeight.bold,
                               ),
                             ),
                           ),
+                          const SizedBox(width: DonorSpace.sm),
                           NgoStageChip(stage),
                         ],
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: DonorSpace.xl),
                       NgoStageTimeline(stage: stage),
                     ],
                   ),
                 ),
-              ),
-              if (actions.isNotEmpty) ...[
-                const SizedBox(height: 16),
-                for (final action in actions)
-                  SizedBox(width: double.infinity, child: action),
-              ],
-              const SizedBox(height: 20),
-              const NgoSectionTitle('Your request'),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
+                if (actions.isNotEmpty) ...[
+                  const SizedBox(height: DonorSpace.lg),
+                  Wrap(
+                    spacing: DonorSpace.sm,
+                    runSpacing: DonorSpace.sm,
+                    children: [
+                      for (final action in actions)
+                        SizedBox(width: double.infinity, child: action),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: DonorSpace.xxl),
+                const DonorSectionHeader(title: 'Your request'),
+                DonorCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DonorSpace.lg,
+                    vertical: DonorSpace.xs,
+                  ),
                   child: Column(
                     children: [
                       NgoInfoRow(
                         icon: Icons.scale_outlined,
                         label: 'Requested quantity',
-                        value: formatQuantity(
+                        value: DonorFormat.quantity(
                           request.requestedQuantity,
                           request.unit,
                         ),
@@ -96,12 +113,12 @@ class NgoRequestDetailsScreen extends StatelessWidget {
                       NgoInfoRow(
                         icon: Icons.event,
                         label: 'Proposed pickup time',
-                        value: formatDateTime(request.proposedPickupTime),
+                        value: DonorFormat.dateTime(request.proposedPickupTime),
                       ),
                       NgoInfoRow(
                         icon: Icons.history,
                         label: 'Requested on',
-                        value: formatDateTime(request.createdAt),
+                        value: DonorFormat.dateTime(request.createdAt),
                       ),
                       if (request.message.isNotEmpty)
                         NgoInfoRow(
@@ -112,13 +129,11 @@ class NgoRequestDetailsScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-              ),
-              if (donation != null) ...[
-                const SizedBox(height: 20),
-                const NgoSectionTitle('Donation & pickup'),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
+                if (donation != null) ...[
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(title: 'Donation & pickup'),
+                  DonorCard(
+                    padding: const EdgeInsets.all(DonorSpace.lg),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -126,23 +141,29 @@ class NgoRequestDetailsScreen extends StatelessWidget {
                           children: [
                             Expanded(
                               child: Text(
-                                '${donation.category} • ${formatQuantity(donation.quantity, donation.unit)} offered',
+                                '${donation.category} • ${DonorFormat.quantity(donation.quantity, donation.unit)} offered',
+                                style: theme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                            StatusChip.donation(donation.status),
+                            const SizedBox(width: DonorSpace.sm),
+                            DonorStatusChip.donation(donation.status),
                           ],
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: DonorSpace.sm),
                         NgoInfoRow(
                           icon: Icons.health_and_safety_outlined,
                           label: 'Safe-use deadline',
-                          value: formatDateTime(donation.safeUseDeadline),
+                          value: DonorFormat.dateTime(donation.safeUseDeadline),
                         ),
                         NgoInfoRow(
                           icon: Icons.access_time,
                           label: 'Pickup window',
-                          value:
-                              '${formatDateTime(donation.pickupStart)} – ${formatDateTime(donation.pickupEnd)}',
+                          value: DonorFormat.window(
+                            donation.pickupStart,
+                            donation.pickupEnd,
+                          ),
                         ),
                         NgoInfoRow(
                           icon: Icons.place_outlined,
@@ -172,7 +193,7 @@ class NgoRequestDetailsScreen extends StatelessWidget {
                             child: Text(
                               'Donor contact details are shared once your request is approved.',
                               style: TextStyle(
-                                color: NgoColors.muted,
+                                color: DonorColors.muted,
                                 fontSize: 12.5,
                               ),
                             ),
@@ -186,16 +207,16 @@ class NgoRequestDetailsScreen extends StatelessWidget {
                       ],
                     ),
                   ),
-                ),
+                ],
+                if (stage.isActive) ...[
+                  const SizedBox(height: DonorSpace.xxl),
+                  const FoodSafetyCard(compact: true),
+                ],
               ],
-              if (stage.isActive) ...[
-                const SizedBox(height: 20),
-                const FoodSafetyCard(compact: true),
-              ],
-            ],
-          ),
-        );
-      },
+            ),
+          );
+        },
+      ),
     );
   }
 }

@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../models/ngo_request_stage.dart';
 import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/empty_state.dart';
+import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
 import 'ngo_actions.dart';
 import 'ngo_request_details_screen.dart';
@@ -13,11 +14,8 @@ import 'ngo_request_details_screen.dart';
 /// rejected / cancelled), each filterable by stage, with the stage's
 /// action on every card.
 class NgoMyRequestsScreen extends StatefulWidget {
-  const NgoMyRequestsScreen({
-    super.key,
-    DonorState? state,
-    this.initialStage,
-  }) : _state = state;
+  const NgoMyRequestsScreen({super.key, DonorState? state, this.initialStage})
+    : _state = state;
 
   final DonorState? _state;
 
@@ -63,53 +61,55 @@ class _NgoMyRequestsScreenState extends State<NgoMyRequestsScreen> {
     final state = _state;
     final initialIndex =
         widget.initialStage != null && widget.initialStage!.isFinal ? 1 : 0;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final current = state.ngoActiveRequests;
-        final previous = state.ngoPastRequests;
-        return DefaultTabController(
-          length: 2,
-          initialIndex: initialIndex,
-          child: Scaffold(
-            appBar: AppBar(
-              title: const Text('My Requests'),
-              bottom: TabBar(
-                tabs: [
-                  Tab(text: 'Current (${current.length})'),
-                  Tab(text: 'Previous (${previous.length})'),
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final current = state.ngoActiveRequests;
+          final previous = state.ngoPastRequests;
+          return DefaultTabController(
+            length: 2,
+            initialIndex: initialIndex,
+            child: Scaffold(
+              appBar: AppBar(
+                title: const Text('My Requests'),
+                bottom: TabBar(
+                  tabs: [
+                    Tab(text: 'Current (${current.length})'),
+                    Tab(text: 'Previous (${previous.length})'),
+                  ],
+                ),
+              ),
+              body: TabBarView(
+                children: [
+                  _RequestList(
+                    state: state,
+                    requests: current,
+                    stages: _currentStages,
+                    filter: _currentFilter,
+                    onFilter: (s) => setState(() => _currentFilter = s),
+                    emptyTitle: 'No current requests',
+                    emptyMessage:
+                        'Browse available donations and request a pickup. '
+                        'Pending, approved and collected requests appear here.',
+                  ),
+                  _RequestList(
+                    state: state,
+                    requests: previous,
+                    stages: _previousStages,
+                    filter: _previousFilter,
+                    onFilter: (s) => setState(() => _previousFilter = s),
+                    emptyTitle: 'No previous requests',
+                    emptyMessage:
+                        'Delivered, rejected and cancelled requests are kept '
+                        'here with their final status.',
+                  ),
                 ],
               ),
             ),
-            body: TabBarView(
-              children: [
-                _RequestList(
-                  state: state,
-                  requests: current,
-                  stages: _currentStages,
-                  filter: _currentFilter,
-                  onFilter: (s) => setState(() => _currentFilter = s),
-                  emptyTitle: 'No current requests',
-                  emptyMessage:
-                      'Browse available donations and request a pickup. '
-                      'Pending, approved and collected requests appear here.',
-                ),
-                _RequestList(
-                  state: state,
-                  requests: previous,
-                  stages: _previousStages,
-                  filter: _previousFilter,
-                  onFilter: (s) => setState(() => _previousFilter = s),
-                  emptyTitle: 'No previous requests',
-                  emptyMessage:
-                      'Delivered, rejected and cancelled requests are kept '
-                      'here with their final status.',
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
@@ -159,15 +159,15 @@ class _RequestList extends StatelessWidget {
               ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: DonorSpace.lg),
         if (requests.isEmpty)
-          EmptyState(
+          DonorEmptyState(
             icon: Icons.assignment_outlined,
             title: emptyTitle,
             message: emptyMessage,
           )
         else if (shown.isEmpty)
-          const EmptyState(
+          const DonorEmptyState(
             icon: Icons.filter_alt_off_outlined,
             title: 'Nothing with this status',
             message: 'Choose another status filter.',
@@ -175,7 +175,7 @@ class _RequestList extends StatelessWidget {
         else
           for (final request in shown)
             Padding(
-              padding: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.only(bottom: DonorSpace.md),
               child: NgoRequestCard(
                 request: request,
                 stage: state.requestStage(request),

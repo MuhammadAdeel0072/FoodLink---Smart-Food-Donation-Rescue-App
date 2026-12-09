@@ -1,32 +1,22 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../core/utils/date_time_utils.dart';
+import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../models/ngo_request_stage.dart';
 import '../../models/pickup_request_model.dart';
-import '../donation_card.dart';
-import '../status_chip.dart';
+import '../donor/donor_components.dart' hide DeadlinePill;
 
-/// Shared visual building blocks for the NGO module. They follow the
-/// existing FoodLink system: green 0xFF16845B, background 0xFFF7FAF8,
-/// white cards with border 0xFFE3EBE6 and radius 16 (from the app
-/// [CardTheme]), 20px list padding and the existing [StatusChip].
-class NgoColors {
-  static const green = Color(0xFF16845B);
-  static const darkGreen = Color(0xFF0E5E40);
-  static const softGreen = Color(0xFFE7F4ED);
-  static const background = Color(0xFFF7FAF8);
-  static const border = Color(0xFFE3EBE6);
-  static const amber = Color(0xFF8A6D00);
-  static const softAmber = Color(0xFFFDF6E3);
-  static const red = Color(0xFFB91C1C);
-  static const muted = Colors.black54;
-}
-
-/// Centres page content at a readable width on tablets / desktop while
-/// filling small phones. Children are built eagerly (not a lazy
-/// ListView) so form fields scrolled off-screen stay mounted and are
-/// still validated; NGO pages hold small in-memory lists.
+/// Shared visual building blocks for the NGO module, restyled to the
+/// Donor "Warm Rescue" design language: [DonorColors] tokens,
+/// [DonorSpace] / [DonorRadius] geometry, [DonorShadows] elevation and
+/// the [DonorTheme] typography. The widget APIs used by the NGO
+/// screens are unchanged, so every call site keeps working.
+///
+/// (The old NGO palette — green 0xFF16845B on 0xFFF7FAF8 — is gone:
+/// it was referenced only from this file and the NGO screens, and
+/// every reference now uses [DonorColors].)
 class NgoPage extends StatelessWidget {
   const NgoPage({super.key, required this.children, this.maxWidth = 640});
 
@@ -36,7 +26,12 @@ class NgoPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.fromLTRB(
+        DonorSpace.page,
+        DonorSpace.sm,
+        DonorSpace.page,
+        DonorSpace.xxxl,
+      ),
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
@@ -51,14 +46,64 @@ class NgoPage extends StatelessWidget {
   }
 }
 
+/// Pill-shaped stage label with icon, in Donor status colours.
+/// Colour is never the only signal: every stage also has an icon.
 class NgoStageChip extends StatelessWidget {
   const NgoStageChip(this.stage, {super.key});
 
   final NgoRequestStage stage;
 
+  (Color, Color) get _palette {
+    switch (stage) {
+      case NgoRequestStage.pending:
+        return (DonorColors.accentInk, DonorColors.accentSoft);
+      case NgoRequestStage.approved:
+        return (DonorColors.primary, DonorColors.primarySoft);
+      case NgoRequestStage.collected:
+        return (DonorColors.violet, DonorColors.violetSoft);
+      case NgoRequestStage.delivered:
+        return (DonorColors.teal, DonorColors.tealSoft);
+      case NgoRequestStage.rejected:
+        return (DonorColors.danger, DonorColors.dangerSoft);
+      case NgoRequestStage.cancelled:
+        return (DonorColors.neutral, DonorColors.neutralSoft);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) =>
-      StatusChip(label: stage.label, color: stage.color);
+  Widget build(BuildContext context) {
+    final (fg, bg) = _palette;
+    return Semantics(
+      label: 'Status: ${stage.label}',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(DonorRadius.pill),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(stage.icon, size: 15, color: fg),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                stage.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: fg,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class NgoSectionTitle extends StatelessWidget {
@@ -74,23 +119,11 @@ class NgoSectionTitle extends StatelessWidget {
   final VoidCallback? onAction;
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              title,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-            ),
-          ),
-          if (actionLabel != null && onAction != null)
-            TextButton(onPressed: onAction, child: Text(actionLabel!)),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => DonorSectionHeader(
+    title: title,
+    actionLabel: actionLabel,
+    onAction: onAction,
+  );
 }
 
 /// One statistic tile. Tappable when [onTap] is given.
@@ -100,7 +133,7 @@ class NgoStatTile extends StatelessWidget {
     required this.label,
     required this.value,
     required this.icon,
-    this.color = NgoColors.green,
+    this.color = DonorColors.primary,
     this.onTap,
   });
 
@@ -112,49 +145,53 @@ class NgoStatTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+    return Semantics(
+      button: onTap != null,
+      label: '$label: $value',
+      excludeSemantics: true,
+      child: DonorCard(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: color, size: 22),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(11),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '$value',
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: NgoColors.muted,
-                        fontSize: 12.5,
-                      ),
-                    ),
-                  ],
+              child: Icon(icon, color: color, size: 20),
+            ),
+            const SizedBox(height: 12),
+            TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: value.toDouble()),
+              duration: const Duration(milliseconds: 500),
+              curve: Curves.easeOutCubic,
+              builder: (context, v, _) => Text(
+                v.round().toString(),
+                style: const TextStyle(
+                  fontSize: 26,
+                  height: 1,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                  color: DonorColors.ink,
                 ),
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                color: DonorColors.muted,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -171,7 +208,7 @@ class NgoStatGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        const spacing = 12.0;
+        const spacing = DonorSpace.md;
         final columns = constraints.maxWidth >= 520 ? 3 : 2;
         final width =
             (constraints.maxWidth - spacing * (columns - 1)) / columns;
@@ -202,27 +239,35 @@ class NgoInfoRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 20, color: NgoColors.green),
-            const SizedBox(width: 10),
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: DonorColors.surfaceAlt,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(icon, size: 19, color: DonorColors.primary),
+            ),
+            const SizedBox(width: DonorSpace.md),
           ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  label,
-                  style: const TextStyle(color: NgoColors.muted, fontSize: 12.5),
-                ),
+                Text(label, style: theme.bodySmall),
                 const SizedBox(height: 2),
                 Text(
                   value,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  style: theme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ],
             ),
@@ -233,8 +278,8 @@ class NgoInfoRow extends StatelessWidget {
   }
 }
 
-/// Small pill showing time left before the safe-use deadline; amber
-/// when under 24 hours.
+/// Small pill showing time left before the safe-use deadline; gold
+/// when under 24 hours, red when past.
 class DeadlinePill extends StatelessWidget {
   const DeadlinePill({super.key, required this.deadline});
 
@@ -244,28 +289,32 @@ class DeadlinePill extends StatelessWidget {
   Widget build(BuildContext context) {
     final soon = DateTimeUtils.isExpiringSoon(deadline);
     final past = DateTimeUtils.isPastDeadline(deadline);
-    final color = past
-        ? NgoColors.red
+    final (fg, bg) = past
+        ? (DonorColors.danger, DonorColors.dangerSoft)
         : soon
-        ? NgoColors.amber
-        : NgoColors.green;
+        ? (DonorColors.accentInk, DonorColors.accentSoft)
+        : (DonorColors.primary, DonorColors.primarySoft);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(20),
+        color: bg,
+        borderRadius: BorderRadius.circular(DonorRadius.pill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.schedule, size: 14, color: color),
+          Icon(Icons.schedule, size: 14, color: fg),
           const SizedBox(width: 4),
-          Text(
-            DateTimeUtils.timeLeftLabel(deadline),
-            style: TextStyle(
-              color: color,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
+          Flexible(
+            child: Text(
+              DateTimeUtils.timeLeftLabel(deadline),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -315,118 +364,133 @@ class NgoDonationCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
+    final theme = Theme.of(context).textTheme;
+    final info = DeadlineInfo.of(donation);
+    return DonorCard(
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 22,
-                    backgroundColor: NgoColors.softGreen,
-                    foregroundColor: NgoColors.green,
-                    child: Icon(categoryIcon(donation.category)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+              CategoryAvatar(category: donation.category, size: 48),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Text(
-                          donation.foodName,
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${donation.category} • ${formatQuantity(donation.quantity, donation.unit)}',
-                          style: const TextStyle(color: NgoColors.muted),
-                        ),
+                        DonorStatusChip.donation(donation.status, dense: true),
+                        _CategoryTag(category: donation.category),
                       ],
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  StatusChip.donation(donation.status),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  DeadlinePill(deadline: donation.safeUseDeadline),
-                  Text(
-                    'Safe until ${formatDateTime(donation.safeUseDeadline)}',
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              _IconLine(
-                icon: Icons.access_time,
-                text:
-                    'Pickup ${formatDateTime(donation.pickupStart)} – ${formatDateTime(donation.pickupEnd)}',
-              ),
-              _IconLine(
-                icon: Icons.place_outlined,
-                text: donation.pickupArea,
-              ),
-              _IconLine(
-                icon: Icons.storefront_outlined,
-                text: 'Donor: ${donation.donorName}',
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: alreadyRequested ? null : onRequest,
-                  icon: Icon(
-                    alreadyRequested
-                        ? Icons.check_circle_outline
-                        : Icons.volunteer_activism,
-                  ),
-                  label: Text(
-                    alreadyRequested ? 'Request Submitted' : 'Request Pickup',
-                  ),
+                    const SizedBox(height: 8),
+                    Text(
+                      donation.foodName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.titleMedium?.copyWith(fontSize: 17),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${DonorFormat.quantity(donation.quantity, donation.unit)} · ${info.leftText}',
+                      style: theme.bodySmall?.copyWith(
+                        color:
+                            info.urgency == DeadlineUrgency.urgent ||
+                                info.urgency == DeadlineUrgency.expired
+                            ? DonorColors.danger
+                            : DonorColors.muted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
               ),
+              if (onTap != null)
+                const Padding(
+                  padding: EdgeInsets.only(left: 4, top: 2),
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    color: DonorColors.subtle,
+                  ),
+                ),
             ],
           ),
-        ),
+          const SizedBox(height: 10),
+          DonorMetaLine(
+            icon: Icons.event_available_outlined,
+            text:
+                'Safe until ${DonorFormat.dateTime(donation.safeUseDeadline)}',
+          ),
+          DonorMetaLine(
+            icon: Icons.schedule_outlined,
+            text:
+                'Pickup ${DonorFormat.window(donation.pickupStart, donation.pickupEnd)}',
+          ),
+          DonorMetaLine(icon: Icons.place_outlined, text: donation.pickupArea),
+          DonorMetaLine(
+            icon: Icons.storefront_outlined,
+            text: 'Donor: ${donation.donorName}',
+          ),
+          if (donation.isExpired)
+            const DonorMetaLine(
+              icon: Icons.error_outline,
+              text: 'Expired — past its safe-use deadline.',
+              color: DonorColors.danger,
+              bold: true,
+            ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: alreadyRequested ? null : onRequest,
+              icon: Icon(
+                alreadyRequested
+                    ? Icons.check_circle_outline
+                    : Icons.volunteer_activism,
+              ),
+              label: Text(
+                alreadyRequested ? 'Request Submitted' : 'Request Pickup',
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _IconLine extends StatelessWidget {
-  const _IconLine({required this.icon, required this.text});
+class _CategoryTag extends StatelessWidget {
+  const _CategoryTag({required this.category});
 
-  final IconData icon;
-  final String text;
+  final String category;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 16, color: NgoColors.muted),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(text, style: const TextStyle(fontSize: 13)),
+    final (fg, _) = DonorCategory.tint(category);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(DonorCategory.icon(category), size: 14, color: fg),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            category,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: DonorColors.muted,
+            ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -462,7 +526,7 @@ class NgoRequestCard extends StatelessWidget {
       case NgoRequestStage.approved:
         return d == null
             ? 'Approved — collect the food during the pickup window.'
-            : 'Approved — collect from ${d.pickupArea} by ${formatDateTime(d.pickupEnd)}.';
+            : 'Approved — collect from ${d.pickupArea} by ${DonorFormat.dateTime(d.pickupEnd)}.';
       case NgoRequestStage.collected:
         return 'Collected — mark as delivered once the food reaches people in need.';
       case NgoRequestStage.delivered:
@@ -476,65 +540,120 @@ class NgoRequestCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
+    final theme = Theme.of(context).textTheme;
+    final (fg, bg) = switch (stage) {
+      NgoRequestStage.pending => (
+        DonorColors.accentInk,
+        DonorColors.accentSoft,
+      ),
+      NgoRequestStage.approved => (
+        DonorColors.primary,
+        DonorColors.primarySoft,
+      ),
+      NgoRequestStage.collected => (DonorColors.violet, DonorColors.violetSoft),
+      NgoRequestStage.delivered => (DonorColors.teal, DonorColors.tealSoft),
+      NgoRequestStage.rejected => (DonorColors.danger, DonorColors.dangerSoft),
+      NgoRequestStage.cancelled => (
+        DonorColors.neutral,
+        DonorColors.neutralSoft,
+      ),
+    };
+    return DonorCard(
+      onTap: onTap,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 20,
-                    backgroundColor: stage.color.withValues(alpha: 0.12),
-                    foregroundColor: stage.color,
-                    child: Icon(stage.icon, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      donation?.foodName ?? request.donationName,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  NgoStageChip(stage),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '${formatQuantity(request.requestedQuantity, request.unit)} • '
-                'Pickup ${formatDateTime(request.proposedPickupTime)}',
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Requested ${formatDateTime(request.createdAt)}',
-                style: const TextStyle(color: NgoColors.muted, fontSize: 12.5),
-              ),
-              if (_hint != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _hint!,
-                  style: TextStyle(
-                    color: stage.color,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(13),
                 ),
-              ],
-              if (actions.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Wrap(spacing: 8, runSpacing: 8, children: actions),
-              ],
+                child: Icon(stage.icon, size: 20, color: fg),
+              ),
+              const SizedBox(width: DonorSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      donation?.foodName ?? request.donationName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.titleMedium,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Requested ${DonorFormat.relative(request.createdAt)}',
+                      style: theme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: DonorSpace.sm),
+              NgoStageChip(stage),
             ],
           ),
-        ),
+          const SizedBox(height: DonorSpace.md),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: DonorColors.surfaceAlt,
+              borderRadius: BorderRadius.circular(DonorRadius.control),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text.rich(
+                  TextSpan(
+                    style: theme.bodyMedium,
+                    children: [
+                      const TextSpan(text: 'Wants '),
+                      TextSpan(
+                        text: DonorFormat.quantity(
+                          request.requestedQuantity,
+                          request.unit,
+                        ),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const TextSpan(text: ' of '),
+                      TextSpan(
+                        text: request.donationName,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+                DonorMetaLine(
+                  icon: Icons.schedule_outlined,
+                  text:
+                      'Pickup ${DonorFormat.dateTime(request.proposedPickupTime)}',
+                ),
+              ],
+            ),
+          ),
+          if (_hint != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              _hint!,
+              style: TextStyle(
+                color: fg,
+                fontSize: 13,
+                height: 1.35,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          if (actions.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Wrap(spacing: 8, runSpacing: 8, children: actions),
+          ],
+        ],
       ),
     );
   }
@@ -552,22 +671,29 @@ class NgoStageTimeline extends StatelessWidget {
   Widget build(BuildContext context) {
     if (stage == NgoRequestStage.rejected ||
         stage == NgoRequestStage.cancelled) {
-      return Row(
-        children: [
-          Icon(stage.icon, color: stage.color),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              stage == NgoRequestStage.rejected
-                  ? 'Request rejected by the donor'
-                  : 'Request cancelled',
-              style: TextStyle(
-                color: stage.color,
-                fontWeight: FontWeight.w600,
+      final (fg, bg) = stage == NgoRequestStage.rejected
+          ? (DonorColors.danger, DonorColors.dangerSoft)
+          : (DonorColors.neutral, DonorColors.neutralSoft);
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(DonorRadius.inner),
+        ),
+        child: Row(
+          children: [
+            Icon(stage.icon, color: fg),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                stage == NgoRequestStage.rejected
+                    ? 'Request rejected by the donor'
+                    : 'Request cancelled',
+                style: TextStyle(color: fg, fontWeight: FontWeight.w600),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
     const steps = <NgoRequestStage>[
@@ -584,11 +710,19 @@ class NgoStageTimeline extends StatelessWidget {
           Expanded(
             child: Column(
               children: [
-                CircleAvatar(
-                  radius: 13,
-                  backgroundColor: i <= current
-                      ? NgoColors.green
-                      : const Color(0xFFE5E7EB),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 350),
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: i <= current
+                        ? DonorColors.primary
+                        : DonorColors.surfaceAlt,
+                    shape: BoxShape.circle,
+                    border: i <= current
+                        ? null
+                        : Border.all(color: DonorColors.line),
+                  ),
                   child: Icon(
                     i < current || stage == NgoRequestStage.delivered
                         ? Icons.check
@@ -596,7 +730,7 @@ class NgoStageTimeline extends StatelessWidget {
                     size: i < current || stage == NgoRequestStage.delivered
                         ? 16
                         : 8,
-                    color: i <= current ? Colors.white : Colors.black26,
+                    color: i <= current ? Colors.white : DonorColors.subtle,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -606,9 +740,10 @@ class NgoStageTimeline extends StatelessWidget {
                     labels[i],
                     style: TextStyle(
                       fontSize: 12,
-                      fontWeight:
-                          i == current ? FontWeight.bold : FontWeight.normal,
-                      color: i <= current ? Colors.black87 : Colors.black45,
+                      fontWeight: i == current
+                          ? FontWeight.bold
+                          : FontWeight.normal,
+                      color: i <= current ? DonorColors.ink : DonorColors.muted,
                     ),
                   ),
                 ),
@@ -643,23 +778,26 @@ class FoodSafetyCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: NgoColors.softAmber,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFF1E3B8)),
+        color: DonorColors.accentSoft,
+        borderRadius: BorderRadius.circular(DonorRadius.inner),
+        border: Border.all(color: const Color(0xFFF1DFB5)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Row(
             children: [
-              Icon(Icons.health_and_safety_outlined, color: NgoColors.amber),
+              Icon(
+                Icons.health_and_safety_outlined,
+                color: DonorColors.accentInk,
+              ),
               SizedBox(width: 8),
               Expanded(
                 child: Text(
                   'Food-safety guidance',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: NgoColors.amber,
+                    color: DonorColors.accentInk,
                   ),
                 ),
               ),
@@ -672,9 +810,15 @@ class FoodSafetyCard extends StatelessWidget {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('•  '),
+                  const Text('•  ', style: TextStyle(color: DonorColors.ink)),
                   Expanded(
-                    child: Text(line, style: const TextStyle(height: 1.35)),
+                    child: Text(
+                      line,
+                      style: const TextStyle(
+                        height: 1.35,
+                        color: DonorColors.ink,
+                      ),
+                    ),
                   ),
                 ],
               ),

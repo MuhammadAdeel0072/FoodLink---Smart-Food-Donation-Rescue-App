@@ -1,17 +1,13 @@
 import 'package:flutter/material.dart';
 
-import 'admin_dashboard.dart';
-import 'donor/donor_dashboard_screen.dart';
-import 'ngo/ngo_dashboard_screen.dart';
+import '../widgets/role_nav_shell.dart';
 
 /// Role dispatcher for dashboards (SRS FR-03).
 ///
-/// Donor role: the complete [DonorDashboardScreen].
-/// NGO role: the restored [NgoDashboardScreen], rewired onto the
-/// shared [DonorState] — it reads the same donation and request
-/// lists the donor writes.
-/// Admin role: the restored [AdminDashboard], with live computed
-/// summary counts and the Create Admin Account dialog.
+/// Each role opens its 5-tab [RoleNavShell]: the Donor, NGO and Admin
+/// tabs share the same shell, with the role's own screens on each tab.
+/// Unknown roles fall back to the Donor shell rather than showing a
+/// preview screen with no data behind it.
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key, required this.role});
 
@@ -20,16 +16,16 @@ class DashboardScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (role == 'Donor') {
-      return const DonorDashboardScreen();
+      return const RoleNavShell(role: 'Donor');
     }
     if (role == 'NGO') {
-      return const NgoDashboardScreen();
+      return const RoleNavShell(role: 'NGO');
     }
     if (role == 'Admin') {
-      return const AdminDashboard();
+      return const RoleNavShell(role: 'Admin');
     }
-    // Unknown role: fall back to the donor dashboard rather than
+    // Unknown role: fall back to the donor shell rather than
     // showing a preview screen with no data behind it.
-    return const DonorDashboardScreen();
+    return const RoleNavShell(role: 'Donor');
   }
 }

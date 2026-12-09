@@ -4,6 +4,7 @@ import 'package:foodlink/app.dart';
 import 'package:foodlink/screens/auth_screen.dart';
 import 'package:foodlink/screens/dashboard_screen.dart';
 import 'package:foodlink/screens/add_donation_screen.dart';
+import 'package:foodlink/screens/ngo/ngo_dashboard_screen.dart';
 import 'package:foodlink/screens/role_selection_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 import 'package:foodlink/screens/welcome_screen.dart';
@@ -114,6 +115,20 @@ void main() {
       const MaterialApp(home: DashboardScreen(role: 'NGO')),
     );
     await tester.pumpAndSettle();
+    // The redesigned NGO dashboard is taller (hero + six-stat
+    // overview), so the donation cards sit below the fold of the
+    // default 800x600 test viewport and the ListView has not built
+    // them yet. Scroll first, exactly as a user would — the same
+    // pattern the donor-form test below uses to reveal its submit
+    // button. The request flow itself is unchanged.
+    await tester.drag(
+      find.descendant(
+        of: find.byType(NgoDashboardScreen),
+        matching: find.byType(ListView),
+      ),
+      const Offset(0, -500),
+    );
+    await tester.pumpAndSettle();
     // The button sits below the fold of the default 800x600 test
     // viewport — the NGO dashboard is a scrollable list — so scroll
     // it into view first, exactly as a user would scroll. The
@@ -131,10 +146,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Submit Request'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('Pickup request submitted successfully.'),
-      findsOneWidget,
-    );
+    expect(find.text('Pickup request submitted successfully.'), findsOneWidget);
     expect(find.text('Request Submitted'), findsWidgets);
   });
 

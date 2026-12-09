@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../core/theme/donor_theme.dart';
 import '../models/donation_model.dart';
 import '../models/pickup_request_model.dart';
 import '../models/user_model.dart';
 import '../state/donor_state.dart';
 import '../widgets/admin_stat_card.dart';
 import '../widgets/confirm_dialog.dart';
-import '../widgets/donation_card.dart';
-import '../widgets/empty_state.dart';
-import '../widgets/status_chip.dart';
+import '../widgets/donor/donor_cards.dart';
+import '../widgets/donor/donor_components.dart';
 import 'admin/admin_donation_details_screen.dart';
 import 'admin/admin_donations_screen.dart';
 import 'admin/admin_profile_screen.dart';
@@ -16,7 +16,7 @@ import 'admin/admin_request_details_screen.dart';
 import 'admin/admin_requests_screen.dart';
 import 'admin/admin_users_screen.dart';
 
-/// Administrator dashboard.
+/// Administrator dashboard in the Donor "Warm Rescue" language.
 ///
 /// Summary counts are computed live from the shared [DonorState] —
 /// nothing is hardcoded. Every stat card navigates to the matching
@@ -31,148 +31,83 @@ class AdminDashboard extends StatelessWidget {
 
   DonorState get _adminState => _state ?? DonorState.instance;
 
-  static const Color green = Color(0xFF16845B);
+  void _open(BuildContext context, Widget screen) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  }
 
   @override
   Widget build(BuildContext context) {
     final state = _adminState;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final admin = state.currentDonor;
-        final recentDonations = state.allDonations.take(3).toList();
-        final recentRequests = state.allRequests.take(3).toList();
-        return Scaffold(
-          backgroundColor: const Color(0xFFF7FAF8),
-          appBar: AppBar(
-            title: const Text('FoodLink - Admin'),
-            actions: [
-              IconButton(
-                tooltip: 'Profile',
-                icon: const Icon(Icons.person_outline),
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AdminProfileScreen(state: state),
-                  ),
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final admin = state.currentDonor;
+          final recentDonations = state.allDonations.take(3).toList();
+          final recentRequests = state.allRequests.take(3).toList();
+          final requests = state.allRequests;
+          int pendingFor(String donationId) => requests
+              .where(
+                (r) =>
+                    r.donationId == donationId &&
+                    r.status == PickupRequestStatus.pending,
+              )
+              .length;
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('FoodLink - Admin'),
+              actions: [
+                IconButton(
+                  tooltip: 'Profile',
+                  icon: const Icon(Icons.person_outline),
+                  onPressed: () =>
+                      _open(context, AdminProfileScreen(state: state)),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Log out',
-                icon: const Icon(Icons.logout),
-                onPressed: () async {
-                  final confirmed = await showConfirmDialog(
-                    context,
-                    title: 'Log out?',
-                    message:
-                        'You will be signed out of the administrator account.',
-                    confirmLabel: 'Log Out',
-                  );
-                  if (!confirmed) return;
-                  if (!context.mounted) return;
-                  state.auth.logout();
-                  Navigator.popUntil(context, (route) => route.isFirst);
-                },
-              ),
-            ],
-          ),
-          body: SafeArea(
-            child: Center(
-              child: SizedBox(
-                width: 600,
-                child: ListView(
-                  padding: const EdgeInsets.all(20),
-                  children: [
-                    const Text(
-                      'Administrator Dashboard',
-                      style: TextStyle(
-                        fontSize: 25,
-                        fontWeight: FontWeight.bold,
-                        color: green,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                CircleAvatar(
-                                  radius: 26,
-                                  backgroundColor: const Color(0xFFE7F4ED),
-                                  foregroundColor: green,
-                                  child: Text(
-                                    (admin?.name.isNotEmpty ?? false)
-                                        ? admin!.name[0].toUpperCase()
-                                        : 'A',
-                                    style: const TextStyle(
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        admin?.name ?? 'Administrator',
-                                        style: const TextStyle(
-                                          fontSize: 20,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      const StatusChip(
-                                        label: 'Administrator',
-                                        color: green,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
-                            const Text(
-                              'Monitor users, donations and pickup requests across FoodLink.',
-                              style: TextStyle(color: Colors.black54),
-                            ),
-                            const SizedBox(height: 16),
-                            Wrap(
-                              spacing: 12,
-                              children: [
-                                OutlinedButton(
-                                  onPressed: () => Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) =>
-                                          AdminProfileScreen(state: state),
-                                    ),
-                                  ),
-                                  child: const Text('View Profile'),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Users',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _statRow([
+                IconButton(
+                  tooltip: 'Log out',
+                  icon: const Icon(Icons.logout_rounded),
+                  onPressed: () async {
+                    final confirmed = await showConfirmDialog(
+                      context,
+                      title: 'Log out?',
+                      message: 'You will be signed out of the administrator account.',
+                      confirmLabel: 'Log Out',
+                    );
+                    if (!confirmed) return;
+                    if (!context.mounted) return;
+                    state.auth.logout();
+                    Navigator.popUntil(context, (route) => route.isFirst);
+                  },
+                ),
+                const SizedBox(width: 6),
+              ],
+            ),
+            body: DonorBody(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  DonorSpace.page,
+                  DonorSpace.sm,
+                  DonorSpace.page,
+                  DonorSpace.xxxl,
+                ),
+                children: [
+                  Text(
+                    'Administrator Dashboard',
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  const SizedBox(height: DonorSpace.lg),
+                  _AdminIdentityCard(
+                    admin: admin,
+                    onViewProfile: () =>
+                        _open(context, AdminProfileScreen(state: state)),
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Users',
+                    subtitle: 'Every account on FoodLink',
+                  ),
+                  _StatsGrid(
+                    tiles: [
                       AdminStatCard(
                         icon: Icons.people_outline,
                         value: '${state.totalUsers}',
@@ -180,63 +115,55 @@ class AdminDashboard extends StatelessWidget {
                         onTap: () => _openUsers(context, state),
                       ),
                       AdminStatCard(
-                        icon: Icons.volunteer_activism,
+                        icon: Icons.volunteer_activism_outlined,
                         value: '${state.totalDonors}',
                         label: 'Donors',
-                        onTap: () => _openUsers(
-                          context,
-                          state,
-                          roleFilter: 'Donor',
-                        ),
+                        color: DonorColors.secondary,
+                        onTap: () =>
+                            _openUsers(context, state, roleFilter: 'Donor'),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.business_outlined,
                         value: '${state.totalNgos}',
                         label: 'NGOs',
-                        onTap: () => _openUsers(
-                          context,
-                          state,
-                          roleFilter: 'NGO',
-                        ),
+                        color: DonorColors.info,
+                        background: DonorColors.infoSoft,
+                        onTap: () =>
+                            _openUsers(context, state, roleFilter: 'NGO'),
                       ),
                       AdminStatCard(
                         icon: Icons.check_circle_outline,
                         value: '${state.activeUserCount}',
                         label: 'Active accounts',
+                        color: DonorColors.teal,
+                        background: DonorColors.tealSoft,
                         onTap: () => _openUsers(
                           context,
                           state,
                           statusFilter: AccountStatus.active,
                         ),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.block_outlined,
                         value: '${state.suspendedUserCount}',
                         label: 'Suspended accounts',
+                        color: DonorColors.neutral,
+                        background: DonorColors.neutralSoft,
                         onTap: () => _openUsers(
                           context,
                           state,
                           statusFilter: AccountStatus.suspended,
                         ),
                       ),
-                    ]),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Donations',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _statRow([
+                    ],
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Donations',
+                    subtitle: 'Every listing, by status',
+                  ),
+                  _StatsGrid(
+                    tiles: [
                       AdminStatCard(
                         icon: Icons.restaurant_outlined,
                         value: '${state.totalDonationCount}',
@@ -248,20 +175,20 @@ class AdminDashboard extends StatelessWidget {
                         value:
                             '${state.donationCountByStatus(DonationStatus.available)}',
                         label: 'Available',
+                        color: DonorColors.secondary,
                         onTap: () => _openDonations(
                           context,
                           state,
                           statusFilter: DonationStatus.available,
                         ),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.pending_actions,
                         value:
                             '${state.donationCountByStatus(DonationStatus.requested)}',
                         label: 'Requested',
+                        color: DonorColors.accentInk,
+                        background: DonorColors.accentSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
@@ -273,20 +200,21 @@ class AdminDashboard extends StatelessWidget {
                         value:
                             '${state.donationCountByStatus(DonationStatus.reserved)}',
                         label: 'Reserved',
+                        color: DonorColors.info,
+                        background: DonorColors.infoSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
                           statusFilter: DonationStatus.reserved,
                         ),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.check_circle_outline,
                         value:
                             '${state.donationCountByStatus(DonationStatus.collected)}',
                         label: 'Collected',
+                        color: DonorColors.violet,
+                        background: DonorColors.violetSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
@@ -298,20 +226,21 @@ class AdminDashboard extends StatelessWidget {
                         value:
                             '${state.donationCountByStatus(DonationStatus.delivered)}',
                         label: 'Delivered',
+                        color: DonorColors.teal,
+                        background: DonorColors.tealSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
                           statusFilter: DonationStatus.delivered,
                         ),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.cancel_outlined,
                         value:
                             '${state.donationCountByStatus(DonationStatus.cancelled)}',
                         label: 'Cancelled',
+                        color: DonorColors.danger,
+                        background: DonorColors.dangerSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
@@ -323,24 +252,23 @@ class AdminDashboard extends StatelessWidget {
                         value:
                             '${state.donationCountByStatus(DonationStatus.removed)}',
                         label: 'Removed',
+                        color: DonorColors.neutral,
+                        background: DonorColors.neutralSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
                           statusFilter: DonationStatus.removed,
                         ),
                       ),
-                    ]),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Pickup Requests',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _statRow([
+                    ],
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Pickup Requests',
+                    subtitle: 'Every request, by status',
+                  ),
+                  _StatsGrid(
+                    tiles: [
                       AdminStatCard(
                         icon: Icons.pending_actions,
                         value: '${state.allRequests.length}',
@@ -352,20 +280,20 @@ class AdminDashboard extends StatelessWidget {
                         value:
                             '${state.requestCountByStatus(PickupRequestStatus.pending)}',
                         label: 'Pending',
+                        color: DonorColors.accentInk,
+                        background: DonorColors.accentSoft,
                         onTap: () => _openRequests(
                           context,
                           state,
                           statusFilter: PickupRequestStatus.pending,
                         ),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.check_circle_outline,
                         value:
                             '${state.requestCountByStatus(PickupRequestStatus.approved)}',
                         label: 'Approved',
+                        color: DonorColors.secondary,
                         onTap: () => _openRequests(
                           context,
                           state,
@@ -377,192 +305,137 @@ class AdminDashboard extends StatelessWidget {
                         value:
                             '${state.requestCountByStatus(PickupRequestStatus.rejected)}',
                         label: 'Rejected',
+                        color: DonorColors.danger,
+                        background: DonorColors.dangerSoft,
                         onTap: () => _openRequests(
                           context,
                           state,
                           statusFilter: PickupRequestStatus.rejected,
                         ),
                       ),
-                    ]),
-                    const SizedBox(height: 12),
-                    _statRow([
                       AdminStatCard(
                         icon: Icons.block_outlined,
                         value:
                             '${state.requestCountByStatus(PickupRequestStatus.cancelled)}',
                         label: 'Cancelled',
+                        color: DonorColors.neutral,
+                        background: DonorColors.neutralSoft,
                         onTap: () => _openRequests(
                           context,
                           state,
                           statusFilter: PickupRequestStatus.cancelled,
                         ),
                       ),
-                    ]),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Recent donations',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (recentDonations.isEmpty)
-                      const EmptyState(
+                    ],
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  DonorSectionHeader(
+                    title: 'Recent donations',
+                    subtitle: 'Newest first',
+                    actionLabel: recentDonations.isEmpty ? null : 'View all',
+                    onAction: () => _openDonations(context, state),
+                  ),
+                  if (recentDonations.isEmpty)
+                    const DonorCard(
+                      child: DonorEmptyState(
                         icon: Icons.restaurant_outlined,
                         title: 'No donations yet',
-                        message:
-                            'Donations will appear here when donors publish them.',
-                      )
-                    else
-                      for (final donation in recentDonations)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: DonationCard(
-                            donation: donation,
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => AdminDonationDetailsScreen(
-                                  donationId: donation.id,
-                                ),
-                              ),
+                        message: 'Donations will appear here when donors publish them.',
+                      ),
+                    )
+                  else
+                    for (final donation in recentDonations)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
+                        child: DonorDonationCard(
+                          donation: donation,
+                          compact: true,
+                          pendingRequests: pendingFor(donation.id),
+                          onTap: () => _open(
+                            context,
+                            AdminDonationDetailsScreen(
+                              donationId: donation.id,
+                              state: state,
                             ),
                           ),
                         ),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Recent pickup requests',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    if (recentRequests.isEmpty)
-                      const EmptyState(
+                  const SizedBox(height: DonorSpace.xxl),
+                  DonorSectionHeader(
+                    title: 'Recent pickup requests',
+                    subtitle: 'Newest first',
+                    actionLabel: recentRequests.isEmpty ? null : 'View all',
+                    onAction: () => _openRequests(context, state),
+                  ),
+                  if (recentRequests.isEmpty)
+                    const DonorCard(
+                      child: DonorEmptyState(
                         icon: Icons.pending_actions,
                         title: 'No pickup requests yet',
-                        message:
-                            'Pickup requests will appear here when NGOs request donations.',
-                      )
-                    else
-                      for (final request in recentRequests)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Card(
-                            child: ListTile(
-                              title: Text(request.donationName),
-                              subtitle: Text(
-                                '${request.ngoName} • ${formatQuantity(request.requestedQuantity, request.unit)}',
-                              ),
-                              trailing: StatusChip.request(request.status),
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => AdminRequestDetailsScreen(
-                                    requestId: request.id,
-                                  ),
-                                ),
-                              ),
+                        message: 'Pickup requests will appear here when NGOs request donations.',
+                      ),
+                    )
+                  else
+                    for (final request in recentRequests)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
+                        child: DonorRequestCard(
+                          request: request,
+                          onTap: () => _open(
+                            context,
+                            AdminRequestDetailsScreen(
+                              requestId: request.id,
+                              state: state,
                             ),
                           ),
                         ),
-
-                    const SizedBox(height: 24),
-                    const Text(
-                      'Management',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
                       ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(title: 'Management'),
+                  DonorCard(
+                    padding: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        _ManagementRow(
+                          icon: Icons.people_outline,
+                          title: 'Manage Users',
+                          onTap: () => _openUsers(context, state),
+                        ),
+                        const Divider(height: 1),
+                        _ManagementRow(
+                          icon: Icons.inventory_2_outlined,
+                          title: 'Manage Donations',
+                          onTap: () => _openDonations(context, state),
+                        ),
+                        const Divider(height: 1),
+                        _ManagementRow(
+                          icon: Icons.pending_actions,
+                          title: 'Manage Pickup Requests',
+                          onTap: () => _openRequests(context, state),
+                        ),
+                        const Divider(height: 1),
+                        _ManagementRow(
+                          icon: Icons.person_outline,
+                          title: 'Admin Profile',
+                          onTap: () =>
+                              _open(context, AdminProfileScreen(state: state)),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
-                    Card(
-                      child: Column(
-                        children: [
-                          ListTile(
-                            leading: const Icon(
-                              Icons.people_outline,
-                              color: green,
-                            ),
-                            title: const Text('Manage Users'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _openUsers(context, state),
-                          ),
-                          const Divider(height: 1),
-                          ListTile(
-                            leading: const Icon(
-                              Icons.inventory_2_outlined,
-                              color: green,
-                            ),
-                            title: const Text('Manage Donations'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _openDonations(context, state),
-                          ),
-                          const Divider(height: 1),
-                          ListTile(
-                            leading: const Icon(
-                              Icons.pending_actions,
-                              color: green,
-                            ),
-                            title: const Text('Manage Pickup Requests'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _openRequests(context, state),
-                          ),
-                          const Divider(height: 1),
-                          ListTile(
-                            leading: const Icon(
-                              Icons.person_outline,
-                              color: green,
-                            ),
-                            title: const Text('Admin Profile'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    AdminProfileScreen(state: state),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _AdminOption(
-                      icon: Icons.person_add_alt_1_outlined,
-                      title: 'Create Admin Account',
-                      subtitle: 'Add an administrator for this app session',
-                      onTap: () => _showCreateAdminDialog(context, state),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: DonorSpace.md),
+                  _AdminOption(
+                    icon: Icons.person_add_alt_1_outlined,
+                    title: 'Create Admin Account',
+                    subtitle: 'Add an administrator for this app session',
+                    onTap: () => showCreateAdminAccountDialog(context, state),
+                  ),
+                ],
               ),
             ),
-          ),
-        );
-      },
-    );
-  }
-
-  /// A row of up to two stat cards. A single card is padded with an
-  /// empty [Expanded] so it keeps the same width as a paired card.
-  Widget _statRow(List<Widget> cards) {
-    final children = <Widget>[];
-    for (var i = 0; i < cards.length; i++) {
-      if (i > 0) children.add(const SizedBox(width: 12));
-      children.add(Expanded(child: cards[i]));
-    }
-    if (cards.length == 1) {
-      children.add(const SizedBox(width: 12));
-      children.add(const Expanded(child: SizedBox.shrink()));
-    }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: children,
+          );
+        },
+      ),
     );
   }
 
@@ -572,14 +445,12 @@ class AdminDashboard extends StatelessWidget {
     String? roleFilter,
     AccountStatus? statusFilter,
   }) {
-    Navigator.push(
+    _open(
       context,
-      MaterialPageRoute(
-        builder: (_) => AdminUsersScreen(
-          state: state,
-          initialRoleFilter: roleFilter,
-          initialStatusFilter: statusFilter,
-        ),
+      AdminUsersScreen(
+        state: state,
+        initialRoleFilter: roleFilter,
+        initialStatusFilter: statusFilter,
       ),
     );
   }
@@ -589,14 +460,9 @@ class AdminDashboard extends StatelessWidget {
     DonorState state, {
     DonationStatus? statusFilter,
   }) {
-    Navigator.push(
+    _open(
       context,
-      MaterialPageRoute(
-        builder: (_) => AdminDonationsScreen(
-          state: state,
-          initialStatusFilter: statusFilter,
-        ),
-      ),
+      AdminDonationsScreen(state: state, initialStatusFilter: statusFilter),
     );
   }
 
@@ -605,58 +471,242 @@ class AdminDashboard extends StatelessWidget {
     DonorState state, {
     PickupRequestStatus? statusFilter,
   }) {
-    Navigator.push(
+    _open(
       context,
-      MaterialPageRoute(
-        builder: (_) => AdminRequestsScreen(
-          state: state,
-          initialStatusFilter: statusFilter,
+      AdminRequestsScreen(state: state, initialStatusFilter: statusFilter),
+    );
+  }
+}
+
+/// The signed-in administrator, with a link to their profile.
+class _AdminIdentityCard extends StatelessWidget {
+  const _AdminIdentityCard({required this.admin, required this.onViewProfile});
+
+  final UserModel? admin;
+  final VoidCallback onViewProfile;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return DonorCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InitialsAvatar(name: admin?.name ?? 'Administrator', size: 52),
+              const SizedBox(width: DonorSpace.lg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      admin?.name ?? 'Administrator',
+                      style: theme.titleLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: DonorColors.primarySoft,
+                        borderRadius: BorderRadius.circular(DonorRadius.pill),
+                      ),
+                      child: const Text(
+                        'Administrator',
+                        style: TextStyle(
+                          color: DonorColors.primaryDark,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: DonorSpace.lg),
+          const Text(
+            'Monitor users, donations and pickup requests across FoodLink.',
+            style: TextStyle(color: DonorColors.muted, fontSize: 14),
+          ),
+          const SizedBox(height: DonorSpace.lg),
+          Wrap(
+            spacing: DonorSpace.md,
+            runSpacing: DonorSpace.sm,
+            children: [
+              OutlinedButton(
+                onPressed: onViewProfile,
+                child: const Text('View Profile'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Responsive stat grid: two columns on phones, four on wide screens.
+class _StatsGrid extends StatelessWidget {
+  const _StatsGrid({required this.tiles});
+
+  final List<Widget> tiles;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 560 ? 4 : 2;
+        const gap = DonorSpace.md;
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final tile in tiles) SizedBox(width: width, child: tile),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// One navigation row inside the Management card.
+class _ManagementRow extends StatelessWidget {
+  const _ManagementRow({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: DonorSpace.lg,
+            vertical: 14,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: DonorColors.primarySoft,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: DonorColors.primary, size: 20),
+              ),
+              const SizedBox(width: DonorSpace.md),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: DonorColors.ink,
+                  ),
+                ),
+              ),
+              const Icon(
+                Icons.chevron_right_rounded,
+                color: DonorColors.subtle,
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+}
 
-  Future<void> _showCreateAdminDialog(
-    BuildContext context,
-    DonorState state,
-  ) async {
-    if (state.currentDonor?.role != 'Admin') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Only an administrator can create accounts.'),
-        ),
-      );
-      return;
-    }
+class _AdminOption extends StatelessWidget {
+  const _AdminOption({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
 
-    final account = await showDialog<_AdminAccountDetails>(
-      context: context,
-      builder: (_) => const _CreateAdminDialog(),
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return DonorCard(
+      onTap: onTap,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: DonorColors.primarySoft,
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(icon, color: DonorColors.primary, size: 24),
+          ),
+          const SizedBox(width: DonorSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: DonorColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: DonorColors.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.arrow_forward_ios_rounded,
+              size: 16,
+              color: DonorColors.subtle,
+            ),
+          ),
+        ],
+      ),
     );
-    if (account == null || !context.mounted) return;
-
-    try {
-      state.createAdminAccount(
-        fullName: account.fullName,
-        email: account.email,
-        phone: account.phone,
-        password: account.password,
-      );
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Admin account created.')));
-    } on StateError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    } on ArgumentError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    }
   }
 }
 
-class _AdminAccountDetails {
-  const _AdminAccountDetails({
+// ---------------------------------------------------------------------
+// Create Admin Account — shared with AdminMoreScreen.
+// ---------------------------------------------------------------------
+
+/// Details collected by [CreateAdminDialog].
+class AdminAccountDetails {
+  const AdminAccountDetails({
     required this.fullName,
     required this.email,
     required this.phone,
@@ -669,14 +719,16 @@ class _AdminAccountDetails {
   final String password;
 }
 
-class _CreateAdminDialog extends StatefulWidget {
-  const _CreateAdminDialog();
+/// Form for a new administrator account. Returns the entered details
+/// (or null when cancelled); creating the account is the caller's job.
+class CreateAdminDialog extends StatefulWidget {
+  const CreateAdminDialog({super.key});
 
   @override
-  State<_CreateAdminDialog> createState() => _CreateAdminDialogState();
+  State<CreateAdminDialog> createState() => _CreateAdminDialogState();
 }
 
-class _CreateAdminDialogState extends State<_CreateAdminDialog> {
+class _CreateAdminDialogState extends State<CreateAdminDialog> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
@@ -750,7 +802,7 @@ class _CreateAdminDialogState extends State<_CreateAdminDialog> {
             if (!_formKey.currentState!.validate()) return;
             Navigator.pop(
               context,
-              _AdminAccountDetails(
+              AdminAccountDetails(
                 fullName: _nameController.text,
                 email: _emailController.text,
                 phone: _phoneController.text,
@@ -765,31 +817,43 @@ class _CreateAdminDialogState extends State<_CreateAdminDialog> {
   }
 }
 
-class _AdminOption extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _AdminOption({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      color: Colors.white,
-      margin: const EdgeInsets.only(bottom: 12),
-      child: ListTile(
-        leading: Icon(icon, color: const Color(0xFF16845B), size: 28),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text(subtitle),
-        trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-        onTap: onTap,
+/// Shows the Create Admin Account flow: only a signed-in admin may
+/// open it; the dialog collects the details and
+/// [DonorState.createAdminAccount] creates the account. Used by both
+/// the dashboard and the More screen so the logic lives in one place.
+Future<void> showCreateAdminAccountDialog(
+  BuildContext context,
+  DonorState state,
+) async {
+  if (state.currentDonor?.role != 'Admin') {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Only an administrator can create accounts.'),
       ),
     );
+    return;
+  }
+
+  final account = await showDialog<AdminAccountDetails>(
+    context: context,
+    builder: (_) => const CreateAdminDialog(),
+  );
+  if (account == null || !context.mounted) return;
+
+  try {
+    state.createAdminAccount(
+      fullName: account.fullName,
+      email: account.email,
+      phone: account.phone,
+      password: account.password,
+    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Admin account created.')));
+  } on StateError catch (error) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(error.message)));
+  } on ArgumentError catch (error) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(error.message)));
   }
 }

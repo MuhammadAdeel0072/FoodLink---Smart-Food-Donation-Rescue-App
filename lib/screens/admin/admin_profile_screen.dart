@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/confirm_dialog.dart';
-import '../../widgets/empty_state.dart';
-import '../../widgets/status_chip.dart';
+import '../../widgets/donor/donor_components.dart';
 
 /// Admin profile: view the signed-in administrator's details, edit
 /// name and phone, and log out.
@@ -47,19 +47,16 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
         phone: _phoneController.text.trim(),
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Profile updated.')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Profile updated.')));
     } on StateError catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
     } on ArgumentError catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message.toString())),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message.toString())));
     }
   }
 
@@ -79,90 +76,95 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final admin = state.currentDonor;
-        if (admin == null || admin.role != 'Admin') {
-          return Scaffold(
-            appBar: AppBar(title: const Text('Admin Profile')),
-            body: const EmptyState(
-              icon: Icons.admin_panel_settings_outlined,
-              title: 'No administrator is signed in.',
-              message:
-                  'Please sign in with an administrator account to view this screen.',
-            ),
-          );
-        }
-        final initial = admin.name.isNotEmpty
-            ? admin.name[0].toUpperCase()
-            : '?';
-        return Scaffold(
-          appBar: AppBar(title: const Text('Admin Profile')),
-          body: Center(
-            child: SizedBox(
-              width: 600,
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        children: [
-                          CircleAvatar(
-                            radius: 36,
-                            backgroundColor: const Color(0xFFE7F4ED),
-                            foregroundColor: const Color(0xFF16845B),
-                            child: Text(
-                              initial,
-                              style: const TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-                          Text(
-                            admin.name,
-                            style: const TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            admin.email,
-                            style: const TextStyle(color: Colors.black54),
-                          ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              const StatusChip(
-                                label: 'Admin',
-                                color: Color(0xFF16845B),
-                              ),
-                              StatusChip(
-                                label: admin.status.label,
-                                color: admin.status == AccountStatus.active
-                                    ? const Color(0xFF16845B)
-                                    : const Color(0xFFB91C1C),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final admin = state.currentDonor;
+          if (admin == null || admin.role != 'Admin') {
+            return Scaffold(
+              appBar: AppBar(title: const Text('Admin Profile')),
+              body: const DonorBody(
+                child: Padding(
+                  padding: EdgeInsets.all(DonorSpace.page),
+                  child: DonorCard(
+                    child: DonorEmptyState(
+                      icon: Icons.admin_panel_settings_outlined,
+                      title: 'No administrator is signed in.',
+                      message: 'Please sign in with an administrator account to view this screen.',
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Edit Profile',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+              ),
+            );
+          }
+          final theme = Theme.of(context).textTheme;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Admin Profile')),
+            body: DonorBody(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  DonorSpace.page,
+                  DonorSpace.lg,
+                  DonorSpace.page,
+                  DonorSpace.xxxl,
+                ),
+                children: [
+                  DonorCard(
+                    child: Column(
+                      children: [
+                        InitialsAvatar(name: admin.name, size: 72),
+                        const SizedBox(height: DonorSpace.lg),
+                        Text(
+                          admin.name,
+                          textAlign: TextAlign.center,
+                          style: theme.titleLarge,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          admin.email,
+                          textAlign: TextAlign.center,
+                          style: theme.bodySmall,
+                        ),
+                        const SizedBox(height: DonorSpace.md),
+                        Wrap(
+                          spacing: DonorSpace.sm,
+                          runSpacing: DonorSpace.sm,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            DonorStatusChip(
+                              style: const DonorStatusStyle(
+                                label: 'Admin',
+                                foreground: DonorColors.primary,
+                                background: DonorColors.primarySoft,
+                                icon: Icons.admin_panel_settings_outlined,
+                                description: '',
+                              ),
+                              dense: true,
+                            ),
+                            DonorStatusChip(
+                              style: DonorStatusStyle(
+                                label: admin.status.label,
+                                foreground: admin.status == AccountStatus.active
+                                    ? DonorColors.primary
+                                    : DonorColors.danger,
+                                background: admin.status == AccountStatus.active
+                                    ? DonorColors.primarySoft
+                                    : DonorColors.dangerSoft,
+                                icon: admin.status == AccountStatus.active
+                                    ? Icons.check_circle_outline
+                                    : Icons.block_outlined,
+                                description: '',
+                              ),
+                              dense: true,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(title: 'Edit Profile'),
                   Form(
                     key: _formKey,
                     child: Column(
@@ -179,18 +181,16 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                             return null;
                           },
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: DonorSpace.md),
                         TextFormField(
                           controller: _phoneController,
-                          decoration: const InputDecoration(
-                            labelText: 'Phone',
-                          ),
+                          decoration: const InputDecoration(labelText: 'Phone'),
                           keyboardType: TextInputType.phone,
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: DonorSpace.xl),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton(
@@ -198,12 +198,12 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                       child: const Text('Save Changes'),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.md),
                   SizedBox(
                     width: double.infinity,
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: const Color(0xFFB91C1C),
+                        foregroundColor: DonorColors.danger,
                       ),
                       onPressed: () => _logOut(state),
                       child: const Text('Log Out'),
@@ -212,9 +212,9 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                 ],
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

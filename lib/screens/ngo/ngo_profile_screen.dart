@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../core/utils/validators.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
 import '../../widgets/status_chip.dart';
 import 'ngo_about_screen.dart';
@@ -18,91 +20,82 @@ class NgoProfileScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = _state ?? DonorState.instance;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final ngo = state.currentDonor;
-        if (ngo == null) {
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final ngo = state.currentDonor;
+          if (ngo == null) {
+            return Scaffold(
+              appBar: AppBar(title: const Text('NGO Profile')),
+              body: const Center(child: Text('You are signed out.')),
+            );
+          }
+          String orDash(String v) => v.trim().isEmpty ? 'Not provided' : v;
+          final theme = Theme.of(context).textTheme;
           return Scaffold(
             appBar: AppBar(title: const Text('NGO Profile')),
-            body: const Center(child: Text('You are signed out.')),
-          );
-        }
-        String orDash(String v) => v.trim().isEmpty ? 'Not provided' : v;
-        return Scaffold(
-          appBar: AppBar(title: const Text('NGO Profile')),
-          body: NgoPage(
-            children: [
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
+            body: NgoPage(
+              children: [
+                DonorCard(
+                  padding: const EdgeInsets.all(DonorSpace.xl),
                   child: Column(
                     children: [
-                      CircleAvatar(
-                        radius: 36,
-                        backgroundColor: NgoColors.softGreen,
-                        foregroundColor: NgoColors.green,
-                        child: Text(
-                          ngo.name.isEmpty ? '?' : ngo.name[0].toUpperCase(),
-                          style: const TextStyle(
-                            fontSize: 30,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
+                      InitialsAvatar(name: ngo.name, size: 72),
+                      const SizedBox(height: DonorSpace.md),
                       Text(
                         ngo.name,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                        ),
+                        style: theme.headlineSmall?.copyWith(fontSize: 22),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: DonorSpace.sm),
                       Wrap(
                         spacing: 8,
                         alignment: WrapAlignment.center,
                         children: [
-                          StatusChip(label: ngo.role, color: NgoColors.green),
+                          StatusChip(
+                            label: ngo.role,
+                            color: DonorColors.primary,
+                          ),
                           StatusChip(
                             label: ngo.status.label,
                             color: ngo.status == AccountStatus.active
-                                ? NgoColors.green
-                                : NgoColors.red,
+                                ? DonorColors.primary
+                                : DonorColors.danger,
                           ),
                         ],
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: NgoStatTile(
-                      label: 'Total requests',
-                      value: state.myNgoRequests.length,
-                      icon: Icons.assignment_outlined,
+                const SizedBox(height: DonorSpace.lg),
+                Row(
+                  children: [
+                    Expanded(
+                      child: NgoStatTile(
+                        label: 'Total requests',
+                        value: state.myNgoRequests.length,
+                        icon: Icons.assignment_outlined,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: NgoStatTile(
-                      label: 'Delivered',
-                      value: state.ngoDeliveredCount,
-                      icon: Icons.task_alt,
-                      color: const Color(0xFF047857),
+                    const SizedBox(width: DonorSpace.md),
+                    Expanded(
+                      child: NgoStatTile(
+                        label: 'Delivered',
+                        value: state.ngoDeliveredCount,
+                        icon: Icons.task_alt,
+                        color: DonorColors.teal,
+                      ),
                     ),
+                  ],
+                ),
+                const SizedBox(height: DonorSpace.xxl),
+                const DonorSectionHeader(title: 'Organisation & contact'),
+                DonorCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DonorSpace.lg,
+                    vertical: DonorSpace.xs,
                   ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              const NgoSectionTitle('Organisation & contact'),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
                   child: Column(
                     children: [
                       NgoInfoRow(
@@ -133,49 +126,54 @@ class NgoProfileScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              FilledButton.icon(
-                icon: const Icon(Icons.edit_outlined),
-                label: const Text('Edit Profile'),
-                onPressed: () async {
-                  final saved = await Navigator.push<bool>(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => NgoEditProfileScreen(state: state),
+                const SizedBox(height: DonorSpace.xxl),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('Edit Profile'),
+                    onPressed: () async {
+                      final saved = await Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => NgoEditProfileScreen(state: state),
+                        ),
+                      );
+                      if (saved == true && context.mounted) {
+                        showNgoMessage(context, 'NGO profile saved.');
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(height: DonorSpace.md),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.health_and_safety_outlined),
+                    label: const Text('About & Food Safety'),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const NgoAboutScreen()),
                     ),
-                  );
-                  if (saved == true && context.mounted) {
-                    showNgoMessage(context, 'NGO profile saved.');
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 48),
+                  ),
                 ),
-                icon: const Icon(Icons.health_and_safety_outlined),
-                label: const Text('About & Food Safety'),
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const NgoAboutScreen()),
+                const SizedBox(height: DonorSpace.md),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: DonorColors.danger,
+                    ),
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Log Out'),
+                    onPressed: () => confirmNgoLogout(context, state),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 48),
-                  foregroundColor: NgoColors.red,
-                ),
-                icon: const Icon(Icons.logout),
-                label: const Text('Log Out'),
-                onPressed: () => confirmNgoLogout(context, state),
-              ),
-            ],
-          ),
-        );
-      },
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -242,62 +240,67 @@ class _NgoEditProfileScreenState extends State<NgoEditProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Edit NGO Profile')),
-      body: Form(
-        key: _formKey,
-        child: NgoPage(
-          children: [
-            TextFormField(
-              controller: _name,
-              decoration: const InputDecoration(labelText: 'NGO name'),
-              textCapitalization: TextCapitalization.words,
-              validator: (v) => Validators.validateRequired(v, 'NGO name'),
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _phone,
-              decoration: const InputDecoration(labelText: 'Contact phone'),
-              keyboardType: TextInputType.phone,
-              validator: Validators.validatePhoneNumber,
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _area,
-              decoration: const InputDecoration(
-                labelText: 'Working area / city',
+    return DonorTheme(
+      child: Scaffold(
+        appBar: AppBar(title: const Text('Edit NGO Profile')),
+        body: Form(
+          key: _formKey,
+          child: NgoPage(
+            children: [
+              TextFormField(
+                controller: _name,
+                decoration: const InputDecoration(labelText: 'NGO name'),
+                textCapitalization: TextCapitalization.words,
+                validator: (v) => Validators.validateRequired(v, 'NGO name'),
               ),
-              textCapitalization: TextCapitalization.words,
-              validator: (v) =>
-                  Validators.validateRequired(v, 'Working area or city'),
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _communities,
-              decoration: const InputDecoration(
-                labelText: 'Communities or people served (optional)',
+              const SizedBox(height: DonorSpace.lg),
+              TextFormField(
+                controller: _phone,
+                decoration: const InputDecoration(labelText: 'Contact phone'),
+                keyboardType: TextInputType.phone,
+                validator: Validators.validatePhoneNumber,
               ),
-              textCapitalization: TextCapitalization.sentences,
-            ),
-            const SizedBox(height: 16),
-            TextFormField(
-              controller: _description,
-              decoration: const InputDecoration(
-                labelText: 'Organisation description (optional)',
-                alignLabelWithHint: true,
+              const SizedBox(height: DonorSpace.lg),
+              TextFormField(
+                controller: _area,
+                decoration: const InputDecoration(
+                  labelText: 'Working area / city',
+                ),
+                textCapitalization: TextCapitalization.words,
+                validator: (v) =>
+                    Validators.validateRequired(v, 'Working area or city'),
               ),
-              minLines: 3,
-              maxLines: 5,
-              maxLength: 300,
-              textCapitalization: TextCapitalization.sentences,
-            ),
-            const SizedBox(height: 12),
-            FilledButton.icon(
-              icon: const Icon(Icons.save_outlined),
-              label: const Text('Save Profile'),
-              onPressed: _save,
-            ),
-          ],
+              const SizedBox(height: DonorSpace.lg),
+              TextFormField(
+                controller: _communities,
+                decoration: const InputDecoration(
+                  labelText: 'Communities or people served (optional)',
+                ),
+                textCapitalization: TextCapitalization.sentences,
+              ),
+              const SizedBox(height: DonorSpace.lg),
+              TextFormField(
+                controller: _description,
+                decoration: const InputDecoration(
+                  labelText: 'Organisation description (optional)',
+                  alignLabelWithHint: true,
+                ),
+                minLines: 3,
+                maxLines: 5,
+                maxLength: 300,
+                textCapitalization: TextCapitalization.sentences,
+              ),
+              const SizedBox(height: DonorSpace.md),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('Save Profile'),
+                  onPressed: _save,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

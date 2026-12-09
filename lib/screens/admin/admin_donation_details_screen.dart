@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
+import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/confirm_dialog.dart';
-import '../../widgets/donation_card.dart';
-import '../../widgets/empty_state.dart';
-import '../../widgets/status_chip.dart';
+import '../../widgets/donor/donor_cards.dart';
+import '../../widgets/donor/donor_components.dart';
 
 /// Admin donation details: full listing information, its associated
 /// pickup requests, and removal for listings that are still
@@ -47,8 +48,7 @@ class AdminDonationDetailsScreen extends StatelessWidget {
     final confirmed = await showConfirmDialog(
       context,
       title: 'Remove this listing?',
-      message:
-          'The listing will be marked Removed and will no longer be available for new pickup requests. Any pending requests for it will be cancelled. The record and its history are kept.',
+      message: 'The listing will be marked Removed and will no longer be available for new pickup requests. Any pending requests for it will be cancelled. The record and its history are kept.',
       confirmLabel: 'Remove Listing',
       destructive: true,
     );
@@ -56,194 +56,198 @@ class AdminDonationDetailsScreen extends StatelessWidget {
     try {
       state.removeDonation(donationId);
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Listing removed.')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Listing removed.')));
     } on StateError catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message)));
     } on ArgumentError catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message.toString())),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(e.message.toString())));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final state = _donorState;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        final donation = state.donationRepository.getById(donationId);
-        if (donation == null) {
-          return Scaffold(
-            appBar: AppBar(title: const Text('Donation Details')),
-            body: const EmptyState(
-              icon: Icons.restaurant,
-              title: 'Donation not found',
-              message: 'This donation may have been removed.',
-            ),
-          );
-        }
-        final requests = state.requestsFor(donation.id);
-        final removable =
-            donation.status == DonationStatus.available ||
-            donation.status == DonationStatus.requested;
-        return Scaffold(
-          appBar: AppBar(title: const Text('Donation Details')),
-          body: Center(
-            child: SizedBox(
-              width: 600,
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  donation.foodName,
-                                  style: const TextStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                              StatusChip.donation(donation.status),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          _Row('Category', donation.category),
-                          _Row(
-                            'Quantity',
-                            formatQuantity(donation.quantity, donation.unit),
-                          ),
-                          _Row('Donor', donation.donorName),
-                          _Row(
-                            'Safe-use deadline',
-                            formatDateTime(donation.safeUseDeadline),
-                          ),
-                          if (donation.isExpired)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 8, bottom: 8),
-                              child: Text(
-                                'Expired — past its safe-use deadline.',
-                                style: TextStyle(
-                                  color: Color(0xFFB91C1C),
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          _Row(
-                            'Pickup window',
-                            '${formatDateTime(donation.pickupStart)} – ${formatDateTime(donation.pickupEnd)}',
-                          ),
-                          _Row('Pickup area', donation.pickupArea),
-                          if (donation.notes.isNotEmpty)
-                            _Row('Notes', donation.notes),
-                          _Row(
-                            'Created',
-                            formatDateTime(donation.createdAt),
-                          ),
-                          _Row(
-                            'Updated',
-                            formatDateTime(donation.updatedAt),
-                          ),
-                        ],
-                      ),
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          final donation = state.donationRepository.getById(donationId);
+          if (donation == null) {
+            return Scaffold(
+              appBar: AppBar(title: const Text('Donation Details')),
+              body: const DonorBody(
+                child: Padding(
+                  padding: EdgeInsets.all(DonorSpace.page),
+                  child: DonorCard(
+                    child: DonorEmptyState(
+                      icon: Icons.restaurant,
+                      title: 'Donation not found',
+                      message: 'This donation may have been removed.',
                     ),
                   ),
-                  const SizedBox(height: 20),
+                ),
+              ),
+            );
+          }
+          final requests = state.requestsFor(donation.id);
+          final removable =
+              donation.status == DonationStatus.available ||
+              donation.status == DonationStatus.requested;
+          final theme = Theme.of(context).textTheme;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Donation Details')),
+            body: DonorBody(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  DonorSpace.page,
+                  DonorSpace.lg,
+                  DonorSpace.page,
+                  DonorSpace.xxxl,
+                ),
+                children: [
+                  DonorCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            CategoryAvatar(
+                              category: donation.category,
+                              size: 48,
+                            ),
+                            const SizedBox(width: DonorSpace.md),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    donation.foodName,
+                                    style: theme.titleLarge,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  DonorStatusChip.donation(
+                                    donation.status,
+                                    dense: true,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: DonorSpace.sm),
+                            DeadlineRing(donation: donation, size: 54),
+                          ],
+                        ),
+                        const SizedBox(height: DonorSpace.lg),
+                        const Divider(height: 1),
+                        DonorInfoRow(
+                          icon: Icons.category_outlined,
+                          label: 'Category',
+                          value: donation.category,
+                        ),
+                        DonorInfoRow(
+                          icon: Icons.inventory_2_outlined,
+                          label: 'Quantity',
+                          value: DonorFormat.quantity(
+                            donation.quantity,
+                            donation.unit,
+                          ),
+                        ),
+                        DonorInfoRow(
+                          icon: Icons.volunteer_activism_outlined,
+                          label: 'Donor',
+                          value: donation.donorName,
+                        ),
+                        DonorInfoRow(
+                          icon: Icons.event_available_outlined,
+                          label: 'Safe-use deadline',
+                          value: DonorFormat.dateTime(donation.safeUseDeadline),
+                        ),
+                        if (donation.isExpired)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: DonorSpace.sm),
+                            child: DonorNotice(
+                              tone: DonorTone.danger,
+                              message: 'Expired — past its safe-use deadline.',
+                            ),
+                          ),
+                        DonorInfoRow(
+                          icon: Icons.schedule_outlined,
+                          label: 'Pickup window',
+                          value: DonorFormat.window(
+                            donation.pickupStart,
+                            donation.pickupEnd,
+                          ),
+                        ),
+                        DonorInfoRow(
+                          icon: Icons.place_outlined,
+                          label: 'Pickup area',
+                          value: donation.pickupArea,
+                        ),
+                        if (donation.notes.isNotEmpty)
+                          DonorInfoRow(
+                            icon: Icons.notes_outlined,
+                            label: 'Notes',
+                            value: donation.notes,
+                          ),
+                        DonorInfoRow(
+                          icon: Icons.add_circle_outline,
+                          label: 'Created',
+                          value: DonorFormat.dateTime(donation.createdAt),
+                        ),
+                        DonorInfoRow(
+                          icon: Icons.update_outlined,
+                          label: 'Updated',
+                          value: DonorFormat.dateTime(donation.updatedAt),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: DonorSpace.xl),
                   if (removable)
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
                         style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFFB91C1C),
+                          backgroundColor: DonorColors.danger,
                         ),
                         onPressed: () => _remove(context, state),
                         child: const Text('Remove Listing'),
                       ),
                     )
                   else
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.info_outline),
-                        title: Text(_removalNote(donation)),
-                      ),
+                    DonorNotice(
+                      tone: DonorTone.neutral,
+                      message: _removalNote(donation),
                     ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Pickup Requests',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Pickup Requests',
+                    subtitle: 'Requests made for this listing',
                   ),
-                  const SizedBox(height: 12),
                   if (requests.isEmpty)
                     const Text(
                       'No pickup requests for this donation.',
-                      style: TextStyle(color: Colors.black54),
+                      style: TextStyle(color: DonorColors.muted),
                     )
                   else
                     for (final request in requests)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Card(
-                          child: ListTile(
-                            leading: const Icon(
-                              Icons.local_shipping_outlined,
-                              color: Color(0xFF16845B),
-                            ),
-                            title: Text(request.ngoName),
-                            subtitle: Text(
-                              '${formatQuantity(request.requestedQuantity, request.unit)} • ${formatDateTime(request.proposedPickupTime)}',
-                            ),
-                            trailing: StatusChip.request(request.status),
-                          ),
+                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
+                        child: DonorRequestCard(
+                          request: request,
+                          showDonation: false,
                         ),
                       ),
                 ],
               ),
             ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _Row extends StatelessWidget {
-  const _Row(this.label, this.value);
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 140,
-            child: Text(label, style: const TextStyle(color: Colors.black54)),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

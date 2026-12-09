@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../models/donation_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/donation_card.dart';
-import '../../widgets/empty_state.dart';
+import '../../widgets/donor/donor_cards.dart';
+import '../../widgets/donor/donor_components.dart';
 import 'admin_donation_details_screen.dart';
 
 /// Admin donations (monitoring + removal): all donations with search
@@ -69,9 +70,7 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
       if (donation.isExpired) return false;
       final now = DateTime.now();
       return donation.safeUseDeadline.isAfter(now) &&
-          donation.safeUseDeadline.isBefore(
-            now.add(const Duration(hours: 24)),
-          );
+          donation.safeUseDeadline.isBefore(now.add(const Duration(hours: 24)));
     }
     return true;
   }
@@ -79,40 +78,46 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        var donations = state.allDonations;
-        if (_query.trim().isNotEmpty) {
-          final q = _query.trim().toLowerCase();
-          donations = donations
-              .where(
-                (d) =>
-                    d.foodName.toLowerCase().contains(q) ||
-                    d.donorName.toLowerCase().contains(q),
-              )
-              .toList();
-        }
-        if (_category != null) {
-          donations = donations.where((d) => d.category == _category).toList();
-        }
-        if (_statusFilter != null) {
-          donations = donations
-              .where((d) => d.status == _statusFilter)
-              .toList();
-        }
-        if (_deadlineFilter != 'All') {
-          donations = donations.where(_matchesDeadline).toList();
-        }
-        return Scaffold(
-          appBar: AppBar(title: const Text('Manage Donations')),
-          body: Center(
-            child: SizedBox(
-              width: 600,
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          var donations = state.allDonations;
+          if (_query.trim().isNotEmpty) {
+            final q = _query.trim().toLowerCase();
+            donations = donations
+                .where(
+                  (d) =>
+                      d.foodName.toLowerCase().contains(q) ||
+                      d.donorName.toLowerCase().contains(q),
+                )
+                .toList();
+          }
+          if (_category != null) {
+            donations = donations
+                .where((d) => d.category == _category)
+                .toList();
+          }
+          if (_statusFilter != null) {
+            donations = donations
+                .where((d) => d.status == _statusFilter)
+                .toList();
+          }
+          if (_deadlineFilter != 'All') {
+            donations = donations.where(_matchesDeadline).toList();
+          }
+          return Scaffold(
+            appBar: AppBar(title: const Text('Manage Donations')),
+            body: DonorBody(
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                    padding: const EdgeInsets.fromLTRB(
+                      DonorSpace.page,
+                      DonorSpace.lg,
+                      DonorSpace.page,
+                      DonorSpace.sm,
+                    ),
                     child: TextField(
                       controller: _searchController,
                       decoration: const InputDecoration(
@@ -123,7 +128,9 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: DonorSpace.page,
+                    ),
                     child: DropdownButtonFormField<String?>(
                       isExpanded: true,
                       value: _category,
@@ -138,13 +145,14 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                             ),
                           )
                           .toList(),
-                      onChanged: (value) =>
-                          setState(() => _category = value),
+                      onChanged: (value) => setState(() => _category = value),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.md),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: DonorSpace.page,
+                    ),
                     child: DropdownButtonFormField<DonationStatus?>(
                       isExpanded: true,
                       value: _statusFilter,
@@ -163,27 +171,30 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                           setState(() => _statusFilter = value),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.md),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: DonorSpace.page,
+                    ),
                     child: DropdownButtonFormField<String>(
                       isExpanded: true,
                       value: _deadlineFilter,
                       decoration: const InputDecoration(
                         labelText: 'Filter by deadline',
                       ),
-                      items: const <String>[
-                        'All',
-                        'Expiring within 24h',
-                        'Expired',
-                      ]
-                          .map(
-                            (label) => DropdownMenuItem(
-                              value: label,
-                              child: Text(label),
-                            ),
-                          )
-                          .toList(),
+                      items:
+                          const <String>[
+                                'All',
+                                'Expiring within 24h',
+                                'Expired',
+                              ]
+                              .map(
+                                (label) => DropdownMenuItem(
+                                  value: label,
+                                  child: Text(label),
+                                ),
+                              )
+                              .toList(),
                       onChanged: (value) {
                         if (value != null) {
                           setState(() => _deadlineFilter = value);
@@ -195,46 +206,64 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                     Align(
                       alignment: Alignment.centerRight,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                        padding: const EdgeInsets.fromLTRB(
+                          DonorSpace.page,
+                          DonorSpace.sm,
+                          DonorSpace.page,
+                          0,
+                        ),
                         child: TextButton(
                           onPressed: _clearFilters,
                           child: const Text('Clear filters'),
                         ),
                       ),
                     ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: DonorSpace.sm),
                   Expanded(
                     child: donations.isEmpty
                         ? _filtersActive || state.allDonations.isNotEmpty
-                              ? Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
+                              ? ListView(
+                                  padding: const EdgeInsets.all(
+                                    DonorSpace.page,
+                                  ),
                                   children: [
-                                    const EmptyState(
-                                      icon: Icons.restaurant,
-                                      title: 'No matching donations',
-                                      message:
-                                          'Try a different search or filter.',
+                                    const DonorCard(
+                                      child: DonorEmptyState(
+                                        icon: Icons.restaurant,
+                                        title: 'No matching donations',
+                                        message:
+                                            'Try a different search or filter.',
+                                      ),
                                     ),
-                                    TextButton(
-                                      onPressed: _clearFilters,
-                                      child: const Text('Clear filters'),
+                                    const SizedBox(height: DonorSpace.sm),
+                                    Center(
+                                      child: TextButton(
+                                        onPressed: _clearFilters,
+                                        child: Text('Clear filters'),
+                                      ),
                                     ),
                                   ],
                                 )
-                              : const EmptyState(
-                                  icon: Icons.restaurant,
-                                  title: 'No donations yet',
-                                  message:
-                                      'Donations shared by donors will appear here.',
+                              : const Padding(
+                                  padding: EdgeInsets.all(DonorSpace.page),
+                                  child: DonorCard(
+                                    child: DonorEmptyState(
+                                      icon: Icons.restaurant,
+                                      title: 'No donations yet',
+                                      message: 'Donations shared by donors will appear here.',
+                                    ),
+                                  ),
                                 )
                         : ListView.builder(
-                            padding: const EdgeInsets.all(20),
+                            padding: const EdgeInsets.all(DonorSpace.page),
                             itemCount: donations.length,
                             itemBuilder: (context, index) {
                               final donation = donations[index];
                               return Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: DonationCard(
+                                padding: const EdgeInsets.only(
+                                  bottom: DonorSpace.md,
+                                ),
+                                child: DonorDonationCard(
                                   donation: donation,
                                   onTap: () => Navigator.push(
                                     context,
@@ -254,9 +283,9 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                 ],
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

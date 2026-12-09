@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/donor_theme.dart';
 import '../../models/donation_model.dart';
 import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/donation_card.dart';
-import '../../widgets/empty_state.dart';
-import '../../widgets/status_chip.dart';
+import '../../widgets/donor/donor_cards.dart';
+import '../../widgets/donor/donor_components.dart';
 import 'admin_request_details_screen.dart';
 
 /// Admin pickup requests (monitoring-only): all requests with search
@@ -63,40 +63,44 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
   @override
   Widget build(BuildContext context) {
     final state = _state;
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        var requests = state.allRequests;
-        if (_query.trim().isNotEmpty) {
-          final q = _query.trim().toLowerCase();
-          requests = requests
-              .where(
-                (r) =>
-                    r.ngoName.toLowerCase().contains(q) ||
-                    r.donationName.toLowerCase().contains(q),
-              )
-              .toList();
-        }
-        if (_requestStatusFilter != null) {
-          requests = requests
-              .where((r) => r.status == _requestStatusFilter)
-              .toList();
-        }
-        if (_donationStatusFilter != null) {
-          requests = requests.where((r) {
-            final donation = state.donationRepository.getById(r.donationId);
-            return donation?.status == _donationStatusFilter;
-          }).toList();
-        }
-        return Scaffold(
-          appBar: AppBar(title: const Text('Manage Pickup Requests')),
-          body: Center(
-            child: SizedBox(
-              width: 600,
+    return DonorTheme(
+      child: AnimatedBuilder(
+        animation: state,
+        builder: (context, _) {
+          var requests = state.allRequests;
+          if (_query.trim().isNotEmpty) {
+            final q = _query.trim().toLowerCase();
+            requests = requests
+                .where(
+                  (r) =>
+                      r.ngoName.toLowerCase().contains(q) ||
+                      r.donationName.toLowerCase().contains(q),
+                )
+                .toList();
+          }
+          if (_requestStatusFilter != null) {
+            requests = requests
+                .where((r) => r.status == _requestStatusFilter)
+                .toList();
+          }
+          if (_donationStatusFilter != null) {
+            requests = requests.where((r) {
+              final donation = state.donationRepository.getById(r.donationId);
+              return donation?.status == _donationStatusFilter;
+            }).toList();
+          }
+          return Scaffold(
+            appBar: AppBar(title: const Text('Manage Pickup Requests')),
+            body: DonorBody(
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+                    padding: const EdgeInsets.fromLTRB(
+                      DonorSpace.page,
+                      DonorSpace.lg,
+                      DonorSpace.page,
+                      DonorSpace.sm,
+                    ),
                     child: TextField(
                       controller: _searchController,
                       decoration: const InputDecoration(
@@ -107,7 +111,9 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: DonorSpace.page,
+                    ),
                     child: DropdownButtonFormField<PickupRequestStatus?>(
                       isExpanded: true,
                       value: _requestStatusFilter,
@@ -116,9 +122,9 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                       ),
                       items:
                           <PickupRequestStatus?>[
-                            null,
-                            ...PickupRequestStatus.values,
-                          ]
+                                null,
+                                ...PickupRequestStatus.values,
+                              ]
                               .map(
                                 (status) =>
                                     DropdownMenuItem<PickupRequestStatus?>(
@@ -131,9 +137,11 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                           setState(() => _requestStatusFilter = value),
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: DonorSpace.md),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: DonorSpace.page,
+                    ),
                     child: DropdownButtonFormField<DonationStatus?>(
                       isExpanded: true,
                       value: _donationStatusFilter,
@@ -156,122 +164,71 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                     Align(
                       alignment: Alignment.centerRight,
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                        padding: const EdgeInsets.fromLTRB(
+                          DonorSpace.page,
+                          DonorSpace.sm,
+                          DonorSpace.page,
+                          0,
+                        ),
                         child: TextButton(
                           onPressed: _clearFilters,
                           child: const Text('Clear filters'),
                         ),
                       ),
                     ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: DonorSpace.sm),
                   Expanded(
                     child: requests.isEmpty
                         ? _filtersActive || state.allRequests.isNotEmpty
-                              ? Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
+                              ? ListView(
+                                  padding: const EdgeInsets.all(
+                                    DonorSpace.page,
+                                  ),
                                   children: [
-                                    const EmptyState(
-                                      icon: Icons.local_shipping_outlined,
-                                      title: 'No matching requests',
-                                      message:
-                                          'Try a different search or filter.',
+                                    const DonorCard(
+                                      child: DonorEmptyState(
+                                        icon: Icons.local_shipping_outlined,
+                                        title: 'No matching requests',
+                                        message:
+                                            'Try a different search or filter.',
+                                      ),
                                     ),
-                                    TextButton(
-                                      onPressed: _clearFilters,
-                                      child: const Text('Clear filters'),
+                                    const SizedBox(height: DonorSpace.sm),
+                                    Center(
+                                      child: TextButton(
+                                        onPressed: _clearFilters,
+                                        child: Text('Clear filters'),
+                                      ),
                                     ),
                                   ],
                                 )
-                              : const EmptyState(
-                                  icon: Icons.local_shipping_outlined,
-                                  title: 'No pickup requests yet',
-                                  message:
-                                      'Pickup requests from NGOs will appear here.',
+                              : const Padding(
+                                  padding: EdgeInsets.all(DonorSpace.page),
+                                  child: DonorCard(
+                                    child: DonorEmptyState(
+                                      icon: Icons.local_shipping_outlined,
+                                      title: 'No pickup requests yet',
+                                      message: 'Pickup requests from NGOs will appear here.',
+                                    ),
+                                  ),
                                 )
                         : ListView.builder(
-                            padding: const EdgeInsets.all(20),
+                            padding: const EdgeInsets.all(DonorSpace.page),
                             itemCount: requests.length,
                             itemBuilder: (context, index) {
                               final request = requests[index];
-                              final donation = state.donationRepository
-                                  .getById(request.donationId);
                               return Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: Card(
-                                  // Custom row instead of ListTile: same
-                                  // 56px trailing cap as the users screen —
-                                  // the two chips (request + donation
-                                  // status, 58px) overflowed by 2px.
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(16),
-                                    onTap: () => Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (_) =>
-                                            AdminRequestDetailsScreen(
-                                              requestId: request.id,
-                                              state: state,
-                                            ),
-                                      ),
-                                    ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 12,
-                                      ),
-                                      child: Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Expanded(
-                                            child: Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                Text(
-                                                  request.donationName,
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.bold,
-                                                    fontSize: 16,
-                                                  ),
-                                                ),
-                                                Text(
-                                                  'NGO: ${request.ngoName}',
-                                                ),
-                                                Text(
-                                                  'Quantity: ${formatQuantity(request.requestedQuantity, request.unit)}',
-                                                ),
-                                                Text(
-                                                  'Pickup: ${formatDateTime(request.proposedPickupTime)}',
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.end,
-                                            children: [
-                                              StatusChip.request(
-                                                request.status,
-                                              ),
-                                              const SizedBox(height: 4),
-                                              if (donation != null)
-                                                StatusChip.donation(
-                                                  donation.status,
-                                                )
-                                              else
-                                                const Text(
-                                                  'Unknown',
-                                                  style: TextStyle(
-                                                    color: Colors.black54,
-                                                    fontSize: 12,
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ],
+                                padding: const EdgeInsets.only(
+                                  bottom: DonorSpace.md,
+                                ),
+                                child: DonorRequestCard(
+                                  request: request,
+                                  onTap: () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => AdminRequestDetailsScreen(
+                                        requestId: request.id,
+                                        state: state,
                                       ),
                                     ),
                                   ),
@@ -283,9 +240,9 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                 ],
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
