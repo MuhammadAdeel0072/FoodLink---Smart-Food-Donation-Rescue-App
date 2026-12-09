@@ -1,21 +1,23 @@
 import 'package:flutter/material.dart';
 
-import '../../models/donation_model.dart';
-import '../../models/pickup_request_model.dart';
+import '../../models/ngo_request_stage.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/confirm_dialog.dart';
-import '../../widgets/status_chip.dart';
+import '../../widgets/ngo/ngo_widgets.dart';
+import 'ngo_about_screen.dart';
+import 'ngo_actions.dart';
+import 'ngo_browse_donations_screen.dart';
+import 'ngo_donation_details_screen.dart';
+import 'ngo_my_requests_screen.dart';
+import 'ngo_profile_screen.dart';
+import 'ngo_request_details_screen.dart';
 
-/// NGO dashboard (SRS FR-12–FR-18).
+/// NGO dashboard (SRS FR-03, FR-12 – FR-18).
 ///
-/// Adapted from the original pre-simplification NGO dashboard, rewired
-/// onto the shared [DonorState]: the NGO browses the same donation
-/// list the donor writes, requests pickups into the same request
-/// repository the donor reads, and edits its profile on the shared
-/// user record. No second repository is introduced.
-///
-/// Phase 1 colours (green 0xFF16845B, background 0xFFF7FAF8) are used
-/// throughout; the original screen already used the same green.
+/// Reads the shared [DonorState] on every build (via [AnimatedBuilder])
+/// so its live statistics follow donor approvals / rejections and the
+/// NGO's own requests, collections and deliveries immediately. The NGO
+/// browses the same donation list donors write and requests pickups
+/// into the same request repository donors and admins read.
 class NgoDashboardScreen extends StatelessWidget {
   const NgoDashboardScreen({super.key, DonorState? state}) : _state = state;
 
@@ -23,8 +25,12 @@ class NgoDashboardScreen extends StatelessWidget {
 
   DonorState get _ngoState => _state ?? DonorState.instance;
 
-  static const green = Color(0xFF16845B);
-  static const background = Color(0xFFF7FAF8);
+  static const green = NgoColors.green;
+  static const background = NgoColors.background;
+
+  void _open(BuildContext context, Widget screen) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -33,210 +39,234 @@ class NgoDashboardScreen extends StatelessWidget {
       animation: state,
       builder: (context, _) {
         final user = state.currentDonor;
-
         final donations = state.ngoAvailableDonations;
-        final requests = state.myNgoRequests;
-
-        final pending = requests
-            .where((r) => r.status == PickupRequestStatus.pending)
-            .length;
-
-        final approved = requests
-            .where((r) => r.status == PickupRequestStatus.approved)
-            .length;
-        final activeDonationIds = requests
+        final preview = donations.take(3).toList();
+        final needsAction = state.ngoActiveRequests
             .where(
-              (request) =>
-                  request.status == PickupRequestStatus.pending ||
-                  request.status == PickupRequestStatus.approved,
+              (r) =>
+                  state.requestStage(r) == NgoRequestStage.approved ||
+                  state.requestStage(r) == NgoRequestStage.collected,
             )
-            .map((request) => request.donationId)
-            .toSet();
+            .toList();
+        final profileIncomplete =
+            user != null &&
+            (user.workingArea.trim().isEmpty || user.phone.trim().isEmpty);
+
+        void openRequests([NgoRequestStage? stage]) => _open(
+          context,
+          NgoMyRequestsScreen(state: state, initialStage: stage),
+        );
 
         return Scaffold(
           backgroundColor: background,
           appBar: AppBar(
             backgroundColor: green,
             foregroundColor: Colors.white,
+            automaticallyImplyLeading: false,
             title: const Text(
               'FoodLink NGO',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
             actions: [
               IconButton(
+                tooltip: 'Profile',
+                icon: const Icon(Icons.account_circle_outlined),
+                onPressed: () => _open(context, NgoProfileScreen(state: state)),
+              ),
+              IconButton(
                 tooltip: 'Log out',
                 icon: const Icon(Icons.logout),
-                onPressed: () async {
-                  final confirmed = await showConfirmDialog(
-                    context,
-                    title: 'Log out?',
-                    message: 'You will be signed out of the NGO account.',
-                    confirmLabel: 'Log Out',
-                  );
-                  if (!confirmed) return;
-                  if (!context.mounted) return;
-                  state.auth.logout();
-                  Navigator.popUntil(context, (route) => route.isFirst);
-                },
+                onPressed: () => confirmNgoLogout(context, state),
               ),
             ],
           ),
-          body: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  Text(
-                    'Welcome, ${user?.name ?? 'NGO'}!',
-                    style: const TextStyle(
-                      fontSize: 27,
-                      fontWeight: FontWeight.bold,
-                      color: green,
+          body: NgoPage(
+            maxWidth: 720,
+            children: [
+              _HeroCard(
+                name: user?.name ?? 'NGO',
+                email: user?.email ?? '',
+                area: user?.workingArea ?? '',
+                onBrowse: () =>
+                    _open(context, NgoBrowseDonationsScreen(state: state)),
+              ),
+              if (profileIncomplete) ...[
+                const SizedBox(height: 12),
+                Card(
+                  color: NgoColors.softAmber,
+                  child: ListTile(
+                    leading: const Icon(
+                      Icons.info_outline,
+                      color: NgoColors.amber,
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    user?.email ?? '',
-                    style: const TextStyle(color: Colors.black54),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Find available food and help your community.',
-                    style: TextStyle(color: Colors.black54),
-                  ),
-                  const SizedBox(height: 22),
-                  if (user != null) ...[
-                    _NgoProfileEditor(
-                      key: ValueKey(user.id),
-                      state: state,
-                      userName: user.name,
-                      description: user.ngoDescription,
-                      workingArea: user.workingArea,
-                      communitiesServed: user.communitiesServed,
+                    title: const Text('Complete your NGO profile'),
+                    subtitle: const Text(
+                      'Add your working area and phone so donors know who is collecting.',
                     ),
-                    const SizedBox(height: 16),
-                  ],
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _StatCard(
-                          title: 'Available Food',
-                          value: '${donations.length}',
-                          icon: Icons.restaurant,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _StatCard(
-                          title: 'Pending',
-                          value: '$pending',
-                          icon: Icons.hourglass_top,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _StatCard(
-                          title: 'Approved',
-                          value: '$approved',
-                          icon: Icons.check_circle_outline,
-                        ),
-                      ),
-                    ],
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () =>
+                        _open(context, NgoEditProfileScreen(state: state)),
                   ),
-
-                  const SizedBox(height: 28),
-                  const Text(
-                    'Available Donations',
-                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                ),
+              ],
+              const SizedBox(height: 20),
+              const NgoSectionTitle('Overview'),
+              NgoStatGrid(
+                tiles: [
+                  NgoStatTile(
+                    label: 'Available food',
+                    value: donations.length,
+                    icon: Icons.restaurant,
+                    onTap: () =>
+                        _open(context, NgoBrowseDonationsScreen(state: state)),
                   ),
-                  const SizedBox(height: 12),
-
-                  if (donations.isEmpty)
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Text(
-                          'No available donations at the moment.',
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    )
-                  else
-                    ...donations.map(
-                      (donation) => _DonationCard(
-                        donation: donation,
-                        alreadyRequested: activeDonationIds.contains(
-                          donation.id,
-                        ),
-                        onRequest: () {
-                          try {
-                            state.requestPickup(donation.id);
-
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                  'Pickup request submitted successfully.',
-                                ),
-                              ),
-                            );
-                          } on StateError catch (error) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(error.message)),
-                            );
-                          }
-                        },
-                      ),
-                    ),
-
-                  const SizedBox(height: 28),
-                  const Text(
-                    'My Pickup Requests',
-                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                  NgoStatTile(
+                    label: 'Pending',
+                    value: state.ngoPendingCount,
+                    icon: NgoRequestStage.pending.icon,
+                    color: NgoRequestStage.pending.color,
+                    onTap: () => openRequests(NgoRequestStage.pending),
                   ),
-                  const SizedBox(height: 12),
-
-                  if (requests.isEmpty)
-                    const Card(
-                      child: Padding(
-                        padding: EdgeInsets.all(20),
-                        child: Text(
-                          'You have not requested any donations yet.',
-                        ),
-                      ),
-                    )
-                  else
-                    ...requests.map((request) {
-                      final donation = state.donationRepository.getById(
-                        request.donationId,
-                      );
-
-                      return Card(
-                        color: Colors.white,
-                        margin: const EdgeInsets.only(bottom: 12),
-                        child: ListTile(
-                          leading: const CircleAvatar(
-                            backgroundColor: Color(0xFFE4F4EB),
-                            child: Icon(
-                              Icons.local_shipping_outlined,
-                              color: green,
-                            ),
-                          ),
-                          title: Text(
-                            donation?.foodName ?? request.donationName,
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          subtitle: Text(
-                            '${request.requestedQuantity} ${request.unit}',
-                          ),
-                          trailing: StatusChip.request(request.status),
-                        ),
-                      );
-                    }),
+                  NgoStatTile(
+                    label: 'Approved',
+                    value: state.ngoApprovedCount,
+                    icon: NgoRequestStage.approved.icon,
+                    color: NgoRequestStage.approved.color,
+                    onTap: () => openRequests(NgoRequestStage.approved),
+                  ),
+                  NgoStatTile(
+                    label: 'Collected',
+                    value: state.ngoCollectedCount,
+                    icon: NgoRequestStage.collected.icon,
+                    color: NgoRequestStage.collected.color,
+                    onTap: () => openRequests(NgoRequestStage.collected),
+                  ),
+                  NgoStatTile(
+                    label: 'Delivered',
+                    value: state.ngoDeliveredCount,
+                    icon: NgoRequestStage.delivered.icon,
+                    color: NgoRequestStage.delivered.color,
+                    onTap: () => openRequests(NgoRequestStage.delivered),
+                  ),
+                  NgoStatTile(
+                    label: 'Total requests',
+                    value: state.myNgoRequests.length,
+                    icon: Icons.assignment_outlined,
+                    color: const Color(0xFF1D4ED8),
+                    onTap: openRequests,
+                  ),
                 ],
               ),
-            ),
+              if (needsAction.isNotEmpty) ...[
+                const SizedBox(height: 24),
+                NgoSectionTitle(
+                  'Needs your action',
+                  actionLabel: 'My Requests',
+                  onAction: openRequests,
+                ),
+                for (final request in needsAction.take(3))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: NgoRequestCard(
+                      request: request,
+                      stage: state.requestStage(request),
+                      donation: state.donationRepository.getById(
+                        request.donationId,
+                      ),
+                      actions: ngoRequestActionButtons(
+                        context,
+                        state,
+                        request,
+                        state.requestStage(request),
+                      ),
+                      onTap: () => _open(
+                        context,
+                        NgoRequestDetailsScreen(
+                          requestId: request.id,
+                          state: state,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+              const SizedBox(height: 24),
+              NgoSectionTitle(
+                'Available donations',
+                actionLabel: donations.isEmpty ? null : 'See all',
+                onAction: () =>
+                    _open(context, NgoBrowseDonationsScreen(state: state)),
+              ),
+              if (preview.isEmpty)
+                const Card(
+                  child: ListTile(
+                    leading: Icon(Icons.no_food_outlined),
+                    title: Text('No available donations at the moment.'),
+                    subtitle: Text(
+                      'New donations appear here as soon as donors post them.',
+                    ),
+                  ),
+                )
+              else
+                for (final donation in preview)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: NgoDonationCard(
+                      donation: donation,
+                      alreadyRequested:
+                          state.myOpenRequestFor(donation.id) != null,
+                      onTap: () => _open(
+                        context,
+                        NgoDonationDetailsScreen(
+                          donationId: donation.id,
+                          state: state,
+                        ),
+                      ),
+                      onRequest: () =>
+                          startPickupRequest(context, state, donation),
+                    ),
+                  ),
+              const SizedBox(height: 12),
+              const NgoSectionTitle('Quick actions'),
+              Card(
+                child: Column(
+                  children: [
+                    _ActionTile(
+                      icon: Icons.search,
+                      title: 'Browse Donations',
+                      trailing: '${donations.length}',
+                      onTap: () =>
+                          _open(context, NgoBrowseDonationsScreen(state: state)),
+                    ),
+                    const Divider(height: 1),
+                    _ActionTile(
+                      icon: Icons.local_shipping_outlined,
+                      title: 'My Requests',
+                      trailing: '${state.ngoActiveRequests.length} active',
+                      onTap: openRequests,
+                    ),
+                    const Divider(height: 1),
+                    _ActionTile(
+                      icon: Icons.person_outline,
+                      title: 'NGO Profile',
+                      onTap: () =>
+                          _open(context, NgoProfileScreen(state: state)),
+                    ),
+                    const Divider(height: 1),
+                    _ActionTile(
+                      icon: Icons.health_and_safety_outlined,
+                      title: 'About & Food Safety',
+                      onTap: () => _open(context, const NgoAboutScreen()),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Sample data only — in-memory prototype, not saved after restart.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: NgoColors.muted),
+              ),
+            ],
           ),
         );
       },
@@ -244,140 +274,82 @@ class NgoDashboardScreen extends StatelessWidget {
   }
 }
 
-class _NgoProfileEditor extends StatefulWidget {
-  const _NgoProfileEditor({
-    super.key,
-    required this.state,
-    required this.userName,
-    required this.description,
-    required this.workingArea,
-    required this.communitiesServed,
+class _HeroCard extends StatelessWidget {
+  const _HeroCard({
+    required this.name,
+    required this.email,
+    required this.area,
+    required this.onBrowse,
   });
 
-  final DonorState state;
-  final String userName;
-  final String description;
-  final String workingArea;
-  final String communitiesServed;
-
-  @override
-  State<_NgoProfileEditor> createState() => _NgoProfileEditorState();
-}
-
-class _NgoProfileEditorState extends State<_NgoProfileEditor> {
-  final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _nameController;
-  late final TextEditingController _descriptionController;
-  late final TextEditingController _areaController;
-  late final TextEditingController _communitiesController;
-
-  @override
-  void initState() {
-    super.initState();
-    _nameController = TextEditingController(text: widget.userName);
-    _descriptionController = TextEditingController(
-      text: widget.description,
-    );
-    _areaController = TextEditingController(text: widget.workingArea);
-    _communitiesController = TextEditingController(
-      text: widget.communitiesServed,
-    );
-  }
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _descriptionController.dispose();
-    _areaController.dispose();
-    _communitiesController.dispose();
-    super.dispose();
-  }
-
-  String? _requiredField(String? value, String label) {
-    if (value == null || value.trim().isEmpty) {
-      return '$label is required.';
-    }
-    return null;
-  }
-
-  void _saveProfile() {
-    if (!_formKey.currentState!.validate()) return;
-    try {
-      widget.state.updateNgoProfile(
-        fullName: _nameController.text,
-        description: _descriptionController.text,
-        workingArea: _areaController.text,
-        communitiesServed: _communitiesController.text,
-      );
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('NGO profile saved.')));
-    } on StateError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    }
-  }
+  final String name;
+  final String email;
+  final String area;
+  final VoidCallback onBrowse;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      color: Colors.white,
-      child: ExpansionTile(
-        leading: const Icon(
-          Icons.business_outlined,
-          color: NgoDashboardScreen.green,
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: const LinearGradient(
+          colors: [NgoColors.green, NgoColors.darkGreen],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
         ),
-        title: const Text(
-          'Edit NGO Profile',
-          style: TextStyle(fontWeight: FontWeight.w600),
-        ),
-        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Form(
-            key: _formKey,
-            child: Column(
-              children: [
-                TextFormField(
-                  controller: _nameController,
-                  decoration: const InputDecoration(labelText: 'NGO name'),
-                  textCapitalization: TextCapitalization.words,
-                  validator: (value) => _requiredField(value, 'NGO name'),
+          Row(
+            children: [
+              const CircleAvatar(
+                radius: 24,
+                backgroundColor: Colors.white24,
+                foregroundColor: Colors.white,
+                child: Icon(Icons.diversity_3),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Welcome, $name!',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 21,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      email,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                  ],
                 ),
-                TextFormField(
-                  controller: _descriptionController,
-                  decoration: const InputDecoration(
-                    labelText: 'Organization description',
-                    alignLabelWithHint: true,
-                  ),
-                  minLines: 2,
-                  maxLines: 4,
-                  maxLength: 300,
-                ),
-                TextFormField(
-                  controller: _areaController,
-                  decoration: const InputDecoration(
-                    labelText: 'Working area / city',
-                  ),
-                  textCapitalization: TextCapitalization.words,
-                  validator: (value) =>
-                      _requiredField(value, 'Working area or city'),
-                ),
-                TextFormField(
-                  controller: _communitiesController,
-                  decoration: const InputDecoration(
-                    labelText: 'Communities or people served (optional)',
-                  ),
-                  textCapitalization: TextCapitalization.sentences,
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: _saveProfile,
-                    child: const Text('Save Profile'),
-                  ),
-                ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Text(
+            area.isEmpty
+                ? 'Find available food and help your community.'
+                : 'Find available food and help your community in $area.',
+            style: const TextStyle(color: Colors.white, height: 1.4),
+          ),
+          const SizedBox(height: 14),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.white,
+              foregroundColor: NgoColors.green,
             ),
+            onPressed: onBrowse,
+            icon: const Icon(Icons.search),
+            label: const Text('Browse Donations'),
           ),
         ],
       ),
@@ -385,104 +357,31 @@ class _NgoProfileEditorState extends State<_NgoProfileEditor> {
   }
 }
 
-class _StatCard extends StatelessWidget {
-  const _StatCard({
-    required this.title,
-    required this.value,
+class _ActionTile extends StatelessWidget {
+  const _ActionTile({
     required this.icon,
+    required this.title,
+    required this.onTap,
+    this.trailing,
   });
 
-  final String title;
-  final String value;
   final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+  final String? trailing;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      color: Colors.white,
-      elevation: 1,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 18),
-        child: Column(
-          children: [
-            Icon(icon, color: NgoDashboardScreen.green, size: 25),
-            const SizedBox(height: 10),
-            Text(
-              value,
-              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.bold),
+    return ListTile(
+      leading: Icon(icon, color: NgoColors.green),
+      title: Text(title),
+      trailing: trailing == null
+          ? const Icon(Icons.chevron_right)
+          : Text(
+              trailing!,
+              style: const TextStyle(fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 4),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DonationCard extends StatelessWidget {
-  const _DonationCard({
-    required this.donation,
-    required this.alreadyRequested,
-    required this.onRequest,
-  });
-
-  final DonationModel donation;
-  final bool alreadyRequested;
-  final VoidCallback onRequest;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      color: Colors.white,
-      margin: const EdgeInsets.only(bottom: 14),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              donation.foodName,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 10),
-            Text('Category: ${donation.category}'),
-            Text('Quantity: ${donation.quantity} ${donation.unit}'),
-            Text('Location: ${donation.pickupArea}'),
-            Text(
-              'Safe-use deadline: '
-              '${donation.safeUseDeadline.day}/'
-              '${donation.safeUseDeadline.month}/'
-              '${donation.safeUseDeadline.year}',
-            ),
-            if (donation.notes.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                donation.notes,
-                style: const TextStyle(color: Colors.black54),
-              ),
-            ],
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: NgoDashboardScreen.green,
-                ),
-                onPressed: alreadyRequested ? null : onRequest,
-                icon: const Icon(Icons.volunteer_activism),
-                label: Text(
-                  alreadyRequested ? 'Request Submitted' : 'Request Pickup',
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+      onTap: onTap,
     );
   }
 }

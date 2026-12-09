@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 
+import '../core/utils/validators.dart';
 import '../models/donation_history_model.dart';
 import '../models/donation_model.dart';
+import '../models/ngo_request_stage.dart';
 import '../models/pickup_request_model.dart';
 import '../models/user_model.dart';
 import '../repositories/donation_repository.dart';
@@ -558,9 +560,15 @@ class DonorState extends ChangeNotifier {
     if (donation.status == DonationStatus.reserved ||
         donation.status == DonationStatus.collected ||
         donation.status == DonationStatus.delivered ||
-        donation.status == DonationStatus.cancelled) {
+        donation.status == DonationStatus.cancelled ||
+        donation.status == DonationStatus.removed) {
       throw StateError(
         'This donation cannot be approved because it is ${donation.status.label}.',
+      );
+    }
+    if (donation.isExpired) {
+      throw StateError(
+        'This donation is past its safe-use deadline and cannot be approved.',
       );
     }
     requestRepository.update(
@@ -668,23 +676,150 @@ class DonorState extends ChangeNotifier {
     return matches.isEmpty ? null : matches.first;
   }
 
-  /// NGO requests a pickup for a donation (original full-quantity
-  /// rule): the request covers the whole donation quantity.
-  ///
-  /// The request is created in the shared [requestRepository] with
-  /// the signed-in NGO's real id, name and contact, so it appears in
-  /// the donor's Pickup Requests screen immediately.
-  PickupRequestModel requestPickup(String donationId) {
+  /// Browse filter for NGOs (SRS FR-12 / FR-19 / FR-20). Pure function
+  /// over [source] so the Browse screen and the tests use one rule:
+  /// [query] matches food name, category, area, donor or notes;
+  /// [category] / [area] match exactly; [deadlineWithin] keeps
+  /// donations whose safe-use deadline falls within that window.
+  /// Order of [source] is preserved (earliest deadline first).
+  static List<DonationModel> filterNgoDonations(
+    List<DonationModel> source, {
+    String query = '',
+    String? category,
+    String? area,
+    Duration? deadlineWithin,
+    DateTime? now,
+  }) {
+    final q = query.trim().toLowerCase();
+    final reference = now ?? DateTime.now();
+    return source.where((d) {
+      if (q.isNotEmpty &&
+          !d.foodName.toLowerCase().contains(q) &&
+          !d.category.toLowerCase().contains(q) &&
+          !d.pickupArea.toLowerCase().contains(q) &&
+          !d.donorName.toLowerCase().contains(q) &&
+          !d.notes.toLowerCase().contains(q)) {
+        return false;
+      }
+      if (category != null && d.category != category) return false;
+      if (area != null && d.pickupArea != area) return false;
+      if (deadlineWithin != null &&
+          d.safeUseDeadline.isAfter(reference.add(deadlineWithin))) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  /// Distinct pickup areas among the donations NGOs can browse, for
+  /// the location filter.
+  List<String> get ngoPickupAreas {
+    final areas = ngoAvailableDonations.map((d) => d.pickupArea).toSet()
+      ..removeWhere((a) => a.trim().isEmpty);
+    return areas.toList()..sort();
+  }
+
+  /// Where a request stands in the full workflow. Approved requests
+  /// take their Collected / Delivered stage from the donation, which
+  /// is where collection and delivery are recorded.
+  NgoRequestStage requestStage(PickupRequestModel request) {
+    switch (request.status) {
+      case PickupRequestStatus.pending:
+        return NgoRequestStage.pending;
+      case PickupRequestStatus.rejected:
+        return NgoRequestStage.rejected;
+      case PickupRequestStatus.cancelled:
+        return NgoRequestStage.cancelled;
+      case PickupRequestStatus.approved:
+        final donation = donationRepository.getById(request.donationId);
+        if (donation?.status == DonationStatus.delivered) {
+          return NgoRequestStage.delivered;
+        }
+        if (donation?.status == DonationStatus.collected) {
+          return NgoRequestStage.collected;
+        }
+        return NgoRequestStage.approved;
+    }
+  }
+
+  /// The signed-in NGO's open (pending or approved) request for a
+  /// donation, if any. Used to show "Request Submitted" instead of a
+  /// second request button.
+  PickupRequestModel? myOpenRequestFor(String donationId) {
+    for (final r in myNgoRequests) {
+      if (r.donationId == donationId &&
+          (r.status == PickupRequestStatus.pending ||
+              r.status == PickupRequestStatus.approved)) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  int _ngoStageCount(NgoRequestStage stage) =>
+      myNgoRequests.where((r) => requestStage(r) == stage).length;
+
+  int get ngoPendingCount => _ngoStageCount(NgoRequestStage.pending);
+  int get ngoApprovedCount => _ngoStageCount(NgoRequestStage.approved);
+  int get ngoCollectedCount => _ngoStageCount(NgoRequestStage.collected);
+  int get ngoDeliveredCount => _ngoStageCount(NgoRequestStage.delivered);
+  int get ngoRejectedCount => _ngoStageCount(NgoRequestStage.rejected);
+  int get ngoCancelledCount => _ngoStageCount(NgoRequestStage.cancelled);
+
+  /// Current requests: pending, approved (awaiting collection) or
+  /// collected (awaiting delivery), newest first.
+  List<PickupRequestModel> get ngoActiveRequests =>
+      myNgoRequests.where((r) => requestStage(r).isActive).toList();
+
+  /// Previous requests with a final status: delivered, rejected or
+  /// cancelled, newest first.
+  List<PickupRequestModel> get ngoPastRequests =>
+      myNgoRequests.where((r) => requestStage(r).isFinal).toList();
+
+  UserModel _requireNgo() {
+    _requireNotSuspended();
     final ngo = currentDonor;
     if (ngo == null || ngo.role != 'NGO') {
       throw StateError('Please sign in with an NGO account.');
     }
+    return ngo;
+  }
+
+  /// Loads a request and checks it belongs to the signed-in NGO, so
+  /// only the requesting NGO can cancel / collect / deliver it.
+  PickupRequestModel _requireOwnRequest(UserModel ngo, String requestId) {
+    final request = requestRepository.getById(requestId);
+    if (request == null) {
+      throw StateError('Pickup request not found.');
+    }
+    if (request.ngoId != ngo.id) {
+      throw StateError('You can only update your own pickup requests.');
+    }
+    return request;
+  }
+
+  /// NGO requests a pickup for a donation (SRS FR-13 / FR-14).
+  ///
+  /// [quantity] defaults to the whole donation and may not exceed it.
+  /// [proposedPickupTime] defaults to the start of the donor's pickup
+  /// window; an explicit time must not be in the past or after the
+  /// safe-use deadline. The request is created in the shared
+  /// [requestRepository] with the signed-in NGO's real id, name and
+  /// contact, so it appears in the donor's Pickup Requests screen and
+  /// the Admin monitoring screens immediately. An Available donation
+  /// becomes Requested.
+  PickupRequestModel requestPickup(
+    String donationId, {
+    double? quantity,
+    DateTime? proposedPickupTime,
+    String message = '',
+  }) {
+    final ngo = _requireNgo();
     final donation = donationRepository.getById(donationId);
     // Eligible means Available or Requested and not expired: several
     // NGOs may hold pending requests for one donation, and only an
-    // approval reserves it. The old `status != available` guard
-    // rejected Requested donations that the NGO dashboard lists as
-    // available, so their "Request Pickup" button always failed.
+    // approval reserves it. Cancelled, removed, reserved, collected,
+    // delivered and expired donations cannot receive new requests.
     if (donation == null || !donation.isEligible) {
       throw StateError('This donation is no longer available.');
     }
@@ -699,21 +834,57 @@ class DonorState extends ChangeNotifier {
     if (alreadyRequested) {
       throw StateError('You have already requested this donation.');
     }
+    final requested = quantity ?? donation.quantity;
+    if (!requested.isFinite || requested <= 0) {
+      throw ArgumentError('Requested quantity must be greater than zero.');
+    }
+    if (requested > donation.quantity) {
+      throw ArgumentError(
+        'Requested quantity cannot be more than the available '
+        '${_quantityText(donation.quantity)} ${donation.unit}.',
+      );
+    }
+    final pickupTime = proposedPickupTime ?? donation.pickupStart;
+    if (proposedPickupTime != null) {
+      final now = DateTime.now();
+      if (proposedPickupTime.isBefore(
+        now.subtract(const Duration(minutes: 5)),
+      )) {
+        throw ArgumentError('Proposed pickup time cannot be in the past.');
+      }
+      if (proposedPickupTime.isAfter(donation.safeUseDeadline)) {
+        throw ArgumentError(
+          'Proposed pickup time must be before the safe-use deadline.',
+        );
+      }
+    }
+    final note = message.trim();
+    if (note.length > 300) {
+      throw ArgumentError('Message must be 300 characters or fewer.');
+    }
     final request = PickupRequestModel(
       id: _nextId('req'),
       donationId: donation.id,
       donationName: donation.foodName,
       ngoId: ngo.id,
       ngoName: ngo.name,
-      ngoContact: ngo.email,
-      requestedQuantity: donation.quantity,
+      ngoContact: ngo.phone.isEmpty ? ngo.email : '${ngo.email} • ${ngo.phone}',
+      requestedQuantity: requested,
       unit: donation.unit,
-      proposedPickupTime: donation.pickupStart,
+      proposedPickupTime: pickupTime,
       status: PickupRequestStatus.pending,
       createdAt: DateTime.now(),
-      message: 'Pickup requested by ${ngo.name}.',
+      message: note.isEmpty ? 'Pickup requested by ${ngo.name}.' : note,
     );
     requestRepository.create(request);
+    if (donation.status == DonationStatus.available) {
+      donationRepository.update(
+        donation.copyWith(
+          status: DonationStatus.requested,
+          updatedAt: DateTime.now(),
+        ),
+      );
+    }
     _addHistory(
       donationId: donation.id,
       donationName: donation.foodName,
@@ -724,13 +895,144 @@ class DonorState extends ChangeNotifier {
     return request;
   }
 
-  /// NGO profile editing (original fields and validations).
+  static String _quantityText(double value) =>
+      value == value.truncateToDouble()
+      ? value.toInt().toString()
+      : value.toString();
+
+  /// NGO cancels its own pending request (SRS FR-15). A Requested
+  /// donation with no other pending request returns to Available.
+  void cancelPickupRequest(String requestId) {
+    final ngo = _requireNgo();
+    final request = _requireOwnRequest(ngo, requestId);
+    if (request.status != PickupRequestStatus.pending) {
+      throw StateError(
+        'Only a pending request can be cancelled. This request is ${request.status.label}.',
+      );
+    }
+    requestRepository.update(
+      request.copyWith(status: PickupRequestStatus.cancelled),
+    );
+    final donation = donationRepository.getById(request.donationId);
+    if (donation != null && donation.status == DonationStatus.requested) {
+      final stillPending = requestRepository
+          .getByDonation(donation.id)
+          .any((r) => r.status == PickupRequestStatus.pending);
+      if (!stillPending) {
+        donationRepository.update(
+          donation.copyWith(
+            status: DonationStatus.available,
+            updatedAt: DateTime.now(),
+          ),
+        );
+      }
+    }
+    _addHistory(
+      donationId: request.donationId,
+      donationName: request.donationName,
+      eventType: 'requestCancelled',
+      description: 'Pickup request cancelled by ${ngo.name}.',
+    );
+    notifyListeners();
+  }
+
+  /// The requesting NGO marks its approved pickup as Collected
+  /// (SRS FR-17). The donation moves Reserved → Collected. Food past
+  /// its safe-use deadline must not be collected.
+  void markRequestCollected(String requestId) {
+    final ngo = _requireNgo();
+    final request = _requireOwnRequest(ngo, requestId);
+    if (request.status != PickupRequestStatus.approved) {
+      throw StateError(
+        'Only an approved request can be marked as collected. This request is ${request.status.label}.',
+      );
+    }
+    final donation = donationRepository.getById(request.donationId);
+    if (donation == null) {
+      throw StateError('The donation for this request was not found.');
+    }
+    if (donation.status == DonationStatus.collected ||
+        donation.status == DonationStatus.delivered) {
+      throw StateError('This donation has already been collected.');
+    }
+    if (donation.status != DonationStatus.reserved) {
+      throw StateError(
+        'This donation cannot be collected because it is ${donation.status.label}.',
+      );
+    }
+    if (donation.safeUseDeadline.isBefore(DateTime.now())) {
+      throw StateError(
+        'This food is past its safe-use deadline and must not be collected.',
+      );
+    }
+    donationRepository.update(
+      donation.copyWith(
+        status: DonationStatus.collected,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'donationCollected',
+      description: 'Collected by ${ngo.name}.',
+    );
+    notifyListeners();
+  }
+
+  /// The requesting NGO marks a collected donation as Delivered
+  /// (SRS FR-18). The donation moves Collected → Delivered.
+  void markRequestDelivered(String requestId) {
+    final ngo = _requireNgo();
+    final request = _requireOwnRequest(ngo, requestId);
+    if (request.status != PickupRequestStatus.approved) {
+      throw StateError(
+        'Only an approved request can be marked as delivered. This request is ${request.status.label}.',
+      );
+    }
+    final donation = donationRepository.getById(request.donationId);
+    if (donation == null) {
+      throw StateError('The donation for this request was not found.');
+    }
+    if (donation.status == DonationStatus.delivered) {
+      throw StateError('This donation has already been delivered.');
+    }
+    if (donation.status != DonationStatus.collected) {
+      throw StateError(
+        'Mark the donation as collected before marking it as delivered.',
+      );
+    }
+    donationRepository.update(
+      donation.copyWith(
+        status: DonationStatus.delivered,
+        updatedAt: DateTime.now(),
+      ),
+    );
+    _addHistory(
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'donationDelivered',
+      description: 'Delivered by ${ngo.name}.',
+    );
+    notifyListeners();
+  }
+
+  /// NGO profile editing (SRS FR-04 for NGOs). [phone] is optional for
+  /// backward compatibility; when given it must be a valid number.
   void updateNgoProfile({
     required String fullName,
     required String description,
     required String workingArea,
     required String communitiesServed,
+    String? phone,
   }) {
+    _requireNotSuspended();
+    if (phone != null) {
+      final error = Validators.validatePhoneNumber(phone);
+      if (error != null) {
+        throw StateError(error);
+      }
+    }
     auth.updateNgoProfile(
       fullName: fullName,
       description: description,
@@ -738,6 +1040,9 @@ class DonorState extends ChangeNotifier {
       communitiesServed: communitiesServed,
     );
     final ngo = currentDonor;
+    if (ngo != null && phone != null) {
+      auth.updateUser(ngo.copyWith(phone: phone.trim()));
+    }
     if (ngo != null) {
       _addHistory(
         donationId: '',

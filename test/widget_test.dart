@@ -122,6 +122,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Request Pickup').first);
     await tester.pumpAndSettle();
+    // NGO module: Request Pickup now opens the request form (quantity
+    // and proposed pickup time, SRS FR-13 / FR-14), pre-filled with
+    // valid defaults. Submitting it creates the request and returns
+    // to the dashboard with the same success message as before.
+    expect(find.text('Quantity needed'), findsOneWidget);
+    await tester.ensureVisible(find.text('Submit Request'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Submit Request'));
+    await tester.pumpAndSettle();
     expect(
       find.text('Pickup request submitted successfully.'),
       findsOneWidget,
