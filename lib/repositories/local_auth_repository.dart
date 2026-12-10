@@ -1,187 +1,54 @@
-import '../core/utils/validators.dart';
+import 'dart:async';
+
 import '../models/user_model.dart';
 import '../models/user_role.dart';
+import 'auth_repository.dart';
+import 'sample_users.dart';
 
-/// The registration or profile field an error belongs to, so a form can
-/// show the message beside that field (SRS FR-09).
-enum AccountField { name, email, phone, password }
-
-/// A validation error for one account field. It is an [ArgumentError],
-/// so callers that only catch [ArgumentError] keep working.
-class AccountFieldError extends ArgumentError {
-  AccountFieldError(this.field, String message) : super(message);
-
-  final AccountField field;
-
-  @override
-  String get message => super.message as String;
-}
-
-/// Abstract contract for prototype authentication.
+/// Test fake for [AuthRepository]: the same contract, no network, no
+/// Firebase.
 ///
-/// Phase 2 replaces [InMemoryLocalAuthRepository] with a Firebase
-/// Authentication repository implementing this same contract, so UI
-/// code does not need to change.
-abstract class LocalAuthRepository {
-  UserModel? get currentUser;
-
-  /// All signed-in accounts (all roles). Needed for Admin counts and
-  /// for looking up the NGO behind a pickup request.
-  List<UserModel> get users;
-
-  UserModel register({
-    required String name,
-    required String email,
-    required String phone,
-    required String password,
-    UserRole role = UserRole.donor,
-    String? donorType,
-  });
-
-  UserModel login({required String email, required String password});
-
-  /// Demo-only sign-in as the seeded sample donor. Reached only from the
-  /// separate "Demo preview" entry (and tests), never from the login
-  /// form.
-  UserModel loginAsSampleDonor();
-
-  /// Demo-only sign-in as the seeded sample NGO (Iqtedar NGO).
-  UserModel loginAsSampleNgo();
-
-  /// Demo-only sign-in as the seeded sample Admin.
-  UserModel loginAsSampleAdmin();
-
-  void logout();
-
-  UserModel updateProfile({required String name, required String phone});
-
-  UserModel updateUser(UserModel user);
-
-  UserModel? getUserById(String id);
-
-  UserModel updateNgoProfile({
-    required String fullName,
-    required String description,
-    required String workingArea,
-    required String communitiesServed,
-  });
-
-  /// Adds a user directly to the store. Used for admin creation:
-  /// register() cannot create Admin accounts, so
-  /// [DonorState.createAdminAccount] adds the new admin here after
-  /// its own guards (admin-only, duplicate email, min-8 password).
-  void addUser(UserModel user);
-}
-
-/// In-memory prototype implementation. Data lives only for the
-/// lifetime of the app run — it does NOT persist after restart.
-class InMemoryLocalAuthRepository implements LocalAuthRepository {
-  InMemoryLocalAuthRepository({List<UserModel>? seedUsers})
-    : _users = List<UserModel>.from(seedUsers ?? _sampleUsers());
-
-  static List<UserModel> _sampleUsers() {
-    return const <UserModel>[
-      UserModel(
-        id: 'donor-1',
-        name: 'Adeel Khan',
-        email: 'adeel@foodlink.demo',
-        phone: '0300-1234567',
-        role: 'Donor',
-        password: 'demo1234',
-        isSampleAccount: true,
-      ),
-      UserModel(
-        id: 'ngo-1',
-        name: 'Community Kitchen',
-        email: 'community@foodlink.demo',
-        officialEmail: 'community@foodlink.demo',
-        phone: '0301-1111111',
-        role: 'NGO',
-        password: 'demo1234',
-        isSampleAccount: true,
-        // Demo only (DEC-18): "verified" is sample data, not a real
-        // administrator review, and is labelled "(demo)" in the app.
-        verificationStatus: NgoVerificationStatus.verified,
-        verificationIsDemo: true,
-        contactPerson: 'Sana Iqbal',
-        workingArea: 'G-9, Islamabad',
-        organizationAddress: 'Demo address, G-9 Markaz, Islamabad',
-        serviceArea: 'Families in G-9 and G-10',
-      ),
-      UserModel(
-        id: 'ngo-2',
-        name: 'Hope Foundation',
-        email: 'hope@foodlink.demo',
-        officialEmail: 'hope@foodlink.demo',
-        phone: '0302-2222222',
-        role: 'NGO',
-        password: 'demo1234',
-        isSampleAccount: true,
-        // Demo only (DEC-18): "verified" is sample data, not a real
-        // administrator review, and is labelled "(demo)" in the app.
-        verificationStatus: NgoVerificationStatus.verified,
-        verificationIsDemo: true,
-        contactPerson: 'Bilal Ahmed',
-        workingArea: 'F-7, Islamabad',
-        organizationAddress: 'Demo address, F-7 Markaz, Islamabad',
-        serviceArea: 'Shelters in F-6 and F-7',
-      ),
-      UserModel(
-        id: 'ngo-3',
-        name: 'City Food Bank',
-        email: 'cityfood@foodlink.demo',
-        officialEmail: 'cityfood@foodlink.demo',
-        phone: '0303-3333333',
-        role: 'NGO',
-        password: 'demo1234',
-        isSampleAccount: true,
-        // Demo only (DEC-18): "verified" is sample data, not a real
-        // administrator review, and is labelled "(demo)" in the app.
-        verificationStatus: NgoVerificationStatus.verified,
-        verificationIsDemo: true,
-        contactPerson: 'Ayesha Malik',
-        workingArea: 'I-8, Islamabad',
-        organizationAddress: 'Demo address, I-8 Markaz, Islamabad',
-        serviceArea: 'Community pantries across Islamabad',
-      ),
-      // Restored original NGO demo account (from the pre-simplification
-      // code): profile data copied verbatim from the original seed.
-      UserModel(
-        id: 'ngo-iqtedar',
-        name: 'Iqtedar NGO',
-        email: 'iqtedarNGO@gmail.com',
-        officialEmail: 'iqtedarNGO@gmail.com',
-        phone: '+923001112223',
-        role: 'NGO',
-        password: 'Pass1234',
-        isSampleAccount: true,
-        ngoDescription: 'Supporting local communities through food rescue.',
-        workingArea: 'Islamabad',
-        communitiesServed: 'Families in need',
-        contactPerson: 'Iqtedar Ahmed',
-        organizationAddress: 'Demo address, Blue Area, Islamabad',
-        serviceArea: 'Islamabad and Rawalpindi',
-        // Demo only (DEC-18): "verified" is sample data, not a real
-        // administrator review, and is labelled "(demo)" in the app.
-        verificationStatus: NgoVerificationStatus.verified,
-        verificationIsDemo: true,
-      ),
-      // Restored original Admin demo account (from the
-      // pre-simplification code).
-      UserModel(
-        id: 'admin-1',
-        name: 'FoodLink Administrator',
-        email: 'admin@gmail.com',
-        phone: '',
-        role: 'Admin',
-        password: 'Admin@12345',
-        isSampleAccount: true,
-      ),
-    ];
-  }
+/// It holds a small in-memory user list (the seeded sample profiles by
+/// default) plus a map of test email → test credential. The credentials
+/// come from the test that constructs it — see
+/// `test/support/test_auth.dart` — and never from production code:
+/// [UserModel] carries no password, and no password exists in
+/// production code, seeds, or fixtures. [register] and [addUser] record
+/// the credential they are given, so a test can register an account and
+/// sign in to it afterwards.
+///
+/// Only tests construct this class. The app's default repository is
+/// [FirebaseAuthRepository]; no production code path reaches this fake.
+class InMemoryLocalAuthRepository implements AuthRepository {
+  InMemoryLocalAuthRepository({
+    List<UserModel>? seedUsers,
+    Map<String, String>? credentials,
+  }) : _users = List<UserModel>.from(seedUsers ?? sampleUsers),
+       _credentials = <String, String>{
+         for (final entry in (credentials ?? const <String, String>{}).entries)
+           entry.key.toLowerCase(): entry.value,
+       };
 
   final List<UserModel> _users;
+
+  /// Test credentials by lower-cased email. Populated from the
+  /// constructor and by [register]/[addUser].
+  final Map<String, String> _credentials;
+
   UserModel? _currentUser;
+  final StreamController<UserModel?> _controller =
+      StreamController<UserModel?>.broadcast();
+
+  void _setCurrentUser(UserModel? user) {
+    _currentUser = user;
+    _controller.add(user);
+  }
+
+  /// Test-only: the credential the fake holds for [email], or null when
+  /// it holds none. Test helpers use it to sign in as a user whose
+  /// password the test itself supplied (see `test/support/handover.dart`).
+  String? credentialForEmail(String email) =>
+      _credentials[email.trim().toLowerCase()];
 
   @override
   UserModel? get currentUser => _currentUser;
@@ -189,66 +56,34 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
   @override
   List<UserModel> get users => List<UserModel>.unmodifiable(_users);
 
-  /// Shown when a registration email is already taken. It does not say
-  /// whose account it is or anything about it (FR-09).
-  static const String duplicateEmailMessage =
-      'This email cannot be used for a new account. If you already have '
-      'a FoodLink account, log in instead.';
+  @override
+  Stream<UserModel?> get authStateChanges => _controller.stream;
 
   int _idSeq = 0;
 
-  static bool isValidEmail(String email) {
-    return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email.trim());
-  }
-
   @override
-  UserModel register({
+  Future<UserModel> register({
     required String name,
     required String email,
     required String phone,
     required String password,
     UserRole role = UserRole.donor,
     String? donorType,
-  }) {
-    if (role == UserRole.admin) {
-      throw ArgumentError('Only Donor and NGO accounts can register publicly.');
-    }
-    // SRS FR-01 / FR-09: every field is checked here, not only in the
-    // form, and each error names the field it belongs to. Nothing is
-    // stored unless every check passes.
-    final ngo = role == UserRole.ngo;
-    void check(AccountField field, String? error) {
-      if (error != null) throw AccountFieldError(field, error);
-    }
-
-    check(
-      AccountField.name,
-      Validators.validateAccountName(
-        name,
-        label: ngo ? 'organisation name' : 'full name',
-      ),
-    );
-    final cleanEmail = email.trim().toLowerCase();
-    check(AccountField.email, Validators.validateEmail(cleanEmail));
-    // An NGO needs a contact phone for pickup coordination; for a donor
-    // it is optional but must be valid when given.
-    check(
-      AccountField.phone,
-      ngo
-          ? Validators.validatePhoneNumber(phone)
-          : Validators.validateOptionalPhone(phone),
-    );
-    check(
-      AccountField.password,
-      Validators.validateNewPassword(
-        password,
-        ngo ? Validators.ngoMinPassword : Validators.donorMinPassword,
-      ),
+  }) async {
+    final cleanEmail = AuthRepository.validateRegistration(
+      name: name,
+      email: email,
+      phone: phone,
+      password: password,
+      role: role,
     );
     if (_users.any((u) => u.email.toLowerCase() == cleanEmail)) {
-      throw AccountFieldError(AccountField.email, duplicateEmailMessage);
+      throw AccountFieldError(
+        AccountField.email,
+        AuthRepository.duplicateEmailMessage,
+      );
     }
-    final prefix = ngo ? 'ngo' : 'donor';
+    final prefix = role == UserRole.ngo ? 'ngo' : 'donor';
     // A sequence number keeps IDs unique even for two registrations in
     // the same millisecond.
     _idSeq++;
@@ -258,25 +93,29 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
       email: cleanEmail,
       phone: phone.trim(),
       role: role.label,
-      password: password,
       donorType: donorType ?? 'Household',
     );
     _users.add(user);
-    _currentUser = user;
+    // The credential lives only in this fake's map, never on the model.
+    _credentials[cleanEmail] = password;
+    _setCurrentUser(user);
     return user;
   }
 
   @override
-  UserModel login({required String email, required String password}) {
+  Future<UserModel> login({
+    required String email,
+    required String password,
+  }) async {
     final cleanEmail = email.trim().toLowerCase();
     final user = _users.where((u) => u.email.toLowerCase() == cleanEmail);
-    if (user.isEmpty || user.first.password != password) {
+    if (user.isEmpty || _credentials[cleanEmail] != password) {
       throw ArgumentError('Incorrect email or password.');
     }
     if (user.first.status == AccountStatus.suspended) {
       throw ArgumentError('This account is suspended.');
     }
-    _currentUser = user.first;
+    _setCurrentUser(user.first);
     return user.first;
   }
 
@@ -293,7 +132,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     // suspended session in place and prove the state guards reject it.
     // The user-facing Demo preview checks suspension itself
     // (DonorState.startDemoPreview).
-    _currentUser = user;
+    _setCurrentUser(user);
     return user;
   }
 
@@ -307,16 +146,18 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
   UserModel loginAsSampleAdmin() => _loginAsSample('admin-1');
 
   @override
-  void addUser(UserModel user) {
+  Future<UserModel> addUser(UserModel user, {required String password}) async {
     if (_users.any((u) => u.email.toLowerCase() == user.email.toLowerCase())) {
       throw StateError('An account with this email already exists.');
     }
     _users.add(user);
+    _credentials[user.email.toLowerCase()] = password;
+    return user;
   }
 
   @override
-  void logout() {
-    _currentUser = null;
+  Future<void> logout() async {
+    _setCurrentUser(null);
   }
 
   @override
@@ -325,20 +166,13 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     if (user == null) {
       throw StateError('No user is signed in.');
     }
-    final nameError = Validators.validateAccountName(name, label: 'full name');
-    if (nameError != null) {
-      throw AccountFieldError(AccountField.name, nameError);
-    }
-    final phoneError = Validators.validateOptionalPhone(phone);
-    if (phoneError != null) {
-      throw AccountFieldError(AccountField.phone, phoneError);
-    }
+    AuthRepository.validateProfileUpdate(name: name, phone: phone);
     final updated = user.copyWith(name: name.trim(), phone: phone.trim());
     final index = _users.indexWhere((u) => u.id == user.id);
     if (index >= 0) {
       _users[index] = updated;
     }
-    _currentUser = updated;
+    _setCurrentUser(updated);
     return updated;
   }
 
@@ -348,9 +182,13 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     if (index < 0) {
       throw StateError('User not found.');
     }
+    AuthRepository.checkUpdateAllowed(
+      existing: _users[index],
+      updated: user,
+    );
     _users[index] = user;
     if (_currentUser?.id == user.id) {
-      _currentUser = user;
+      _setCurrentUser(user);
     }
     return user;
   }
@@ -372,15 +210,12 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     if (user == null || user.role != 'NGO') {
       throw StateError('Please sign in with an NGO account.');
     }
-    if (fullName.trim().isEmpty) {
-      throw StateError('NGO name is required.');
-    }
-    if (workingArea.trim().isEmpty) {
-      throw StateError('Working area or city is required.');
-    }
-    if (description.trim().length > 300) {
-      throw StateError('Description must be 300 characters or fewer.');
-    }
+    AuthRepository.validateNgoProfileUpdate(
+      fullName: fullName,
+      description: description,
+      workingArea: workingArea,
+      communitiesServed: communitiesServed,
+    );
     final updated = user.copyWith(
       name: fullName.trim(),
       ngoDescription: description.trim(),
@@ -391,7 +226,13 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     if (index >= 0) {
       _users[index] = updated;
     }
-    _currentUser = updated;
+    _setCurrentUser(updated);
     return updated;
+  }
+
+  /// Closes the [authStateChanges] stream. Tests do not need to call
+  /// this; the fake is discarded with the test.
+  void dispose() {
+    _controller.close();
   }
 }

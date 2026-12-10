@@ -11,6 +11,7 @@ import 'package:foodlink/screens/donor/pickup_requests_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 /// Remaining Donor scope (SRS v2.0): divisibility (FR-11), food details
 /// and declaration (FR-12), quantities (FR-14, FR-34), edit/cancel rules
@@ -63,7 +64,7 @@ DonationModel donation(DonorState state, String id) =>
 void main() {
   group('Listing creation (FR-10, FR-11, FR-12, BR-01)', () {
     test('stores divisibility, food details and the declaration', () {
-      final state = DonorState();
+      final state = testState();
       final created = create(
         state,
         divisible: true,
@@ -83,7 +84,7 @@ void main() {
     });
 
     test('requires food type, storage and packaging', () {
-      final state = DonorState();
+      final state = testState();
       for (final info in const [
         FoodInfo(
           foodTypeState: ' ',
@@ -107,7 +108,7 @@ void main() {
     });
 
     test('rejects a future preparation time', () {
-      final state = DonorState();
+      final state = testState();
       final info = FoodInfo(
         foodTypeState: 'Cooked',
         storageMethod: 'Fridge',
@@ -118,7 +119,7 @@ void main() {
     });
 
     test('requires the safety declaration', () {
-      final state = DonorState();
+      final state = testState();
       expect(
         () => create(state, declared: false),
         throwsA(
@@ -132,7 +133,7 @@ void main() {
     });
 
     test('rejects a pickup window that has already ended', () {
-      final state = DonorState();
+      final state = testState();
       final now = DateTime.now();
       expect(
         () => create(
@@ -145,7 +146,7 @@ void main() {
     });
 
     test('an NGO cannot create a donation', () {
-      final state = DonorState();
+      final state = testState();
       state.auth.loginAsSampleNgo();
       expect(() => create(state), throwsStateError);
     });
@@ -153,7 +154,7 @@ void main() {
 
   group('Edit and cancel rules (FR-15, BR-13)', () {
     test('quantity cannot drop below a pending request', () {
-      final state = DonorState();
+      final state = testState();
       final rice = donation(state, 'don-1'); // req-1 asks for 6
       final now = DateTime.now();
       DonationModel edit(double quantity) => state.updateDonation(
@@ -172,7 +173,7 @@ void main() {
     });
 
     test('edit keeps food details and notifies pending NGOs', () {
-      final state = DonorState();
+      final state = testState();
       final rice = donation(state, 'don-1');
       final now = DateTime.now();
       final updated = state.updateDonation(
@@ -191,7 +192,7 @@ void main() {
     });
 
     test('only the owner donor can edit or cancel', () {
-      final state = DonorState();
+      final state = testState();
       final bread = donation(state, 'don-2');
       state.auth.loginAsSampleNgo();
       expect(
@@ -216,7 +217,7 @@ void main() {
     });
 
     test('cancellation needs a reason', () {
-      final state = DonorState();
+      final state = testState();
       expect(
         () => state.cancelDonation('don-2', reason: '   '),
         throwsArgumentError,
@@ -225,7 +226,7 @@ void main() {
     });
 
     test('cancellation records the reason and notifies affected NGOs', () {
-      final state = DonorState();
+      final state = testState();
       state.cancelDonation('don-1', reason: 'Food quality changed');
       expect(
         donation(state, 'don-1').cancellationReason,
@@ -250,7 +251,7 @@ void main() {
 
   group('Request decisions (FR-16, FR-17, FR-39)', () {
     test('rejection stores an optional reason and tells the NGO', () {
-      final state = DonorState();
+      final state = testState();
       state.rejectRequest('req-1', reason: 'Already promised elsewhere');
       expect(
         request(state, 'req-1').decisionReason,
@@ -272,7 +273,7 @@ void main() {
     });
 
     test('approval notifies the NGO and reserves the quantity', () {
-      final state = DonorState();
+      final state = testState();
       state.approveRequest('req-1');
       expect(state.notificationsFor('ngo-1').first.type, 'requestApproved');
       final q = state.quantitiesFor(donation(state, 'don-1'));
@@ -283,7 +284,7 @@ void main() {
     });
 
     test('quantities for open and delivered donations', () {
-      final state = DonorState();
+      final state = testState();
       final open = state.quantitiesFor(donation(state, 'don-2'));
       expect(open.availableToNgos, 25);
       expect(open.reserved, 0);
@@ -295,7 +296,7 @@ void main() {
 
   group('Pickup coordination (FR-18, FR-42, FR-59)', () {
     test('donor confirms time and private details after approval', () {
-      final state = DonorState();
+      final state = testState();
       state.approveRequest('req-1');
       expect(state.pickupsAwaitingConfirmation.map((r) => r.id), ['req-1']);
       final time = DateTime.now().add(const Duration(hours: 2));
@@ -324,7 +325,7 @@ void main() {
     });
 
     test('updating confirmed details records an update', () {
-      final state = DonorState();
+      final state = testState();
       // req-3 is seeded with an open NGO reschedule proposal. Since Phase A
       // (FR-47) the donor must reply to it before changing the time.
       state.respondToReschedule('req-3', accept: false);
@@ -338,7 +339,7 @@ void main() {
     });
 
     test('confirmation is validated', () {
-      final state = DonorState();
+      final state = testState();
       final soon = DateTime.now().add(const Duration(hours: 1));
       // Pending request: not approved yet.
       expect(
@@ -377,7 +378,7 @@ void main() {
 
   group('Cancelling an approved pickup (FR-45, BR-13)', () {
     test('needs a reason, releases the reservation and notifies', () {
-      final state = DonorState();
+      final state = testState();
       expect(
         () => state.cancelApprovedPickup('req-3', reason: ''),
         throwsArgumentError,
@@ -394,7 +395,7 @@ void main() {
     });
 
     test('goes back to Available while other requests are pending', () {
-      final state = DonorState();
+      final state = testState();
       state.approveRequest('req-1');
       state.cancelApprovedPickup('req-1', reason: 'Time no longer works');
       expect(donation(state, 'don-1').status, DonationStatus.available);
@@ -403,9 +404,9 @@ void main() {
       expect(request(state, 'req-2').status, PickupRequestStatus.approved);
     });
 
-    test('is not possible after collection', () {
-      final state = DonorState();
-      collectWithCode(state, 'req-3');
+    test('is not possible after collection', () async {
+      final state = testState();
+      await collectWithCode(state, 'req-3');
       state.auth.loginAsSampleDonor();
       expect(
         () => state.cancelApprovedPickup('req-3', reason: 'Too late'),
@@ -415,11 +416,11 @@ void main() {
   });
 
   group('Notifications (FR-55, FR-57)', () {
-    test('donor is told about new requests, collection and delivery', () {
-      final state = DonorState();
+    test('donor is told about new requests, collection and delivery', () async {
+      final state = testState();
       // Seeded: req-1, req-2 and the City Food Bank reschedule proposal.
       expect(state.unreadNotificationCount, 3);
-      collectWithCode(state, 'req-3');
+      await collectWithCode(state, 'req-3');
       state.markRequestDelivered('req-3');
       state.auth.loginAsSampleNgo();
       state.requestPickup('don-2', quantity: 5);
@@ -434,7 +435,7 @@ void main() {
     });
 
     test('mark one and mark all as read; only own notifications', () {
-      final state = DonorState();
+      final state = testState();
       final first = state.myNotifications.first;
       state.markNotificationRead(first.id);
       expect(state.unreadNotificationCount, 2);
@@ -448,7 +449,7 @@ void main() {
 
   group('Model compatibility', () {
     test('donation map round-trips the new fields', () {
-      final state = DonorState();
+      final state = testState();
       final original = donation(state, 'don-5');
       final copy = DonationModel.fromMap(original.toMap());
       expect(copy.divisible, original.divisible);
@@ -470,7 +471,7 @@ void main() {
     });
 
     test('old maps without the new fields still load', () {
-      final state = DonorState();
+      final state = testState();
       final map = donation(state, 'don-2').toMap()
         ..remove('divisible')
         ..remove('foodType')
@@ -493,7 +494,7 @@ void main() {
     testWidgets('form asks for divisibility and the declaration', (
       tester,
     ) async {
-      final state = DonorState();
+      final state = testState();
       await pump(tester, AddDonationScreen(state: state));
       await tester.tap(find.text('Create Donation'));
       await tester.pumpAndSettle();
@@ -513,7 +514,7 @@ void main() {
     });
 
     testWidgets('donor confirms pickup from donation details', (tester) async {
-      final state = DonorState();
+      final state = testState();
       state.approveRequest('req-1');
       await pump(
         tester,
@@ -546,7 +547,7 @@ void main() {
     });
 
     testWidgets('reject with a reason from the inbox', (tester) async {
-      final state = DonorState();
+      final state = testState();
       await pump(
         tester,
         PickupRequestsScreen(state: state, initialFilter: 'Pending'),
@@ -566,7 +567,7 @@ void main() {
     testWidgets('bell shows unread count and opens notifications', (
       tester,
     ) async {
-      final state = DonorState();
+      final state = testState();
       await pump(tester, DonorDashboardScreen(state: state));
       expect(find.byTooltip('Notifications, 3 unread'), findsOneWidget);
       await tester.tap(find.byTooltip('Notifications, 3 unread'));
@@ -582,7 +583,7 @@ void main() {
     testWidgets('pages appear without animation under reduced motion', (
       tester,
     ) async {
-      final state = DonorState();
+      final state = testState();
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => MediaQuery(

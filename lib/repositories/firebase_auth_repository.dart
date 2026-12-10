@@ -1,0 +1,417 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+
+import '../firebase_options.dart';
+import '../models/user_model.dart';
+import '../models/user_role.dart';
+import 'auth_repository.dart';
+import 'sample_users.dart';
+
+/// Production authentication: Firebase Authentication email/password.
+///
+/// The Firebase user supplies the credential check and the stable user
+/// ID ([User.uid] becomes [UserModel.id]); the profile data (role,
+/// status, verification, NGO fields) is the repository's in-memory
+/// record in Phase 1, exactly as the prototype held it — server-side
+/// profile storage lands in Phase 4. Profile data is therefore
+/// session-only: a restart loses it, and signing in to a Firebase
+/// account whose profile was created in an earlier session fails closed
+/// (see [login]) instead of guessing a role.
+///
+/// The demo preview ([loginAsSampleDonor]/[loginAsSampleNgo]/
+/// [loginAsSampleAdmin]) is local in this implementation too: it signs
+/// in to a seeded sample profile with no credential check and never
+/// touches Firebase, preserving the DEC-18 interim demo entry. Its
+/// removal belongs to Phase 5.
+///
+/// The constructor never touches Firebase, so constructing the
+/// repository is safe before Firebase is initialized (for example in
+/// widget tests that pump the app without `main()`). Every method that
+/// needs Firebase reaches it lazily through [_auth].
+class FirebaseAuthRepository implements AuthRepository {
+  /// [auth] is the Firebase Auth instance to use (tests inject the
+  /// fake-platform instance); [secondaryAuth] is the Auth instance
+  /// used for admin creation (see [addUser]). Both default to the real
+  /// Firebase instances.
+  FirebaseAuthRepository({FirebaseAuth? auth, FirebaseAuth? secondaryAuth})
+    : _authOverride = auth,
+      _secondaryAuthOverride = secondaryAuth,
+      _profiles = <String, UserModel>{
+        for (final user in sampleUsers) user.id: user,
+      };
+
+  final FirebaseAuth? _authOverride;
+  final FirebaseAuth? _secondaryAuthOverride;
+
+  /// Profiles known in this session: the seeded sample accounts plus
+  /// accounts registered (or added) in this session, keyed by user ID.
+  final Map<String, UserModel> _profiles;
+
+  UserModel? _currentUser;
+
+  FirebaseAuth get _auth => _authOverride ?? FirebaseAuth.instance;
+
+  void _setCurrentUser(UserModel? user) {
+    // The session cache is the app's source of truth; the stream in
+    // [authStateChanges] follows the Firebase session itself.
+    _currentUser = user;
+  }
+
+  @override
+  UserModel? get currentUser => _currentUser;
+
+  @override
+  List<UserModel> get users => List<UserModel>.unmodifiable(_profiles.values);
+
+  @override
+  Stream<UserModel?> get authStateChanges {
+    // No Firebase app in this process (for example widget tests that
+    // pump the app without main()): there is no Firebase session to
+    // follow, so the stream carries only the cached session state.
+    if (Firebase.apps.isEmpty) return Stream<UserModel?>.value(_currentUser);
+    return _auth.authStateChanges().map(_fromFirebaseUser);
+  }
+
+  /// Maps a Firebase user to the app's [UserModel]. A profile created in
+  /// this session is returned as stored; a restored session with no
+  /// local profile (Phase 1: profiles are session-only) yields a minimal
+  /// profile with no role, so no role-gated UI treats it as a role.
+  /// Role resolution for restored sessions lands in Phase 4.
+  UserModel? _fromFirebaseUser(User? user) {
+    if (user == null) return null;
+    final profile = _profiles[user.uid];
+    if (profile != null) return profile;
+    return UserModel(
+      id: user.uid,
+      name: user.displayName ?? '',
+      email: user.email ?? '',
+      phone: '',
+      role: '',
+    );
+  }
+
+  @override
+  Future<UserModel> register({
+    required String name,
+    required String email,
+    required String phone,
+    required String password,
+    UserRole role = UserRole.donor,
+    String? donorType,
+  }) async {
+    final cleanEmail = AuthRepository.validateRegistration(
+      name: name,
+      email: email,
+      phone: phone,
+      password: password,
+      role: role,
+    );
+    if (_profiles.values.any(
+      (u) => u.email.toLowerCase() == cleanEmail,
+    )) {
+      throw AccountFieldError(
+        AccountField.email,
+        AuthRepository.duplicateEmailMessage,
+      );
+    }
+    final UserCredential credential;
+    try {
+      credential = await _auth.createUserWithEmailAndPassword(
+        email: cleanEmail,
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw _mapRegisterError(e);
+    }
+    final fbUser = credential.user!;
+    final user = UserModel(
+      id: fbUser.uid,
+      name: name.trim(),
+      email: cleanEmail,
+      phone: phone.trim(),
+      role: role.label,
+      donorType: donorType ?? 'Household',
+    );
+    _profiles[fbUser.uid] = user;
+    _setCurrentUser(user);
+    try {
+      // Auxiliary only: the profile record already holds the name.
+      await fbUser.updateDisplayName(name.trim());
+    } catch (_) {
+      // A display-name failure must not fail a registration that
+      // already succeeded.
+    }
+    return user;
+  }
+
+  @override
+  Future<UserModel> login({
+    required String email,
+    required String password,
+  }) async {
+    final cleanEmail = email.trim().toLowerCase();
+    final UserCredential credential;
+    try {
+      credential = await _auth.signInWithEmailAndPassword(
+        email: cleanEmail,
+        password: password,
+      );
+    } on FirebaseAuthException catch (e) {
+      throw _mapLoginError(e);
+    }
+    final fbUser = credential.user!;
+    final profile = _profiles[fbUser.uid];
+    if (profile == null) {
+      // The Firebase credential is valid, but the app's profile for
+      // this account was created in an earlier session and is not on
+      // this device (Phase 1: profiles are session-only; Phase 4
+      // persists them in Firestore). Fail closed rather than guess a
+      // role, and end the Firebase session we just opened.
+      await _signOutBestEffort();
+      throw ArgumentError(
+        'We couldn\'t find your account profile on this device. '
+        'Please register again.',
+      );
+    }
+    if (profile.status == AccountStatus.suspended) {
+      await _signOutBestEffort();
+      throw ArgumentError('This account is suspended.');
+    }
+    _setCurrentUser(profile);
+    return profile;
+  }
+
+  /// Ends the Firebase session after a login that cannot complete
+  /// (unknown profile, suspended account). Best effort only: the login
+  /// has already failed, so a sign-out failure must not replace its
+  /// error.
+  Future<void> _signOutBestEffort() async {
+    try {
+      await _auth.signOut();
+    } catch (_) {
+      // The app-level session was never established; nothing else to do.
+    }
+  }
+
+  UserModel _loginAsSample(String id) {
+    // Looked up by the seeded ID. The user-facing Demo preview
+    // (DonorState.startDemoPreview) additionally refuses any account
+    // that is not flagged as a sample account, so it can never open a
+    // registered account.
+    final user = _profiles[id];
+    if (user == null) {
+      throw StateError('The demo preview is not available.');
+    }
+    // No suspension check here on purpose: tests use these to put a
+    // suspended session in place and prove the state guards reject it.
+    // The user-facing Demo preview checks suspension itself
+    // (DonorState.startDemoPreview).
+    _setCurrentUser(user);
+    return user;
+  }
+
+  @override
+  UserModel loginAsSampleDonor() => _loginAsSample('donor-1');
+
+  @override
+  UserModel loginAsSampleNgo() => _loginAsSample('ngo-iqtedar');
+
+  @override
+  UserModel loginAsSampleAdmin() => _loginAsSample('admin-1');
+
+  @override
+  Future<void> logout() async {
+    _setCurrentUser(null);
+    // No Firebase app in this process (for example widget tests that
+    // pump the app without main()): there is no Firebase session to
+    // end. In the real app Firebase is always initialized in main()
+    // before anything runs, so this never skips a real sign-out.
+    if (Firebase.apps.isEmpty) return;
+    await _auth.signOut();
+  }
+
+  @override
+  UserModel updateProfile({required String name, required String phone}) {
+    final user = _currentUser;
+    if (user == null) {
+      throw StateError('No user is signed in.');
+    }
+    AuthRepository.validateProfileUpdate(name: name, phone: phone);
+    final updated = user.copyWith(name: name.trim(), phone: phone.trim());
+    _profiles[user.id] = updated;
+    _setCurrentUser(updated);
+    return updated;
+  }
+
+  @override
+  UserModel updateUser(UserModel user) {
+    final existing = _profiles[user.id];
+    if (existing == null) {
+      throw StateError('User not found.');
+    }
+    AuthRepository.checkUpdateAllowed(existing: existing, updated: user);
+    _profiles[user.id] = user;
+    if (_currentUser?.id == user.id) {
+      _setCurrentUser(user);
+    }
+    return user;
+  }
+
+  @override
+  UserModel? getUserById(String id) => _profiles[id];
+
+  @override
+  UserModel updateNgoProfile({
+    required String fullName,
+    required String description,
+    required String workingArea,
+    required String communitiesServed,
+  }) {
+    final user = _currentUser;
+    if (user == null || user.role != 'NGO') {
+      throw StateError('Please sign in with an NGO account.');
+    }
+    AuthRepository.validateNgoProfileUpdate(
+      fullName: fullName,
+      description: description,
+      workingArea: workingArea,
+      communitiesServed: communitiesServed,
+    );
+    final updated = user.copyWith(
+      name: fullName.trim(),
+      ngoDescription: description.trim(),
+      workingArea: workingArea.trim(),
+      communitiesServed: communitiesServed.trim(),
+    );
+    _profiles[user.id] = updated;
+    _setCurrentUser(updated);
+    return updated;
+  }
+
+  @override
+  Future<UserModel> addUser(UserModel user, {required String password}) async {
+    final cleanEmail = user.email.trim().toLowerCase();
+    if (_profiles.values.any(
+      (u) => u.email.toLowerCase() == cleanEmail,
+    )) {
+      throw StateError('An account with this email already exists.');
+    }
+    // Creating a user with the primary Auth instance would sign the
+    // creating admin out and sign the new admin in (Firebase signs in
+    // every newly created user). A secondary app keeps the creator's
+    // session untouched; it is created per call and deleted afterwards
+    // so repeated creations never collide on the app name.
+    final secondary = _secondaryAuthOverride ?? await _createSecondaryAuth();
+    try {
+      final credential = await secondary.createUserWithEmailAndPassword(
+        email: cleanEmail,
+        password: password,
+      );
+      final fbUser = credential.user!;
+      try {
+        await fbUser.updateDisplayName(user.name);
+      } catch (_) {
+        // Display name is auxiliary: the profile record holds the name.
+      }
+      final stored = user.copyWith(id: fbUser.uid, email: cleanEmail);
+      _profiles[fbUser.uid] = stored;
+      return stored;
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'email-already-in-use') {
+        throw StateError('An account with this email already exists.');
+      }
+      throw ArgumentError('Could not create the account. Please try again.');
+    } finally {
+      if (_secondaryAuthOverride == null) {
+        try {
+          await secondary.app.delete();
+        } catch (_) {
+          // Cleanup only; a leaked secondary app is harmless.
+        }
+      }
+    }
+  }
+
+  Future<FirebaseAuth> _createSecondaryAuth() async {
+    final app = await Firebase.initializeApp(
+      name: 'foodlink-admin-create-'
+          '${DateTime.now().millisecondsSinceEpoch}',
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    return FirebaseAuth.instanceFor(app: app);
+  }
+
+  /// Maps a Firebase sign-in failure to the app's error shapes. A wrong
+  /// password and an unknown email fail with the same generic message
+  /// (FR-09: no existence leak). Firebase's email-enumeration
+  /// protection already returns `invalid-credential` for both; the
+  /// older codes are mapped the same way in case it is ever off.
+  ArgumentError _mapLoginError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'invalid-credential':
+      case 'invalid-login-credentials':
+      case 'user-not-found':
+      case 'wrong-password':
+        return ArgumentError('Incorrect email or password.');
+      case 'user-disabled':
+        return ArgumentError('This account is suspended.');
+      case 'too-many-requests':
+        return ArgumentError(
+          'Too many sign-in attempts. Please try again later.',
+        );
+      case 'network-request-failed':
+        return ArgumentError(
+          'No connection. Please check your network and try again.',
+        );
+      case 'invalid-email':
+        return AccountFieldError(
+          AccountField.email,
+          'Please enter a valid email address.',
+        );
+      case 'operation-not-allowed':
+        return ArgumentError(
+          'Email/password sign-in is not available. '
+          'Please contact support.',
+        );
+      default:
+        return ArgumentError('You could not be signed in. Please try again.');
+    }
+  }
+
+  /// Maps a Firebase registration failure to the app's error shapes.
+  ArgumentError _mapRegisterError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'email-already-in-use':
+        return AccountFieldError(
+          AccountField.email,
+          AuthRepository.duplicateEmailMessage,
+        );
+      case 'invalid-email':
+        return AccountFieldError(
+          AccountField.email,
+          'Please enter a valid email address.',
+        );
+      case 'weak-password':
+        return AccountFieldError(
+          AccountField.password,
+          'Password must be at least 6 characters with a letter and '
+          'a number.',
+        );
+      case 'operation-not-allowed':
+        return ArgumentError(
+          'Email/password registration is not available. '
+          'Please contact support.',
+        );
+      case 'network-request-failed':
+        return ArgumentError(
+          'No connection. Please check your network and try again.',
+        );
+      default:
+        return ArgumentError(
+          'Your account could not be created. Please try again.',
+        );
+    }
+  }
+}

@@ -13,6 +13,7 @@ import 'package:foodlink/state/donor_state.dart';
 
 import 'support/attachments.dart';
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 /// Phase A regression tests: reschedule decline (FR-33, FR-47), unrecorded
 /// collected quantities (FR-34, FR-43), admin account auditing (FR-68),
@@ -22,15 +23,16 @@ PickupRequestModel req(DonorState s, String id) =>
     s.requestRepository.getById(id)!;
 DonationModel don(DonorState s, String id) => s.donationRepository.getById(id)!;
 
-void loginCityFoodBank(DonorState s) =>
-    s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
+Future<void> loginCityFoodBank(DonorState s) async {
+  await s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
+}
 
 void main() {
   group('Reschedule (FR-33, FR-47)', () {
     // Seed: req-3 is approved and scheduled, and City Food Bank (NGO) has
     // an open proposal to move the pickup.
     test('donor declines the NGO proposal: previous time is preserved', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final before = req(s, 'req-3');
       expect(before.confirmedPickupTime, isNotNull);
       expect(before.rescheduleProposal, isNotNull);
@@ -53,7 +55,7 @@ void main() {
     });
 
     test('donor accepts the NGO proposal: proposed time becomes confirmed', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final proposed = req(s, 'req-3').rescheduleProposal!.proposedTime;
       s.respondToReschedule('req-3', accept: true);
       final after = req(s, 'req-3');
@@ -63,8 +65,8 @@ void main() {
       expect(s.history.last.description, contains('→'));
     });
 
-    test('donor proposes, NGO declines: time preserved; NGO accepts later', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+    test('donor proposes, NGO declines: time preserved; NGO accepts later', () async {
+      final s = testState()..auth.loginAsSampleDonor();
       s.respondToReschedule('req-3', accept: false);
       final confirmed = req(s, 'req-3').confirmedPickupTime;
       final newTime = DateTime.now().add(const Duration(hours: 3));
@@ -77,22 +79,22 @@ void main() {
         () => s.respondToReschedule('req-3', accept: true),
         throwsStateError,
       );
-      loginCityFoodBank(s);
+      await loginCityFoodBank(s);
       s.respondToReschedule('req-3', accept: false);
       expect(req(s, 'req-3').confirmedPickupTime, confirmed);
       expect(req(s, 'req-3').rescheduleProposal, isNull);
 
       s.auth.loginAsSampleDonor();
       s.proposeReschedule('req-3', newTime: newTime);
-      loginCityFoodBank(s);
+      await loginCityFoodBank(s);
       s.respondToReschedule('req-3', accept: true);
       expect(req(s, 'req-3').confirmedPickupTime, newTime);
     });
 
-    test('declining when no time was confirmed yet leaves it unset', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+    test('declining when no time was confirmed yet leaves it unset', () async {
+      final s = testState()..auth.loginAsSampleDonor();
       s.approveRequest('req-1');
-      s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
       s.proposeReschedule(
         'req-1',
         newTime: DateTime.now().add(const Duration(hours: 2)),
@@ -104,7 +106,7 @@ void main() {
     });
 
     test('confirmPickup cannot silently discard the NGO proposal', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final before = req(s, 'req-3');
       expect(
         () => s.confirmPickup(
@@ -127,7 +129,7 @@ void main() {
     });
 
     test('instructions-only update keeps the time and the open proposal', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final before = req(s, 'req-3');
       s.confirmPickup(
         'req-3',
@@ -144,7 +146,7 @@ void main() {
     });
 
     test("donor's own open proposal also blocks a time change", () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.respondToReschedule('req-3', accept: false);
       s.proposeReschedule(
         'req-3',
@@ -167,7 +169,7 @@ void main() {
     });
 
     test('with no proposal open, the donor may change the time', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.respondToReschedule('req-3', accept: false);
       final previous = req(s, 'req-3').confirmedPickupTime!;
       final newTime = DateTime.now().add(const Duration(hours: 4));
@@ -182,7 +184,7 @@ void main() {
 
   group('Collected quantities (FR-34, FR-43)', () {
     test('null collectedQuantity is not counted as the approved quantity', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       // don-3 is non-divisible (15 portions) with req-3 approved for 10.
       // Older data: the listing is marked Collected but the NGO never
       // recorded a quantity.
@@ -201,9 +203,9 @@ void main() {
       expect(q.total, 15);
     });
 
-    test('recorded quantities are summed, including partial collection', () {
-      final s = DonorState();
-      collectWithCode(s, 'req-3', actualQuantity: 7);
+    test('recorded quantities are summed, including partial collection', () async {
+      final s = testState();
+      await collectWithCode(s, 'req-3', actualQuantity: 7);
       s.auth.loginAsSampleDonor();
       final q = s.quantitiesFor(don(s, 'don-3'));
       expect(q.collected, 7);
@@ -211,9 +213,9 @@ void main() {
       expect(q.reserved, 0);
     });
 
-    test('a zero collected quantity is recorded as zero, not unknown', () {
-      final s = DonorState();
-      collectWithCode(s, 'req-3', actualQuantity: 0);
+    test('a zero collected quantity is recorded as zero, not unknown', () async {
+      final s = testState();
+      await collectWithCode(s, 'req-3', actualQuantity: 0);
       s.auth.loginAsSampleDonor();
       final q = s.quantitiesFor(don(s, 'don-3'));
       expect(q.collected, 0);
@@ -221,7 +223,7 @@ void main() {
     });
 
     test('before collection the approved quantity is reserved', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final q = s.quantitiesFor(don(s, 'don-3'));
       expect(q.reserved, 10); // the approved quantity of req-3
       expect(q.availableToNgos, 0); // non-divisible: nothing left to request
@@ -230,7 +232,7 @@ void main() {
     });
 
     test('pending requests are "requested" and hold no quantity (BR-09)', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final q = s.quantitiesFor(don(s, 'don-1'));
       expect(q.requested, greaterThan(0));
       expect(q.reserved, 0);
@@ -238,8 +240,8 @@ void main() {
       expect(q.availableToNgos, don(s, 'don-1').quantity);
     });
 
-    test('admin report and NGO impact ignore unrecorded quantities', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+    test('admin report and NGO impact ignore unrecorded quantities', () async {
+      final s = testState()..auth.loginAsSampleDonor();
       s.donationRepository.update(
         don(s, 'don-3').copyWith(status: DonationStatus.completed),
       );
@@ -252,7 +254,7 @@ void main() {
       final distributedPortions = report.quantityDistributed['portions'] ?? 0;
       expect(collectedPortions, isNot(greaterThanOrEqualTo(10)));
       expect(distributedPortions, isNot(greaterThanOrEqualTo(10)));
-      loginCityFoodBank(s);
+      await loginCityFoodBank(s);
       expect(s.ngoImpact.distributedByUnit['portions'] ?? 0, 0);
     });
   });
@@ -281,7 +283,7 @@ void main() {
     }
 
     test('Delivered listing with no pickup request: collected is unknown', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       // Seed: don-4 "Chicken Curry" is Delivered and has no request.
       expect(don(s, 'don-4').status, DonationStatus.completed);
       expect(s.requestsFor('don-4'), isEmpty);
@@ -298,7 +300,7 @@ void main() {
     testWidgets('Delivered with no request shows "Not recorded", not 0', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpDetails(tester, s, 'don-4');
       expect(collectedTile('Not recorded'), findsOneWidget);
       expect(collectedTile('0 portions'), findsNothing);
@@ -309,8 +311,8 @@ void main() {
     });
 
     testWidgets('a genuinely recorded zero is shown as 0', (tester) async {
-      final s = DonorState();
-      collectWithCode(s, 'req-3', actualQuantity: 0);
+      final s = testState();
+      await collectWithCode(s, 'req-3', actualQuantity: 0);
       s.auth.loginAsSampleDonor();
       final q = s.quantitiesFor(don(s, 'don-3'));
       expect(q.collectedUnknown, isFalse);
@@ -324,7 +326,7 @@ void main() {
     testWidgets('recorded and unrecorded together: total plus a note', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final now = DateTime.now();
       final d = s.createDonation(
         foodName: 'Lentil Soup',
@@ -345,12 +347,12 @@ void main() {
       );
       s.auth.loginAsSampleNgo();
       final a = s.requestPickup(d.id, quantity: 5);
-      s.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
       final b = s.requestPickup(d.id, quantity: 6);
       s.auth.loginAsSampleDonor();
       s.approveRequest(a.id);
       s.approveRequest(b.id);
-      collectWithCode(s, a.id, actualQuantity: 4);
+      await collectWithCode(s, a.id, actualQuantity: 4);
       // Older-style record for b: collected, quantity never recorded.
       s.requestRepository.update(
         req(s, b.id).copyWith(collectedAt: DateTime.now()),
@@ -371,7 +373,7 @@ void main() {
     testWidgets('admin donation details say "not recorded" too', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       tester.view.physicalSize = const Size(1000, 4000);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -387,9 +389,9 @@ void main() {
   });
 
   group('Admin audit logging (FR-68)', () {
-    test('creating an admin account is audited without credentials', () {
-      final s = DonorState()..auth.loginAsSampleAdmin();
-      s.createAdminAccount(
+    test('creating an admin account is audited without credentials', () async {
+      final s = testState()..auth.loginAsSampleAdmin();
+      await s.createAdminAccount(
         fullName: 'Second Admin',
         email: 'second.admin@foodlink.test',
         phone: '03007654321',
@@ -413,10 +415,10 @@ void main() {
       );
     });
 
-    test('a refused admin creation records nothing', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
-      expect(
-        () => s.createAdminAccount(
+    test('a refused admin creation records nothing', () async {
+      final s = testState()..auth.loginAsSampleDonor();
+      await expectLater(
+        s.createAdminAccount(
           fullName: 'Sneaky',
           email: 'sneaky@foodlink.test',
           phone: '03000000000',
@@ -432,7 +434,7 @@ void main() {
     });
 
     test('admin profile update is audited; phone value is not logged', () {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       s.updateAdminProfile(name: 'Head Administrator', phone: '03119998887');
       final entry = s.auditFor('admin-1').last;
       expect(entry.action, 'adminProfileUpdated');
@@ -447,25 +449,26 @@ void main() {
     });
 
     test('a no-op profile save adds no audit entry', () {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       final me = s.currentDonor!;
       final before = s.auditFor('admin-1').length;
       s.updateAdminProfile(name: me.name, phone: me.phone);
       expect(s.auditFor('admin-1').length, before);
     });
 
-    test('actor is identified by stable ID, not by display name', () {
-      final s = DonorState()..auth.logout();
+    test('actor is identified by stable ID, not by display name', () async {
+      final s = testState();
+      await s.auth.logout();
       // Another account whose display name equals the system label used
       // by automatic expiry, and one that copies a seeded NGO's name.
-      s.auth.register(
+      await s.auth.register(
         name: 'FoodLink',
         email: 'impostor@foodlink.test',
         phone: '03001112233',
         password: 'password123',
         role: UserRole.donor,
       );
-      s.auth.logout();
+      await s.auth.logout();
       s.auth.loginAsSampleDonor();
       s.donationRepository.update(
         don(s, 'don-1').copyWith(
@@ -490,7 +493,7 @@ void main() {
 
   group('History transition details (FR-39)', () {
     test('donationUpdated records previous → new values', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final rice = don(s, 'don-1');
       final now = DateTime.now();
       s.updateDonation(
@@ -515,9 +518,9 @@ void main() {
       expect(h.hasTransition, isFalse);
     });
 
-    test('NGO requestCancelled records Pending → Cancelled', () {
-      final s = DonorState();
-      s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
+    test('NGO requestCancelled records Pending → Cancelled', () async {
+      final s = testState();
+      await s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
       s.cancelPickupRequest('req-1', reason: 'Van unavailable');
       final h = s.history.last;
       expect(h.eventType, 'requestCancelled');
@@ -536,9 +539,9 @@ void main() {
     });
 
     test('collection refusal closes the request as Cancelled with the '
-        'outcome recorded', () {
-      final s = DonorState();
-      loginCityFoodBank(s);
+        'outcome recorded', () async {
+      final s = testState();
+      await loginCityFoodBank(s);
       final listingBefore = don(s, 'don-3').status.label;
       s.refuseAtCollection(
         'req-3',
@@ -565,8 +568,8 @@ void main() {
   });
 
   group('Verification queue search (FR-64)', () {
-    void registerNgo(DonorState s, String name, String email) {
-      s.auth.register(
+    Future<void> registerNgo(DonorState s, String name, String email) async {
+      await s.auth.register(
         name: name,
         email: email,
         phone: '03001234567',
@@ -590,9 +593,9 @@ void main() {
       );
     }
 
-    test('search by name combines with the status filter', () {
-      final s = DonorState();
-      registerNgo(s, 'Sunrise Meals', 'sunrise@foodlink.test');
+    test('search by name combines with the status filter', () async {
+      final s = testState();
+      await registerNgo(s, 'Sunrise Meals', 'sunrise@foodlink.test');
       s.auth.loginAsSampleAdmin();
       final pending = NgoVerificationStatus.pending;
       final verified = NgoVerificationStatus.verified;
@@ -635,22 +638,22 @@ void main() {
     });
 
     test('search is admin-only', () {
-      final s = DonorState()..auth.loginAsSampleNgo();
+      final s = testState()..auth.loginAsSampleNgo();
       expect(() => s.searchVerifications(query: 'a'), throwsStateError);
     });
 
     testWidgets('queue screen filters by name together with status chips', (
       tester,
     ) async {
-      final s = DonorState();
-      registerNgo(s, 'Sunrise Meals', 'sunrise@foodlink.test');
-      s.auth.logout();
+      final s = testState();
+      await registerNgo(s, 'Sunrise Meals', 'sunrise@foodlink.test');
+      await s.auth.logout();
       // Prototype account IDs use millisecondsSinceEpoch; wait so the two
       // registrations cannot get the same ID (known prototype limitation).
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
-      registerNgo(s, 'Harvest Hands', 'harvest@foodlink.test');
+      await registerNgo(s, 'Harvest Hands', 'harvest@foodlink.test');
       s.auth.loginAsSampleAdmin();
       await tester.pumpWidget(
         MaterialApp(home: AdminVerificationQueueScreen(state: s)),

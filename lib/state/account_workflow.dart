@@ -27,8 +27,8 @@ extension AccountWorkflow on DonorState {
   /// account. It never signs in to a registered (real) account, never
   /// changes an account record, and the sample account goes through the
   /// same role, suspension and verification checks as any other.
-  UserModel startDemoPreview(String role) {
-    auth.logout();
+  Future<UserModel> startDemoPreview(String role) async {
+    await auth.logout();
     final UserModel user;
     switch (role) {
       case 'Donor':
@@ -41,11 +41,11 @@ extension AccountWorkflow on DonorState {
         throw ArgumentError('Unknown role: $role');
     }
     if (!user.isSampleAccount) {
-      auth.logout();
+      await auth.logout();
       throw StateError('The demo preview is not available.');
     }
     if (user.status == AccountStatus.suspended) {
-      auth.logout();
+      await auth.logout();
       _changed();
       throw StateError(
         'This sample account is suspended, so the $role preview is not '

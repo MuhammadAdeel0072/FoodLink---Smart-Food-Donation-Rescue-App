@@ -8,6 +8,7 @@ import 'package:foodlink/screens/donor/donation_details_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 /// Divisible allocations (SRS FR-11, FR-14, FR-34 – FR-37, BR-05 – BR-07,
 /// BR-12), reschedule (FR-47), no-show (FR-46), expiry (FR-48, BR-14) and
@@ -24,16 +25,22 @@ const food = FoodInfo(
 
 void asDonor(DonorState s) => s.auth.loginAsSampleDonor();
 
-void asNgo(DonorState s, String who) {
+Future<void> asNgo(DonorState s, String who) async {
   switch (who) {
     case 'iqtedar':
       s.auth.loginAsSampleNgo();
     case 'community':
-      s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
+      await s.auth.login(
+        email: 'community@foodlink.demo',
+        password: 'demo1234',
+      );
     case 'hope':
-      s.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
     case 'city':
-      s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
+      await s.auth.login(
+        email: 'cityfood@foodlink.demo',
+        password: 'demo1234',
+      );
   }
 }
 
@@ -55,8 +62,13 @@ DonationModel createListing(DonorState s, {bool divisible = true}) {
   );
 }
 
-PickupRequestModel ask(DonorState s, String ngo, String id, double qty) {
-  asNgo(s, ngo);
+Future<PickupRequestModel> ask(
+  DonorState s,
+  String ngo,
+  String id,
+  double qty,
+) async {
+  await asNgo(s, ngo);
   final r = s.requestPickup(id, quantity: qty);
   asDonor(s);
   return r;
@@ -68,12 +80,12 @@ PickupRequestModel req(DonorState s, String id) =>
 
 void main() {
   group('Divisible allocations (FR-36, BR-06, FR-34)', () {
-    test('several NGOs share one donation within its quantity', () {
-      final s = DonorState();
+    test('several NGOs share one donation within its quantity', () async {
+      final s = testState();
       final d = createListing(s);
-      final a = ask(s, 'community', d.id, 5);
-      final b = ask(s, 'hope', d.id, 4);
-      final c = ask(s, 'city', d.id, 6);
+      final a = await ask(s, 'community', d.id, 5);
+      final b = await ask(s, 'hope', d.id, 4);
+      final c = await ask(s, 'city', d.id, 6);
 
       s.approveRequest(a.id);
       expect(s.remainingQuantity(don(s, d.id)), 7);
@@ -98,11 +110,11 @@ void main() {
       expect(s.activeAllocations(d.id).map((r) => r.id), [a.id, b.id]);
     });
 
-    test('new requests cannot exceed the unallocated quantity', () {
-      final s = DonorState();
+    test('new requests cannot exceed the unallocated quantity', () async {
+      final s = testState();
       final d = createListing(s);
-      s.approveRequest(ask(s, 'community', d.id, 9).id);
-      asNgo(s, 'hope');
+      s.approveRequest((await ask(s, 'community', d.id, 9)).id);
+      await asNgo(s, 'hope');
       expect(() => s.requestPickup(d.id, quantity: 4), throwsArgumentError);
       // Default request is the remaining quantity.
       final rest = s.requestPickup(d.id);
@@ -115,10 +127,10 @@ void main() {
     });
 
     test('conflicting approvals can never over-reserve', () async {
-      final s = DonorState();
+      final s = testState();
       final d = createListing(s);
-      final first = ask(s, 'community', d.id, 7);
-      final second = ask(s, 'hope', d.id, 7);
+      final first = await ask(s, 'community', d.id, 7);
+      final second = await ask(s, 'hope', d.id, 7);
       // Both approvals are attempted "at the same time".
       final results = await Future.wait([
         Future(() => s.approveRequest(first.id)).then((_) => true),
@@ -134,21 +146,21 @@ void main() {
       );
     });
 
-    test('the same NGO cannot hold two allocations', () {
-      final s = DonorState();
+    test('the same NGO cannot hold two allocations', () async {
+      final s = testState();
       final d = createListing(s);
-      final a = ask(s, 'community', d.id, 3);
+      final a = await ask(s, 'community', d.id, 3);
       s.approveRequest(a.id);
       // The NGO cannot even ask again while its allocation is active.
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(() => s.requestPickup(d.id, quantity: 2), throwsStateError);
     });
 
-    test('rejecting and cancelling keep totals consistent', () {
-      final s = DonorState();
+    test('rejecting and cancelling keep totals consistent', () async {
+      final s = testState();
       final d = createListing(s);
-      final a = ask(s, 'community', d.id, 5);
-      final b = ask(s, 'hope', d.id, 4);
+      final a = await ask(s, 'community', d.id, 5);
+      final b = await ask(s, 'hope', d.id, 4);
       s.approveRequest(a.id);
       s.rejectRequest(b.id, reason: 'Enough taken');
       expect(s.quantitiesFor(don(s, d.id)).reserved, 5);
@@ -164,10 +176,10 @@ void main() {
       expect(s.history.last.description, contains('5 pieces released'));
     });
 
-    test('editing and cancelling are locked while part is reserved', () {
-      final s = DonorState();
+    test('editing and cancelling are locked while part is reserved', () async {
+      final s = testState();
       final d = createListing(s);
-      s.approveRequest(ask(s, 'community', d.id, 5).id);
+      s.approveRequest((await ask(s, 'community', d.id, 5)).id);
       final current = don(s, d.id);
       expect(s.canEditOrCancel(current), isFalse);
       expect(
@@ -196,11 +208,11 @@ void main() {
       );
     });
 
-    test('non-divisible donations still take a single approval', () {
-      final s = DonorState();
+    test('non-divisible donations still take a single approval', () async {
+      final s = testState();
       final d = createListing(s, divisible: false);
-      final a = ask(s, 'community', d.id, 5);
-      final b = ask(s, 'hope', d.id, 4);
+      final a = await ask(s, 'community', d.id, 5);
+      final b = await ask(s, 'hope', d.id, 4);
       s.approveRequest(a.id);
       expect(don(s, d.id).status, DonationStatus.reserved);
       expect(s.remainingQuantity(don(s, d.id)), 0);
@@ -209,19 +221,19 @@ void main() {
   });
 
   group('Collection and distribution per allocation (FR-43, FR-50, BR-12)', () {
-    test('partial collection, then completion', () {
-      final s = DonorState();
+    test('partial collection, then completion', () async {
+      final s = testState();
       final d = createListing(s);
-      final a = ask(s, 'community', d.id, 5);
-      final b = ask(s, 'hope', d.id, 7);
+      final a = await ask(s, 'community', d.id, 5);
+      final b = await ask(s, 'hope', d.id, 7);
       s.approveRequest(a.id);
       s.approveRequest(b.id);
       expect(don(s, d.id).status, DonationStatus.reserved);
 
       // DEC-03: the donor confirms each pickup (Scheduled, code issued).
-      scheduleAsDonor(s, a.id);
-      scheduleAsDonor(s, b.id);
-      asNgo(s, 'community');
+      await scheduleAsDonor(s, a.id);
+      await scheduleAsDonor(s, b.id);
+      await asNgo(s, 'community');
       expect(
         () => s.markRequestCollected(
           a.id,
@@ -231,7 +243,7 @@ void main() {
         throwsArgumentError,
       );
       expect(() => s.markRequestDelivered(a.id), throwsStateError);
-      collectWithCode(s, a.id, actualQuantity: 4);
+      await collectWithCode(s, a.id, actualQuantity: 4);
       expect(req(s, a.id).collectedQuantity, 4);
       // SRS §6.3 "Partially Collected: some allocated quantity has been
       // collected" — b is still waiting (DEC-12 stored status).
@@ -246,7 +258,7 @@ void main() {
         beneficiaryCount: 12,
       );
 
-      collectWithCode(s, b.id);
+      await collectWithCode(s, b.id);
       expect(don(s, d.id).status, DonationStatus.collected);
       s.markRequestDelivered(b.id);
       expect(don(s, d.id).status, DonationStatus.completed);
@@ -258,12 +270,12 @@ void main() {
       expect(req(s, a.id).beneficiaryCount, 12);
     });
 
-    test('a divisible donation with quantity left is partially collected', () {
-      final s = DonorState();
+    test('a divisible donation with quantity left is partially collected', () async {
+      final s = testState();
       final d = createListing(s);
-      final a = ask(s, 'community', d.id, 5);
+      final a = await ask(s, 'community', d.id, 5);
       s.approveRequest(a.id);
-      collectWithCode(s, a.id);
+      await collectWithCode(s, a.id);
       asDonor(s);
       expect(don(s, d.id).status, DonationStatus.partiallyCollected);
       expect(s.partialStageLabel(don(s, d.id)), 'Partially collected');
@@ -278,7 +290,7 @@ void main() {
 
   group('Reschedule (FR-47)', () {
     test('donor accepts the seeded NGO proposal', () {
-      final s = DonorState();
+      final s = testState();
       final proposal = req(s, 'req-3').rescheduleProposal!;
       expect(s.rescheduleProposalsForDonor.map((r) => r.id), ['req-3']);
       s.respondToReschedule('req-3', accept: true);
@@ -291,7 +303,7 @@ void main() {
     });
 
     test('donor declines with a reason; the time stays', () {
-      final s = DonorState();
+      final s = testState();
       final before = req(s, 'req-3').confirmedPickupTime;
       s.respondToReschedule('req-3', accept: false, reason: 'Shop closes at 2');
       expect(req(s, 'req-3').confirmedPickupTime, before);
@@ -302,11 +314,11 @@ void main() {
       );
     });
 
-    test('only the other participant can reply; one proposal at a time', () {
-      final s = DonorState();
+    test('only the other participant can reply; one proposal at a time', () async {
+      final s = testState();
       final soon = DateTime.now().add(const Duration(hours: 2));
       // A second proposal while one is open is refused.
-      asNgo(s, 'city');
+      await asNgo(s, 'city');
       expect(
         () => s.proposeReschedule('req-3', newTime: soon),
         throwsStateError,
@@ -317,7 +329,7 @@ void main() {
         throwsStateError,
       );
       // An unrelated NGO cannot touch the pickup.
-      asNgo(s, 'hope');
+      await asNgo(s, 'hope');
       expect(
         () => s.respondToReschedule('req-3', accept: true),
         throwsStateError,
@@ -331,15 +343,15 @@ void main() {
         () => s.respondToReschedule('req-3', accept: true),
         throwsStateError,
       );
-      asNgo(s, 'city');
+      await asNgo(s, 'city');
       s.respondToReschedule('req-3', accept: true);
       expect(req(s, 'req-3').confirmedPickupTime, soon);
     });
 
-    test('a proposal must be before the safe-use deadline', () {
-      final s = DonorState();
+    test('a proposal must be before the safe-use deadline', () async {
+      final s = testState();
       s.respondToReschedule('req-3', accept: false);
-      asNgo(s, 'city');
+      await asNgo(s, 'city');
       expect(
         () => s.proposeReschedule(
           'req-3',
@@ -352,7 +364,7 @@ void main() {
 
   group('No-show (FR-46, §6.4)', () {
     test('only after the scheduled time, once, without closing the pickup', () {
-      final s = DonorState();
+      final s = testState();
       expect(s.canReportNoShow(req(s, 'req-3')), isFalse);
       expect(() => s.reportNoShow('req-3'), throwsStateError);
       // Move the scheduled time into the past.
@@ -389,8 +401,8 @@ void main() {
       );
     }
 
-    test('pending requests lapse and everyone is told, once', () {
-      final s = DonorState();
+    test('pending requests lapse and everyone is told, once', () async {
+      final s = testState();
       pastDeadline(s, 'don-1');
       expect(s.processExpiry(), 1);
       for (final id in ['req-1', 'req-2']) {
@@ -409,16 +421,16 @@ void main() {
       // Idempotent.
       expect(s.processExpiry(), 0);
       // Expired food cannot be newly requested.
-      asNgo(s, 'hope');
+      await asNgo(s, 'hope');
       expect(() => s.requestPickup('don-1'), throwsStateError);
     });
 
     test('approved but uncollected allocations close at the deadline '
-        '(DEC-04)', () {
-      final s = DonorState();
+        '(DEC-04)', () async {
+      final s = testState();
       final d = createListing(s);
-      final a = ask(s, 'community', d.id, 5);
-      final b = ask(s, 'hope', d.id, 3);
+      final a = await ask(s, 'community', d.id, 5);
+      final b = await ask(s, 'hope', d.id, 3);
       s.approveRequest(a.id);
       expect(s.quantitiesFor(don(s, d.id)).reserved, 5);
       pastDeadline(s, d.id);
@@ -439,7 +451,7 @@ void main() {
 
   group('Privacy and verification (FR-16, FR-59, BR-15)', () {
     test('no notification ever carries pickup details', () {
-      final s = DonorState();
+      final s = testState();
       s.approveRequest('req-1');
       s.confirmPickup(
         'req-1',
@@ -460,13 +472,13 @@ void main() {
       }
     });
 
-    test('donors see each NGO verification status', () {
-      final s = DonorState();
+    test('donors see each NGO verification status', () async {
+      final s = testState();
       // Seeded NGOs are demo-verified and always labelled as demo data
       // (NGO module, FR-22); a newly registered NGO is not verified.
       expect(s.ngoVerificationLabel('ngo-1'), 'Verified NGO (demo)');
       expect(s.ngoVerificationLabel('donor-1'), isNull);
-      final fresh = s.auth.register(
+      final fresh = await s.auth.register(
         name: 'Fresh NGO',
         email: 'fresh@foodlink.demo',
         phone: '0300-1231231',
@@ -486,7 +498,7 @@ void main() {
     testWidgets('accept the NGO reschedule from donation details', (
       tester,
     ) async {
-      final s = DonorState();
+      final s = testState();
       await pump(tester, DonationDetailsScreen(donationId: 'don-3', state: s));
       final accept = find.widgetWithText(FilledButton, 'Accept');
       await tester.ensureVisible(accept);
@@ -504,10 +516,10 @@ void main() {
     testWidgets('divisible donation lists every approved pickup', (
       tester,
     ) async {
-      final s = DonorState();
+      final s = testState();
       final d = createListing(s);
-      s.approveRequest(ask(s, 'community', d.id, 5).id);
-      s.approveRequest(ask(s, 'hope', d.id, 4).id);
+      s.approveRequest((await ask(s, 'community', d.id, 5)).id);
+      s.approveRequest((await ask(s, 'hope', d.id, 4)).id);
       await pump(tester, DonationDetailsScreen(donationId: d.id, state: s));
       expect(find.text('Partially reserved'), findsOneWidget);
       await tester.scrollUntilVisible(
@@ -534,7 +546,7 @@ void main() {
     testWidgets('no-show can be reported after the scheduled time', (
       tester,
     ) async {
-      final s = DonorState();
+      final s = testState();
       s.respondToReschedule('req-3', accept: false);
       s.requestRepository.update(
         req(s, 'req-3').copyWith(

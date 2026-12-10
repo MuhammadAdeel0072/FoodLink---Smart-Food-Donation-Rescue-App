@@ -20,6 +20,7 @@ import 'package:foodlink/screens/ngo/ngo_request_details_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 import 'support/attachments.dart';
+import 'support/test_auth.dart';
 
 /// Guest experience (SRS FR-70 – FR-72, TC-06), Admin screens (FR-23,
 /// FR-61, FR-62, FR-64 – FR-69) and one end-to-end cross-role workflow.
@@ -32,8 +33,8 @@ Future<void> pumpScreen(WidgetTester tester, Widget screen) async {
 }
 
 /// New NGO with a complete profile and a pending verification.
-UserModel pendingNgo(DonorState s) {
-  s.auth.register(
+Future<UserModel> pendingNgo(DonorState s) async {
+  await s.auth.register(
     name: 'Bright Futures Trust',
     email: 'bright@foodlink.test',
     phone: '03001234567',
@@ -95,7 +96,7 @@ void main() {
       tester,
     ) async {
       // The shared seeded state exists, but the guest area never reads it.
-      DonorState.instance.auth.logout();
+      await DonorState.instance.auth.logout();
       await pumpScreen(tester, const GuestHomeScreen());
       for (final tab in ['Home', 'How it works', 'Food safety', 'Join']) {
         await tester.tap(find.text(tab).last);
@@ -139,8 +140,9 @@ void main() {
       expect(find.text('Sign Up'), findsOneWidget);
     });
 
-    test('a signed-out user cannot act or read private records', () {
-      final s = DonorState()..auth.logout();
+    test('a signed-out user cannot act or read private records', () async {
+      final s = testState();
+      await s.auth.logout();
       final now = DateTime.now();
       expect(
         () => s.createDonation(
@@ -182,8 +184,8 @@ void main() {
     testWidgets('verification queue → review → approve (FR-23, TC-19)', (
       tester,
     ) async {
-      final s = DonorState();
-      final ngo = pendingNgo(s);
+      final s = testState();
+      final ngo = await pendingNgo(s);
       s.auth.loginAsSampleAdmin();
       await pumpScreen(tester, AdminVerificationQueueScreen(state: s));
       expect(find.text('Bright Futures Trust'), findsOneWidget);
@@ -212,8 +214,8 @@ void main() {
     });
 
     testWidgets('reject requires a reason in the dialog', (tester) async {
-      final s = DonorState();
-      final ngo = pendingNgo(s);
+      final s = testState();
+      final ngo = await pendingNgo(s);
       s.auth.loginAsSampleAdmin();
       await pumpScreen(
         tester,
@@ -246,7 +248,7 @@ void main() {
     testWidgets('issue queue → details → resolve; reporter sees outcome', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'The NGO arrived two hours late.',
@@ -279,7 +281,7 @@ void main() {
     testWidgets('hide a listing for review from donation details (FR-62)', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       await pumpScreen(
         tester,
         AdminDonationDetailsScreen(donationId: 'don-2', state: s),
@@ -300,7 +302,7 @@ void main() {
     testWidgets('request details show outcome but never pickup instructions', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       final req = s.requestRepository.getById('req-3')!;
       expect(req.status, PickupRequestStatus.scheduled);
       await pumpScreen(
@@ -316,7 +318,7 @@ void main() {
     testWidgets('reports, audit log and notifications render real data', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       s.suspendUser('ngo-2', reason: 'Abusive behaviour reported');
       await pumpScreen(tester, AdminReportsScreen(state: s));
       expect(find.text('Impact'), findsOneWidget);
@@ -335,7 +337,7 @@ void main() {
     });
 
     testWidgets('More tab links to every oversight screen', (tester) async {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       await pumpScreen(tester, AdminMoreScreen(state: s));
       for (final label in [
         'NGO Verification',
@@ -357,8 +359,8 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
-        final s = DonorState();
-        final ngo = pendingNgo(s);
+        final s = testState();
+        final ngo = await pendingNgo(s);
         s.auth.loginAsSampleDonor();
         s.submitIssueReport(
           category: IssueCategory.account,
@@ -395,7 +397,7 @@ void main() {
     testWidgets('donor and NGO see the Disputed notice until resolved', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final report = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'Quantity collected did not match.',
@@ -408,7 +410,7 @@ void main() {
       // DEC-12: stored Disputed status chip plus the explanatory notice.
       expect(find.text('Disputed'), findsOneWidget);
       expect(find.text('Pickup disputed'), findsOneWidget);
-      s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
       await pumpScreen(
         tester,
         NgoRequestDetailsScreen(requestId: 'req-3', state: s),
@@ -417,7 +419,7 @@ void main() {
       expect(find.text('Pickup disputed'), findsOneWidget);
       s.auth.loginAsSampleAdmin();
       s.resolveIssue(report.id, resolution: 'Quantities confirmed by both.');
-      s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
       await pumpScreen(
         tester,
         NgoRequestDetailsScreen(requestId: 'req-3', state: s),
@@ -434,9 +436,9 @@ void main() {
 
   group('Cross-role workflow (§6.1, workflows 1 – 7)', () {
     test('register NGO → verify → request → approve → schedule → '
-        'reschedule → collect → distribute → admin sees it', () {
-      final s = DonorState();
-      final ngo = pendingNgo(s);
+        'reschedule → collect → distribute → admin sees it', () async {
+      final s = testState();
+      final ngo = await pendingNgo(s);
 
       // Workflow 6: admin verifies.
       s.auth.loginAsSampleAdmin();
@@ -463,7 +465,7 @@ void main() {
         ),
         declarationAccepted: true,
       );
-      s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       expect(s.ngoAvailableDonations.map((d) => d.id), contains(donation.id));
       final request = s.requestPickup(
         donation.id,
@@ -494,7 +496,7 @@ void main() {
 
       // Workflow 3: NGO sees private details, proposes a reschedule,
       // donor accepts.
-      s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       final scheduled = s.requestRepository.getById(request.id)!;
       expect(scheduled.pickupInstructions, 'Gate 2, ask for the manager.');
       s.proposeReschedule(
@@ -510,7 +512,7 @@ void main() {
       );
 
       // Workflows 4 – 5: collection and distribution.
-      s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       final atHandover = s.requestRepository.getById(request.id)!;
       expect(atHandover.status, PickupRequestStatus.scheduled);
       // DEC-03: the NGO enters the donor's one-time pickup code.
@@ -538,7 +540,7 @@ void main() {
       );
 
       // Workflow 7: the NGO reports an issue, admin resolves it.
-      s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       final issue = s.submitIssueReport(
         category: IssueCategory.donation,
         description: 'Two portions were spilled in transit.',

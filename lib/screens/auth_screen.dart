@@ -3,21 +3,21 @@ import 'package:flutter/material.dart';
 import '../core/strings/account_strings.dart';
 import '../core/theme/donor_theme.dart';
 import '../core/utils/validators.dart';
+import '../models/user_model.dart';
 import '../models/user_role.dart';
-import '../repositories/local_auth_repository.dart';
+import '../repositories/auth_repository.dart';
 import '../state/donor_state.dart';
 import 'dashboard_screen.dart';
 import 'role_selection_screen.dart';
 
 /// Authentication screen (shared entry point, SRS FR-01 / FR-02).
 ///
-/// LOCAL prototype authentication via [LocalAuthRepository]: Donors and
-/// NGOs register; every role logs in. Validation runs in the form (for
+/// Firebase Authentication via [AuthRepository]: Donors and NGOs
+/// register; every role logs in. Validation runs in the form (for
 /// messages beside each field) and again in the repository, whose
-/// field errors are shown beside the same field (FR-09). This is not
-/// secure authentication: accounts live in memory, passwords are not
-/// hashed, and there is no email verification or password reset until
-/// Firebase Authentication replaces it.
+/// field errors are shown beside the same field (FR-09). Credentials
+/// live only in Firebase Auth — no password is stored in the app.
+/// There is no email verification or password reset yet (Phase 3).
 ///
 /// There is no demo shortcut here (Phase C): the sample accounts are
 /// reached only through the separate, labelled Demo preview on the
@@ -54,6 +54,10 @@ class _AuthScreenState extends State<AuthScreen> {
 
   /// A registration error from the repository, shown beside its field.
   AccountFieldError? _serverError;
+
+  /// True while a sign-in or registration is in flight: the submit
+  /// button is disabled so the form cannot be submitted twice.
+  bool _submitting = false;
   bool _agreed = false;
   bool _showPassword = false;
   bool _showConfirm = false;
@@ -123,19 +127,28 @@ class _AuthScreenState extends State<AuthScreen> {
       ? Validators.ngoMinPassword
       : Validators.donorMinPassword;
 
-  void _submit() {
+  Future<void> _submit() async {
     FocusScope.of(context).unfocus();
-    setState(() => _serverError = null);
-    if (!_formKey.currentState!.validate()) return;
+    if (_submitting) return;
+    setState(() {
+      _serverError = null;
+      _submitting = true;
+    });
+    if (!_formKey.currentState!.validate()) {
+      setState(() => _submitting = false);
+      return;
+    }
     if (widget.isSignup && !_agreed) {
       _showError(
         'Please agree to the usage guidance before creating your account.',
       );
+      setState(() => _submitting = false);
       return;
     }
     try {
+      final UserModel user;
       if (widget.isSignup) {
-        final user = _state.auth.register(
+        user = await _state.auth.register(
           name: _nameController.text,
           email: _emailController.text,
           phone: _phoneController.text,
@@ -143,16 +156,17 @@ class _AuthScreenState extends State<AuthScreen> {
           role: _formUserRole,
           donorType: _donorType,
         );
-        _goToDashboard(user.role);
       } else {
-        final user = _state.auth.login(
+        user = await _state.auth.login(
           email: _emailController.text,
           password: _passwordController.text,
         );
-        _goToDashboard(user.role);
       }
+      if (!mounted) return;
+      _goToDashboard(user.role);
     } on AccountFieldError catch (e) {
       // Shown beside the field; every entered value is kept.
+      if (!mounted) return;
       setState(() => _serverError = e);
     } on ArgumentError catch (e) {
       _showError('${e.message}');
@@ -164,6 +178,8 @@ class _AuthScreenState extends State<AuthScreen> {
             ? AccountStrings.registrationFailed
             : AccountStrings.loginFailed,
       );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
   }
 
@@ -486,7 +502,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             ],
                             const SizedBox(height: DonorSpace.xl),
                             FilledButton(
-                              onPressed: _submit,
+                              onPressed: _submitting ? null : _submit,
                               child: Text(signup ? 'Create Account' : 'Log In'),
                             ),
                           ],

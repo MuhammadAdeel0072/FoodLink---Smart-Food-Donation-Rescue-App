@@ -32,9 +32,8 @@ class AccountStrings {
   static const String loginFailed =
       'You could not be signed in. Please try again.';
   static const String prototypeAuthNote =
-      'Prototype: accounts are kept on this device only for this session. '
-      'There is no email verification, password reset or server-side '
-      'security yet.';
+      'Accounts are secured with Firebase Authentication. There is no '
+      'email verification or password reset yet.';
 
   // Demo preview (DEC-18 interim)
   static const String demoPreview = 'Demo preview';

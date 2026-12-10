@@ -28,6 +28,7 @@ import 'package:foodlink/widgets/donor/attachment_widgets.dart';
 
 import 'support/attachments.dart';
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 /// Phase B: donation photos (FR-13), NGO verification documents (FR-21,
 /// FR-23, FR-25), pickup handover (FR-43, FR-44, FR-49), expiry (FR-48,
@@ -50,8 +51,9 @@ PickupRequestModel req(DonorState s, String id) =>
     s.requestRepository.getById(id)!;
 
 void asDonor(DonorState s) => s.auth.loginAsSampleDonor();
-void asNgo(DonorState s, String who) =>
-    s.auth.login(email: '$who@foodlink.demo', password: 'demo1234');
+Future<void> asNgo(DonorState s, String who) async {
+  await s.auth.login(email: '$who@foodlink.demo', password: 'demo1234');
+}
 
 DonationModel listing(
   DonorState s, {
@@ -79,8 +81,13 @@ DonationModel listing(
   );
 }
 
-PickupRequestModel ask(DonorState s, String who, String id, double qty) {
-  asNgo(s, who);
+Future<PickupRequestModel> ask(
+  DonorState s,
+  String who,
+  String id,
+  double qty,
+) async {
+  await asNgo(s, who);
   final r = s.requestPickup(id, quantity: qty);
   asDonor(s);
   return r;
@@ -103,8 +110,8 @@ Future<void> pumpScreen(WidgetTester tester, Widget screen) async {
 
 /// A new NGO with a complete profile, signed in, verification not yet
 /// submitted.
-UserModel newNgo(DonorState s) {
-  s.auth.register(
+Future<UserModel> newNgo(DonorState s) async {
+  await s.auth.register(
     name: 'Bright Futures Trust',
     email: 'bright@foodlink.test',
     phone: '03001234567',
@@ -251,7 +258,7 @@ void main() {
 
   group('Task 1 — donation photos (FR-13)', () {
     test('photos are stored on the listing; more than 5 are refused', () {
-      final s = DonorState();
+      final s = testState();
       final d = listing(s, photos: [attachment('a.jpg'), attachment('b.png')]);
       expect(don(s, d.id).photos.map((p) => p.fileName), ['a.jpg', 'b.png']);
       expect(
@@ -282,7 +289,7 @@ void main() {
     testWidgets('form: add from gallery, refused file listed, remove', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final picker = FakeAttachmentPicker(
         photos: [
           picked('rice.jpg'),
@@ -314,7 +321,7 @@ void main() {
 
     testWidgets('donor and NGO details show photos; a missing file is '
         'shown as unavailable', (tester) async {
-      final s = DonorState();
+      final s = testState();
       final d = listing(
         s,
         photos: [
@@ -336,7 +343,7 @@ void main() {
       expect(find.text(DonorStrings.photoUnavailable), findsOneWidget);
       expect(find.bySemanticsLabel('Donation photo rice.jpg'), findsOneWidget);
 
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       await pumpScreen(
         tester,
         NgoDonationDetailsScreen(donationId: d.id, state: s),
@@ -354,9 +361,9 @@ void main() {
 
   // ------------------------------------------------------------------
   group('Task 2 — verification documents (FR-21, FR-23, FR-25)', () {
-    test('a file name without a file is never accepted', () {
-      final s = DonorState();
-      newNgo(s);
+    test('a file name without a file is never accepted', () async {
+      final s = testState();
+      await newNgo(s);
       expect(
         () => s.submitVerification(
           registrationNumber: 'REG-778',
@@ -389,9 +396,9 @@ void main() {
       expect(s.currentDonor!.verificationStatus, NgoVerificationStatus.pending);
     });
 
-    test('rejection with a reason, then resubmission with a new file', () {
-      final s = DonorState();
-      final ngo = newNgo(s);
+    test('rejection with a reason, then resubmission with a new file', () async {
+      final s = testState();
+      final ngo = await newNgo(s);
       s.submitVerification(
         registrationNumber: 'REG-778',
         registeringAuthority: 'SECP',
@@ -410,7 +417,7 @@ void main() {
         decision: NgoVerificationStatus.rejected,
         reason: 'The certificate photo is unreadable.',
       );
-      s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       expect(s.myVerification!.decisionReason, contains('unreadable'));
       final again = s.submitVerification(
         registrationNumber: 'REG-778',
@@ -424,8 +431,8 @@ void main() {
     testWidgets('NGO picks real files; invalid ones are refused', (
       tester,
     ) async {
-      final s = DonorState();
-      newNgo(s);
+      final s = testState();
+      await newNgo(s);
       AttachmentPicker.instance = FakeAttachmentPicker(
         documents: [
           picked('cert.pdf', header: pdfHeader),
@@ -464,8 +471,8 @@ void main() {
     testWidgets('admin inspects an image document; PDFs say no viewer', (
       tester,
     ) async {
-      final s = DonorState();
-      final ngo = newNgo(s);
+      final s = testState();
+      final ngo = await newNgo(s);
       s.submitVerification(
         registrationNumber: 'REG-778',
         registeringAuthority: 'SECP',
@@ -496,9 +503,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    test('documents are private: other NGOs cannot read the record', () {
-      final s = DonorState();
-      final ngo = newNgo(s);
+    test('documents are private: other NGOs cannot read the record', () async {
+      final s = testState();
+      final ngo = await newNgo(s);
       s.submitVerification(
         registrationNumber: 'REG-778',
         registeringAuthority: 'SECP',
@@ -506,13 +513,13 @@ void main() {
       );
       // NFR-03: another NGO and a donor get nothing; admins and the NGO
       // itself see the record with its files.
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(s.verificationFor(ngo.id), isNull);
       asDonor(s);
       expect(s.verificationFor(ngo.id), isNull);
       s.auth.loginAsSampleAdmin();
       expect(s.verificationFor(ngo.id)!.documents.single.hasFile, isTrue);
-      s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       expect(s.verificationFor(ngo.id), isNotNull);
       // No document data in any notification text (FR-59).
       for (final n in s.notificationsFor('admin-1')) {
@@ -523,17 +530,17 @@ void main() {
 
   // ------------------------------------------------------------------
   group('Task 3 — pickup handover (FR-43, FR-44, DEC-03)', () {
-    test('scheduling issues one 6-digit code, kept on updates', () {
-      final s = DonorState();
+    test('scheduling issues one 6-digit code, kept on updates', () async {
+      final s = testState();
       final d = listing(s);
-      final r = ask(s, 'community', d.id, 4);
+      final r = await ask(s, 'community', d.id, 4);
       s.approveRequest(r.id);
       expect(req(s, r.id).status, PickupRequestStatus.approved);
       expect(req(s, r.id).pickupCode, isEmpty);
-      final scheduled = scheduleAsDonor(s, r.id);
+      final scheduled = await scheduleAsDonor(s, r.id);
       expect(scheduled.status, PickupRequestStatus.scheduled);
       expect(scheduled.pickupCode, matches(RegExp(r'^\d{6}$')));
-      scheduleAsDonor(s, r.id, instructions: 'Use the side gate.');
+      await scheduleAsDonor(s, r.id, instructions: 'Use the side gate.');
       expect(req(s, r.id).pickupCode, scheduled.pickupCode);
       // FR-59 / BR-15: never in notifications or the public map.
       for (final n in s.notificationsFor('ngo-1')) {
@@ -548,9 +555,9 @@ void main() {
       }
     });
 
-    test('collection needs the code; wrong codes count and lock', () {
-      final s = DonorState();
-      loginCity(s);
+    test('collection needs the code; wrong codes count and lock', () async {
+      final s = testState();
+      await loginCity(s);
       final code = req(s, 'req-3').pickupCode;
       expect(() => s.markRequestCollected('req-3'), throwsArgumentError);
       final wrong = code == '000000' ? '111111' : '000000';
@@ -587,7 +594,7 @@ void main() {
       );
       expect(s.notificationsFor('ngo-3').first.type, 'handoverConfirmed');
 
-      loginCity(s);
+      await loginCity(s);
       s.markRequestCollected('req-3', actualQuantity: 9);
       final done = req(s, 'req-3');
       expect(done.status, PickupRequestStatus.collected);
@@ -607,15 +614,15 @@ void main() {
       expect(h.description, contains('without code'));
     });
 
-    test('only the scheduled NGO collects; only its donor confirms', () {
-      final s = DonorState();
+    test('only the scheduled NGO collects; only its donor confirms', () async {
+      final s = testState();
       final code = req(s, 'req-3').pickupCode;
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(
         () => s.markRequestCollected('req-3', pickupCode: code),
         throwsStateError,
       );
-      asNgo(s, 'cityfood');
+      await asNgo(s, 'cityfood');
       expect(
         () => s.confirmHandoverWithoutCode('req-3', reason: 'No signal'),
         throwsStateError,
@@ -628,7 +635,7 @@ void main() {
       // An approved-but-unscheduled pickup cannot be collected or
       // handed over yet.
       final d = listing(s);
-      final r = ask(s, 'community', d.id, 3);
+      final r = await ask(s, 'community', d.id, 3);
       s.approveRequest(r.id);
       expect(
         () => s.confirmHandoverWithoutCode(r.id, reason: 'No signal'),
@@ -636,12 +643,12 @@ void main() {
       );
     });
 
-    test('refusal at collection needs a scheduled pickup and a reason', () {
-      final s = DonorState();
+    test('refusal at collection needs a scheduled pickup and a reason', () async {
+      final s = testState();
       final d = listing(s, divisible: false, quantity: 6);
-      final r = ask(s, 'community', d.id, 6);
+      final r = await ask(s, 'community', d.id, 6);
       s.approveRequest(r.id);
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(
         () => s.refuseAtCollection(
           r.id,
@@ -649,7 +656,7 @@ void main() {
         ),
         throwsStateError,
       );
-      scheduleAsDonor(s, r.id);
+      await scheduleAsDonor(s, r.id);
       s.refuseAtCollection(
         r.id,
         reason: CollectionRejectionReason.values.first,
@@ -666,7 +673,7 @@ void main() {
 
     testWidgets('donor sees the code; NGO enters it on the collection '
         'screen', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final code = req(s, 'req-3').pickupCode;
       await pumpScreen(
         tester,
@@ -675,7 +682,7 @@ void main() {
       expect(find.text(code), findsOneWidget);
       expect(find.text(DonorStrings.handoverFallbackAction), findsOneWidget);
 
-      loginCity(s);
+      await loginCity(s);
       await pumpScreen(
         tester,
         NgoCollectionScreen(requestId: 'req-3', state: s),
@@ -695,7 +702,7 @@ void main() {
     });
 
     testWidgets('donor fallback dialog requires a reason', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(
         tester,
         DonationDetailsScreen(donationId: 'don-3', state: s),
@@ -725,7 +732,7 @@ void main() {
   // ------------------------------------------------------------------
   group('Task 4 — expiry and cancellation cut-off (FR-48, DEC-04)', () {
     test('approved pickups cancel until the scheduled time, not after', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       expect(s.canCancelApprovedPickup(req(s, 'req-3')), isTrue);
       s.requestRepository.update(
         req(s, 'req-3').copyWith(
@@ -751,16 +758,16 @@ void main() {
     });
 
     test('deadline closes scheduled pickups, keeps collected ones and '
-        'disputes, records everything', () {
-      final s = DonorState();
+        'disputes, records everything', () async {
+      final s = testState();
       final d = listing(s);
-      final pending = ask(s, 'hope', d.id, 2);
-      final scheduled = ask(s, 'community', d.id, 3);
-      final collected = ask(s, 'cityfood', d.id, 4);
+      final pending = await ask(s, 'hope', d.id, 2);
+      final scheduled = await ask(s, 'community', d.id, 3);
+      final collected = await ask(s, 'cityfood', d.id, 4);
       s.approveRequest(scheduled.id);
       s.approveRequest(collected.id);
-      collectWithCode(s, collected.id, actualQuantity: 4);
-      scheduleAsDonor(s, scheduled.id);
+      await collectWithCode(s, collected.id, actualQuantity: 4);
+      await scheduleAsDonor(s, scheduled.id);
       final historyBefore = s.history.length;
       pastDeadline(s, d.id);
       expect(s.processExpiry(), 1);
@@ -789,16 +796,16 @@ void main() {
       expect(expiredPickup.actorName, 'FoodLink');
       expect(expiredPickup.reason, isNotEmpty);
       // No new requests; distribution of collected food continues.
-      asNgo(s, 'hope');
+      await asNgo(s, 'hope');
       expect(() => s.requestPickup(d.id, quantity: 1), throwsStateError);
-      asNgo(s, 'cityfood');
+      await asNgo(s, 'cityfood');
       s.markRequestDelivered(collected.id, distributedQuantity: 4);
       expect(don(s, d.id).status, DonationStatus.completed);
       expect(s.processExpiry(), 0);
     });
 
     test('a disputed pickup is left for the administrator', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'The NGO asked for more than agreed.',
@@ -813,7 +820,7 @@ void main() {
     testWidgets('expiry runs when the app starts and when it resumes', (
       tester,
     ) async {
-      final s = DonorState();
+      final s = testState();
       pastDeadline(s, 'don-1');
       await tester.pumpWidget(FoodLinkApp(state: s));
       await tester.pumpAndSettle();
@@ -839,7 +846,7 @@ void main() {
         DonationStatusX.parse('partiallyReserved'),
         DonationStatus.partiallyReserved,
       );
-      final s = DonorState();
+      final s = testState();
       final oldDonation = don(s, 'don-2').toMap()
         ..['status'] = 'available'
         ..['underReview'] = true;
@@ -901,31 +908,31 @@ void main() {
         isNot(contains(DonationStatus.reserved)),
       );
       // Through the workflow: a rejected request cannot be approved.
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.rejectRequest('req-1', reason: 'Too far');
       expect(() => s.approveRequest('req-1'), throwsStateError);
       expect(req(s, 'req-1').status, PickupRequestStatus.rejected);
     });
 
     test('divisible donation: partially reserved → partially collected '
-        '→ completed, each request separate', () {
-      final s = DonorState();
+        '→ completed, each request separate', () async {
+      final s = testState();
       final d = listing(s, quantity: 10);
-      final a = ask(s, 'community', d.id, 4);
-      final b = ask(s, 'hope', d.id, 6);
+      final a = await ask(s, 'community', d.id, 4);
+      final b = await ask(s, 'hope', d.id, 6);
       expect(don(s, d.id).status, DonationStatus.available);
       s.approveRequest(a.id);
       expect(don(s, d.id).status, DonationStatus.partiallyReserved);
       s.approveRequest(b.id);
       expect(don(s, d.id).status, DonationStatus.reserved);
-      collectWithCode(s, a.id);
+      await collectWithCode(s, a.id);
       expect(don(s, d.id).status, DonationStatus.partiallyCollected);
       expect(req(s, b.id).status, PickupRequestStatus.approved);
-      collectWithCode(s, b.id);
+      await collectWithCode(s, b.id);
       expect(don(s, d.id).status, DonationStatus.collected);
       s.markRequestDelivered(b.id, distributedQuantity: 6);
       expect(don(s, d.id).status, DonationStatus.collected);
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       s.markRequestDelivered(a.id, distributedQuantity: 4);
       expect(don(s, d.id).status, DonationStatus.completed);
       expect(req(s, a.id).status, PickupRequestStatus.delivered);
@@ -947,15 +954,15 @@ void main() {
       }
     });
 
-    test('drafts are invisible to NGOs until published (and re-checked)', () {
-      final s = DonorState();
+    test('drafts are invisible to NGOs until published (and re-checked)', () async {
+      final s = testState();
       final d = listing(s, publish: false);
       expect(don(s, d.id).status, DonationStatus.draft);
       expect(s.history.last.eventType, 'draftSaved');
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isFalse);
       expect(() => s.requestPickup(d.id, quantity: 1), throwsStateError);
-      asNgo(s, 'hope');
+      await asNgo(s, 'hope');
       expect(() => s.publishDonation(d.id), throwsStateError);
       asDonor(s);
       // The pickup window passed while it was a draft: publishing fails.
@@ -975,14 +982,14 @@ void main() {
       expect(don(s, d.id).status, DonationStatus.available);
       expect(s.history.last.fromStatus, 'Draft');
       expect(() => s.publishDonation(d.id), throwsStateError);
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isTrue);
     });
 
     test('dispute: participants report, request is Disputed, admin '
-        'resolves or cancels with a reason; history is preserved', () {
-      final s = DonorState();
-      loginCity(s);
+        'resolves or cancels with a reason; history is preserved', () async {
+      final s = testState();
+      await loginCity(s);
       final before = s.history.length;
       final issue = s.submitIssueReport(
         category: IssueCategory.transaction,
@@ -1035,7 +1042,7 @@ void main() {
     });
 
     test('dismissing a dispute lets the pickup continue', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final issue = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'Not sure the NGO will come on time.',
@@ -1066,7 +1073,7 @@ void main() {
     });
 
     test('hide / restore uses Under Review and returns to the real status', () {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       s.hideDonation('don-1', reason: 'Reported as duplicate');
       expect(don(s, 'don-1').status, DonationStatus.underReview);
       asDonor(s);
@@ -1082,7 +1089,7 @@ void main() {
     testWidgets('draft: details show the notice and Publish works', (
       tester,
     ) async {
-      final s = DonorState();
+      final s = testState();
       final d = listing(s, publish: false);
       await pumpScreen(
         tester,
@@ -1100,7 +1107,7 @@ void main() {
     testWidgets('add form offers "Save as draft" next to Create', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(tester, AddDonationScreen(state: s));
       expect(find.text(DonorStrings.saveDraft), findsOneWidget);
       expect(find.text('Create Donation'), findsOneWidget);
@@ -1116,7 +1123,7 @@ void main() {
 
     testWidgets('donor card disables Cancel after the scheduled time '
         '(DEC-04)', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.requestRepository.update(
         req(s, 'req-3').copyWith(
           confirmedPickupTime: DateTime.now().subtract(
@@ -1138,11 +1145,11 @@ void main() {
     testWidgets('NGO collection waits for the donor to schedule', (
       tester,
     ) async {
-      final s = DonorState();
+      final s = testState();
       final d = listing(s);
-      final r = ask(s, 'community', d.id, 3);
+      final r = await ask(s, 'community', d.id, 3);
       s.approveRequest(r.id);
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       await pumpScreen(tester, NgoCollectionScreen(requestId: r.id, state: s));
       expect(find.text(NgoStrings.notScheduledTitle), findsOneWidget);
       expect(find.byKey(const ValueKey('pickup-code-field')), findsNothing);
@@ -1151,7 +1158,7 @@ void main() {
     testWidgets('admin issue screen offers "Resolve and cancel pickup"', (
       tester,
     ) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final issue = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'Quantity collected did not match.',
@@ -1181,4 +1188,4 @@ void main() {
   });
 }
 
-void loginCity(DonorState s) => asNgo(s, 'cityfood');
+Future<void> loginCity(DonorState s) => asNgo(s, 'cityfood');

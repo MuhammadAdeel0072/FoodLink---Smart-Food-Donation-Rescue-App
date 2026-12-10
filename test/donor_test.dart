@@ -7,6 +7,7 @@ import 'package:foodlink/screens/donor/donor_dashboard_screen.dart';
 import 'package:foodlink/screens/donor/my_donations_screen.dart';
 import 'package:foodlink/screens/donor/pickup_requests_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+import 'support/test_auth.dart';
 
 /// Required food information for test listings (SRS FR-12).
 const testFoodInfo = FoodInfo(
@@ -15,13 +16,13 @@ const testFoodInfo = FoodInfo(
   packagingCondition: 'Sealed containers',
 );
 
-DonorState freshState() => DonorState();
+DonorState freshState() => testState();
 
 void main() {
   group('Local prototype auth (FR-01, FR-02)', () {
-    test('sample donor can log in', () {
+    test('sample donor can log in', () async {
       final state = freshState();
-      final user = state.auth.login(
+      final user = await state.auth.login(
         email: 'adeel@foodlink.demo',
         password: 'demo1234',
       );
@@ -29,17 +30,17 @@ void main() {
       expect(state.currentDonor?.email, 'adeel@foodlink.demo');
     });
 
-    test('login with wrong password fails', () {
+    test('login with wrong password fails', () async {
       final state = freshState();
-      expect(
-        () => state.auth.login(email: 'adeel@foodlink.demo', password: 'wrong'),
+      await expectLater(
+        state.auth.login(email: 'adeel@foodlink.demo', password: 'wrong'),
         throwsArgumentError,
       );
     });
 
-    test('registration creates a donor and rejects duplicates', () {
+    test('registration creates a donor and rejects duplicates', () async {
       final state = freshState();
-      final user = state.auth.register(
+      final user = await state.auth.register(
         name: 'New Donor',
         email: 'new@foodlink.demo',
         phone: '0300-9999999',
@@ -47,8 +48,8 @@ void main() {
       );
       expect(user.role, 'Donor');
       expect(state.currentDonor?.email, 'new@foodlink.demo');
-      expect(
-        () => state.auth.register(
+      await expectLater(
+        state.auth.register(
           name: 'Again',
           email: 'new@foodlink.demo',
           phone: '',
@@ -58,10 +59,10 @@ void main() {
       );
     });
 
-    test('registration rejects an invalid email and short password', () {
+    test('registration rejects an invalid email and short password', () async {
       final state = freshState();
-      expect(
-        () => state.auth.register(
+      await expectLater(
+        state.auth.register(
           name: 'Bad',
           email: 'not-an-email',
           phone: '',
@@ -69,8 +70,8 @@ void main() {
         ),
         throwsArgumentError,
       );
-      expect(
-        () => state.auth.register(
+      await expectLater(
+        state.auth.register(
           name: 'Bad',
           email: 'bad@foodlink.demo',
           phone: '',

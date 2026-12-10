@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/strings/account_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/validators.dart';
-import '../../repositories/local_auth_repository.dart';
+import '../../repositories/auth_repository.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';

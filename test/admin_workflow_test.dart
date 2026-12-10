@@ -7,6 +7,7 @@ import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 /// Administrator workflows (SRS FR-07, FR-23, FR-54, FR-61 – FR-62,
 /// FR-64 – FR-69, BR-16, TC-19, TC-20) and role boundaries for every
@@ -14,16 +15,16 @@ import 'support/handover.dart';
 /// pending), don-2 Available, don-3 Reserved, don-4 Delivered, don-5
 /// Cancelled; users donor-1, ngo-1/2/3, ngo-iqtedar, admin-1.
 
-DonorState asAdmin() => DonorState()..auth.loginAsSampleAdmin();
+DonorState asAdmin() => testState()..auth.loginAsSampleAdmin();
 
 void main() {
   group('Admin-only operations are refused for other roles', () {
     for (final role in ['Donor', 'NGO', 'Guest']) {
-      test('$role cannot run admin operations', () {
-        final s = DonorState();
+      test('$role cannot run admin operations', () async {
+        final s = testState();
         if (role == 'Donor') s.auth.loginAsSampleDonor();
         if (role == 'NGO') s.auth.loginAsSampleNgo();
-        if (role == 'Guest') s.auth.logout();
+        if (role == 'Guest') await s.auth.logout();
         final ops = <void Function()>[
           () => s.suspendUser('ngo-1', reason: 'x'),
           () => s.activateUser('ngo-1', reason: 'x'),
@@ -43,16 +44,21 @@ void main() {
           () => s.searchUsersForAdmin(),
           () => s.startIssueReview('any'),
           () => s.resolveIssue('any', resolution: 'Handled it.'),
-          () => s.createAdminAccount(
+        ];
+        for (final op in ops) {
+          expect(op, throwsStateError);
+        }
+        // createAdminAccount is async: its error only surfaces on the
+        // returned Future, so the sync loop above cannot catch it.
+        await expectLater(
+          s.createAdminAccount(
             fullName: 'X',
             email: 'x@x.co',
             phone: '1',
             password: 'password1',
           ),
-        ];
-        for (final op in ops) {
-          expect(op, throwsStateError);
-        }
+          throwsStateError,
+        );
         // Nothing changed.
         expect(s.userById('ngo-1')!.status, AccountStatus.active);
         expect(
@@ -65,7 +71,7 @@ void main() {
     test('changing a role string in the UI cannot grant admin rights', () {
       // A donor edits its own profile; role stays server-controlled in
       // the state layer and the guards read the stored user.
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       expect(
         () => s.updateAdminProfile(name: 'X', phone: '1'),
         throwsStateError,
@@ -102,11 +108,11 @@ void main() {
       );
     });
 
-    test('suspended NGO is blocked from requests (FR-08)', () {
+    test('suspended NGO is blocked from requests (FR-08)', () async {
       final s = asAdmin();
       s.suspendUser('ngo-iqtedar', reason: 'Verification concerns');
-      expect(
-        () => s.auth.login(email: 'iqtedarNGO@gmail.com', password: 'Pass1234'),
+      await expectLater(
+        s.auth.login(email: 'iqtedarNGO@gmail.com', password: 'Pass1234'),
         throwsArgumentError,
       );
     });
@@ -203,7 +209,7 @@ void main() {
     }
 
     test('open → in review → resolved, reporter notified, audited', () {
-      final s = DonorState();
+      final s = testState();
       final id = report(s);
       expect(s.openIssueCount, 1);
       final request = s.requestRepository.getById('req-3')!;
@@ -244,7 +250,7 @@ void main() {
     });
 
     test('dismiss needs a reason', () {
-      final s = DonorState();
+      final s = testState();
       final id = report(s);
       expect(() => s.dismissIssue(id, reason: 'no'), throwsArgumentError);
       s.dismissIssue(id, reason: 'Duplicate of an earlier report');
@@ -252,7 +258,7 @@ void main() {
     });
 
     test('filters by status, category and text', () {
-      final s = DonorState();
+      final s = testState();
       report(s);
       expect(s.adminIssues(status: IssueStatus.open), hasLength(1));
       expect(s.adminIssues(category: IssueCategory.account), isEmpty);
@@ -263,7 +269,7 @@ void main() {
 
   group('Audit log (FR-68, BR-16)', () {
     test('transaction changes are audited with actor and states', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.approveRequest('req-1');
       s.auth.loginAsSampleAdmin();
       final entry = s.auditFor('req-1').last;
@@ -313,13 +319,13 @@ void main() {
       expect(s.platformReport().removedDonations, before.removedDonations + 1);
     });
 
-    test('collection, distribution and people served are aggregated', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+    test('collection, distribution and people served are aggregated', () async {
+      final s = testState()..auth.loginAsSampleDonor();
       s.approveRequest('req-1');
       final ngoId = s.requestRepository.getById('req-1')!.ngoId;
       final ngo = s.userById(ngoId)!;
-      s.auth.login(email: ngo.email, password: 'demo1234');
-      collectWithCode(s, 'req-1', actualQuantity: 6);
+      await s.auth.login(email: ngo.email, password: 'demo1234');
+      await collectWithCode(s, 'req-1', actualQuantity: 6);
       s.markRequestDelivered(
         'req-1',
         distributedQuantity: 6,
@@ -341,7 +347,7 @@ void main() {
 
   group('Admin notifications (FR-55, FR-57)', () {
     test('verification, issue and no-show alerts reach admins only', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.submitIssueReport(
         category: IssueCategory.account,
         description: 'Please check my account details.',

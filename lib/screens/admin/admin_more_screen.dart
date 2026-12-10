@@ -35,7 +35,8 @@ class AdminMoreScreen extends StatelessWidget {
     );
     if (!confirmed) return;
     if (!context.mounted) return;
-    state.auth.logout();
+    await state.auth.logout();
+    if (!context.mounted) return;
     Navigator.popUntil(context, (route) => route.isFirst);
   }
 

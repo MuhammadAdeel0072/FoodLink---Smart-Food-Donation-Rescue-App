@@ -90,7 +90,8 @@ class AdminDashboard extends StatelessWidget {
                     );
                     if (!confirmed) return;
                     if (!context.mounted) return;
-                    state.auth.logout();
+                    await state.auth.logout();
+                    if (!context.mounted) return;
                     Navigator.popUntil(context, (route) => route.isFirst);
                   },
                 ),
@@ -1033,18 +1034,21 @@ Future<void> showCreateAdminAccountDialog(
   if (account == null || !context.mounted) return;
 
   try {
-    state.createAdminAccount(
+    await state.createAdminAccount(
       fullName: account.fullName,
       email: account.email,
       phone: account.phone,
       password: account.password,
     );
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Admin account created.')));
   } on StateError catch (error) {
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(error.message)));
   } on ArgumentError catch (error) {
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(error.message)));
   }

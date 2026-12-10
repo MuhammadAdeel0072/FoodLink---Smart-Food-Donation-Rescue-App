@@ -70,7 +70,8 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
     );
     if (!confirmed) return;
     if (!mounted) return;
-    state.auth.logout();
+    await state.auth.logout();
+    if (!mounted) return;
     Navigator.popUntil(context, (route) => route.isFirst);
   }
 

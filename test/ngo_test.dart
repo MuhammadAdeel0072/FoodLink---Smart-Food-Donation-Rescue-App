@@ -16,6 +16,7 @@ import 'package:foodlink/screens/ngo/ngo_request_pickup_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 /// Required food information for test listings (SRS FR-12).
 const testFoodInfo = FoodInfo(
@@ -29,7 +30,7 @@ const testFoodInfo = FoodInfo(
 /// Reserved (req-3 approved for ngo-3), don-4 Delivered, don-5
 /// Cancelled. The sample NGO is ngo-iqtedar with no requests.
 DonorState ngoState() {
-  final state = DonorState();
+  final state = testState();
   state.auth.loginAsSampleNgo();
   return state;
 }
@@ -157,14 +158,14 @@ void main() {
       expect(() => state.requestPickup('missing'), throwsStateError);
     });
 
-    test('a suspended NGO cannot request, cancel or update', () {
+    test('a suspended NGO cannot request, cancel or update', () async {
       final state = ngoState();
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleAdmin();
       state.suspendUser('ngo-iqtedar', reason: 'Policy check');
-      state.auth.logout();
-      expect(
-        () => state.auth.login(
+      await state.auth.logout();
+      await expectLater(
+        state.auth.login(
           email: 'iqtedarNGO@gmail.com',
           password: 'Pass1234',
         ),
@@ -261,8 +262,8 @@ void main() {
   });
 
   group('Full Donor → NGO → Admin workflow (FR-12 – FR-18, FR-22, FR-26)', () {
-    test('create, browse, request, approve, collect, deliver, monitor', () {
-      final state = DonorState();
+    test('create, browse, request, approve, collect, deliver, monitor', () async {
+      final state = testState();
       // 1. Donor creates a donation.
       state.auth.loginAsSampleDonor();
       final now = DateTime.now();
@@ -302,11 +303,11 @@ void main() {
       expect(state.ngoPendingCount, 1);
 
       // A second NGO requests too.
-      state.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
+      await state.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
       final competing = state.requestPickup(created.id);
 
       // 4. Only the owning donor may decide.
-      state.auth.register(
+      await state.auth.register(
         name: 'Other Donor',
         email: 'other@foodlink.demo',
         phone: '0300-0000000',
@@ -345,10 +346,10 @@ void main() {
         isFalse,
       );
       // A third NGO cannot request a reserved donation.
-      state.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
+      await state.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
       expect(() => state.requestPickup(created.id), throwsStateError);
       // The rejected NGO sees Rejected as a final status.
-      state.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
+      await state.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
       final hopeView = state.myNgoRequests.firstWhere(
         (r) => r.id == competing.id,
       );
@@ -363,7 +364,7 @@ void main() {
       // DEC-03: approved is not enough; the donor schedules the pickup and
       // the NGO enters the one-time code.
       expect(() => state.markRequestCollected(request.id), throwsStateError);
-      collectWithCode(state, request.id);
+      await collectWithCode(state, request.id);
       expect(
         state.donationRepository.getById(created.id)!.status,
         DonationStatus.collected,
@@ -413,8 +414,8 @@ void main() {
       );
     });
 
-    test('donor and admin cannot mark collection or delivery', () {
-      final state = DonorState();
+    test('donor and admin cannot mark collection or delivery', () async {
+      final state = testState();
       state.auth.loginAsSampleDonor();
       expect(() => state.markRequestCollected('req-3'), throwsStateError);
       state.auth.loginAsSampleAdmin();
@@ -422,20 +423,20 @@ void main() {
       expect(() => state.markRequestDelivered('req-3'), throwsStateError);
       // ngo-3 (City Food Bank) owns req-3 and can collect it with the
       // donor's pickup code.
-      collectWithCode(state, 'req-3');
+      await collectWithCode(state, 'req-3');
       expect(
         state.donationRepository.getById('don-3')!.status,
         DonationStatus.collected,
       );
     });
 
-    test('pending requests cannot be collected; expired food is refused', () {
+    test('pending requests cannot be collected; expired food is refused', () async {
       final state = ngoState();
       final request = state.requestPickup('don-2');
       expect(() => state.markRequestCollected(request.id), throwsStateError);
       state.auth.loginAsSampleDonor();
       state.approveRequest(request.id);
-      scheduleAsDonor(state, request.id);
+      await scheduleAsDonor(state, request.id);
       // Simulate the deadline passing after the pickup was scheduled.
       final donation = state.donationRepository.getById('don-2')!;
       state.donationRepository.update(
@@ -631,7 +632,7 @@ void main() {
       state.auth.loginAsSampleDonor();
       state.approveRequest(request.id);
       // DEC-03: collection opens once the donor schedules the pickup.
-      scheduleAsDonor(state, request.id);
+      await scheduleAsDonor(state, request.id);
       state.auth.loginAsSampleNgo();
       state.refresh();
       await tester.pumpAndSettle();
@@ -730,7 +731,7 @@ void main() {
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleDonor();
       state.approveRequest(request.id);
-      final code = scheduleAsDonor(state, request.id).pickupCode;
+      final code = (await scheduleAsDonor(state, request.id)).pickupCode;
       state.auth.loginAsSampleNgo();
       await pump(
         tester,

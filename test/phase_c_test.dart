@@ -8,7 +8,7 @@ import 'package:foodlink/models/issue_report_model.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/models/user_role.dart';
-import 'package:foodlink/repositories/local_auth_repository.dart';
+import 'package:foodlink/repositories/auth_repository.dart';
 import 'package:foodlink/screens/admin/admin_issue_screens.dart';
 import 'package:foodlink/screens/admin/admin_user_details_screen.dart';
 import 'package:foodlink/screens/auth_screen.dart';
@@ -20,6 +20,8 @@ import 'package:foodlink/screens/donor/request_details_screen.dart';
 import 'package:foodlink/screens/issues/issue_report_screens.dart';
 import 'package:foodlink/screens/ngo/ngo_profile_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+import 'support/test_auth.dart';
 
 /// Phase C: donor issue reporting (FR-60, FR-61), profile editing (FR-06,
 /// FR-20, FR-04), registration errors (FR-01, FR-09), the separate demo
@@ -37,8 +39,9 @@ PickupRequestModel req(DonorState s, String id) =>
     s.requestRepository.getById(id)!;
 
 void asDonor(DonorState s) => s.auth.loginAsSampleDonor();
-void asNgo(DonorState s, String who) =>
-    s.auth.login(email: '$who@foodlink.demo', password: 'demo1234');
+Future<void> asNgo(DonorState s, String who) async {
+  await s.auth.login(email: '$who@foodlink.demo', password: 'demo1234');
+}
 
 DonationModel listing(DonorState s, {bool publish = true}) {
   final now = DateTime.now();
@@ -59,8 +62,8 @@ DonationModel listing(DonorState s, {bool publish = true}) {
 }
 
 /// A second, registered donor with one listing of their own.
-DonationModel otherDonorListing(DonorState s) {
-  s.auth.register(
+Future<DonationModel> otherDonorListing(DonorState s) async {
+  await s.auth.register(
     name: 'Other Donor',
     email: 'other.donor@foodlink.test',
     phone: '03001112233',
@@ -87,7 +90,7 @@ void main() {
   // ------------------------------------------------------------------
   group('Task 1 — donor issue reporting (FR-60, FR-61)', () {
     test('a donor reports their own donation; everything is recorded', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final before = DateTime.now();
       final r = s.submitIssueReport(
         category: IssueCategory.donation,
@@ -123,8 +126,8 @@ void main() {
       }
     });
 
-    test('required fields are validated and nothing is stored', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+    test('required fields are validated and nothing is stored', () async {
+      final s = testState()..auth.loginAsSampleDonor();
       expect(
         () => s.submitIssueReport(
           category: IssueCategory.account,
@@ -155,7 +158,7 @@ void main() {
       );
       expect(s.myIssueReports, isEmpty);
       // Signed out: no report at all.
-      s.auth.logout();
+      await s.auth.logout();
       expect(
         () => s.submitIssueReport(
           category: IssueCategory.account,
@@ -165,9 +168,9 @@ void main() {
       );
     });
 
-    test('ownership: only own donations and own pickups can be reported', () {
-      final s = DonorState();
-      final foreign = otherDonorListing(s);
+    test('ownership: only own donations and own pickups can be reported', () async {
+      final s = testState();
+      final foreign = await otherDonorListing(s);
       asDonor(s);
       expect(
         () => s.submitIssueReport(
@@ -179,7 +182,7 @@ void main() {
       );
       // An NGO cannot report a draft it can never see.
       final draft = listing(s, publish: false);
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(
         () => s.submitIssueReport(
           category: IssueCategory.donation,
@@ -208,7 +211,7 @@ void main() {
     });
 
     test('an account report drops any related records passed by mistake', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final r = s.submitIssueReport(
         category: IssueCategory.account,
         description: 'I cannot change my phone number.',
@@ -222,7 +225,7 @@ void main() {
     });
 
     test('a resent identical report is refused (TC-21)', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       s.submitIssueReport(
         category: IssueCategory.donation,
         description: 'The listing shows the wrong pickup area.',
@@ -239,14 +242,14 @@ void main() {
       expect(s.myIssueReports, hasLength(1));
     });
 
-    test('reports are private to the reporter and administrators', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+    test('reports are private to the reporter and administrators', () async {
+      final s = testState()..auth.loginAsSampleDonor();
       final r = s.submitIssueReport(
         category: IssueCategory.account,
         description: 'Please check my account details.',
       );
       expect(s.issueById(r.id), isNotNull);
-      asNgo(s, 'cityfood');
+      await asNgo(s, 'cityfood');
       expect(s.issueById(r.id), isNull);
       expect(s.myIssueReports, isEmpty);
       expect(() => s.allIssueReports, throwsStateError);
@@ -254,7 +257,7 @@ void main() {
         () => s.resolveIssue(r.id, resolution: 'Done by me'),
         throwsStateError,
       );
-      s.auth.register(
+      await s.auth.register(
         name: 'Another Donor',
         email: 'another@foodlink.test',
         phone: '',
@@ -267,7 +270,7 @@ void main() {
     });
 
     test('status updates reach the reporter; notes stay internal', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final r = s.submitIssueReport(
         category: IssueCategory.donation,
         description: 'The listing shows the wrong pickup area.',
@@ -294,7 +297,7 @@ void main() {
 
     test('a complaint is not a dispute: only a transaction report '
         'disputes a pickup, and only it can cancel the pickup', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final complaint = s.submitIssueReport(
         category: IssueCategory.donation,
         description: 'The NGO volunteer was rude at the door.',
@@ -334,7 +337,7 @@ void main() {
 
     testWidgets('donor reports from donation details: confirmation, '
         'My reports and details', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(
         tester,
         DonationDetailsScreen(donationId: 'don-2', state: s),
@@ -376,7 +379,7 @@ void main() {
 
     testWidgets('choosing a category asks for the related record; a '
         'pickup report warns that it disputes the pickup', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(tester, ReportIssueScreen(state: s));
       await tester.tap(find.text('Donation issue'));
       await tester.pumpAndSettle();
@@ -408,7 +411,7 @@ void main() {
 
     testWidgets('request details has the report action; another user\'s '
         'report is not shown', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(
         tester,
         RequestDetailsScreen(requestId: 'req-3', state: s),
@@ -418,7 +421,7 @@ void main() {
         category: IssueCategory.account,
         description: 'Please check my account details.',
       );
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       await pumpScreen(
         tester,
         IssueReportDetailsScreen(reportId: r.id, state: s),
@@ -429,7 +432,7 @@ void main() {
 
     testWidgets('admin: the cancel-pickup action appears only on the '
         'report behind the dispute', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final complaint = s.submitIssueReport(
         category: IssueCategory.donation,
         description: 'The NGO volunteer was rude at the door.',
@@ -458,7 +461,7 @@ void main() {
   // ------------------------------------------------------------------
   group('Task 2 — profile editing (FR-06, FR-20, FR-04)', () {
     test('donor updates name, phone and type; history without the number', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final updated = s.updateDonorProfile(
         name: '  Adeel K.  ',
         phone: '0345-7654321',
@@ -486,7 +489,7 @@ void main() {
     });
 
     test('invalid input is refused with the field and nothing changes', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       final before = s.currentDonor!;
       expect(
         () => s.updateDonorProfile(name: ' ', phone: ''),
@@ -527,13 +530,14 @@ void main() {
     });
 
     test('only the signed-in donor edits a donor profile, and only their '
-        'own', () {
-      final s = DonorState()..auth.logout();
+        'own', () async {
+      final s = testState();
+      await s.auth.logout();
       expect(
         () => s.updateDonorProfile(name: 'Nobody', phone: ''),
         throwsStateError,
       );
-      asNgo(s, 'community');
+      await asNgo(s, 'community');
       expect(
         () => s.updateDonorProfile(name: 'Not a donor', phone: ''),
         throwsStateError,
@@ -555,9 +559,9 @@ void main() {
       }
     });
 
-    test('NGO edits keep verification; identity changes alert admins', () {
-      final s = DonorState();
-      asNgo(s, 'community');
+    test('NGO edits keep verification; identity changes alert admins', () async {
+      final s = testState();
+      await asNgo(s, 'community');
       UserModel save({String name = 'Community Kitchen', String about = ''}) =>
           s.updateNgoOrganizationProfile(
             name: name,
@@ -584,8 +588,8 @@ void main() {
       expect(s.history.last.description, contains('organisation name'));
       expect(s.history.last.description, isNot(contains('0301')));
       // An unverified NGO cannot become verified by editing.
-      final s2 = DonorState();
-      s2.auth.register(
+      final s2 = testState();
+      await s2.auth.register(
         name: 'New Trust',
         email: 'newtrust@foodlink.test',
         phone: '03001234567',
@@ -612,9 +616,9 @@ void main() {
       );
     });
 
-    test('copyWith cannot turn a registered account into a sample one', () {
-      final s = DonorState();
-      final user = s.auth.register(
+    test('copyWith cannot turn a registered account into a sample one', () async {
+      final s = testState();
+      final user = await s.auth.register(
         name: 'Real Person',
         email: 'real@foodlink.test',
         phone: '',
@@ -627,7 +631,7 @@ void main() {
 
     testWidgets('donor edit: errors beside the field, input kept, saved '
         'values shown', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(tester, DonorProfileScreen(state: s));
       await tester.tap(find.text('Edit Profile'));
       await tester.pumpAndSettle();
@@ -658,7 +662,7 @@ void main() {
 
     testWidgets('donor edit: cancelling with changes asks; discarding '
         'saves nothing', (tester) async {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       await pumpScreen(tester, DonorProfileScreen(state: s));
       await tester.tap(find.text('Edit Profile'));
       await tester.pumpAndSettle();
@@ -693,8 +697,8 @@ void main() {
     testWidgets('NGO edit shows the protected verification status', (
       tester,
     ) async {
-      final s = DonorState();
-      asNgo(s, 'community');
+      final s = testState();
+      await asNgo(s, 'community');
       await pumpScreen(tester, NgoEditProfileScreen(state: s));
       expect(find.text('Verified (demo)'), findsOneWidget);
       expect(find.text('community@foodlink.demo'), findsWidgets);
@@ -717,18 +721,18 @@ void main() {
 
   // ------------------------------------------------------------------
   group('Task 3 — registration errors (FR-01, FR-09)', () {
-    AccountField? fieldOf(void Function() f) {
+    Future<AccountField?> fieldOf(Future<UserModel> Function() f) async {
       try {
-        f();
+        await f();
       } on AccountFieldError catch (e) {
         return e.field;
       }
       return null;
     }
 
-    test('valid donor and NGO registrations', () {
-      final s = DonorState(seed: false);
-      final d = s.auth.register(
+    test('valid donor and NGO registrations', () async {
+      final s = testState(seed: false);
+      final d = await s.auth.register(
         name: 'Sara Ahmed',
         email: '  Sara@Example.COM ',
         phone: '',
@@ -737,7 +741,7 @@ void main() {
       expect(d.role, 'Donor');
       expect(d.email, 'sara@example.com');
       expect(d.isSampleAccount, isFalse);
-      final n = s.auth.register(
+      final n = await s.auth.register(
         name: 'Helping Hands',
         email: 'hands@example.org',
         phone: '0300-1234567',
@@ -749,10 +753,10 @@ void main() {
       expect(n.id, isNot(d.id));
     });
 
-    test('each invalid field is named; nothing is created', () {
-      final s = DonorState(seed: false);
+    test('each invalid field is named; nothing is created', () async {
+      final s = testState(seed: false);
       final users = s.auth.users.length;
-      UserModel reg({
+      Future<UserModel> reg({
         String name = 'Sara Ahmed',
         String email = 'sara@example.com',
         String phone = '',
@@ -765,24 +769,24 @@ void main() {
         password: password,
         role: role,
       );
-      expect(fieldOf(() => reg(name: '')), AccountField.name);
-      expect(fieldOf(() => reg(name: 'A')), AccountField.name);
-      expect(fieldOf(() => reg(name: 'A' * 81)), AccountField.name);
-      expect(fieldOf(() => reg(email: '')), AccountField.email);
-      expect(fieldOf(() => reg(email: 'sara@')), AccountField.email);
-      expect(fieldOf(() => reg(phone: '12345')), AccountField.phone);
-      expect(fieldOf(() => reg(password: '')), AccountField.password);
-      expect(fieldOf(() => reg(password: 'abc12')), AccountField.password);
-      expect(fieldOf(() => reg(password: 'abcdefgh')), AccountField.password);
-      expect(fieldOf(() => reg(password: '12345678')), AccountField.password);
-      expect(fieldOf(() => reg(password: ' secret12')), AccountField.password);
+      expect(await fieldOf(() => reg(name: '')), AccountField.name);
+      expect(await fieldOf(() => reg(name: 'A')), AccountField.name);
+      expect(await fieldOf(() => reg(name: 'A' * 81)), AccountField.name);
+      expect(await fieldOf(() => reg(email: '')), AccountField.email);
+      expect(await fieldOf(() => reg(email: 'sara@')), AccountField.email);
+      expect(await fieldOf(() => reg(phone: '12345')), AccountField.phone);
+      expect(await fieldOf(() => reg(password: '')), AccountField.password);
+      expect(await fieldOf(() => reg(password: 'abc12')), AccountField.password);
+      expect(await fieldOf(() => reg(password: 'abcdefgh')), AccountField.password);
+      expect(await fieldOf(() => reg(password: '12345678')), AccountField.password);
+      expect(await fieldOf(() => reg(password: ' secret12')), AccountField.password);
       // NGO-specific: the phone is required and the password longer.
       expect(
-        fieldOf(() => reg(role: UserRole.ngo, password: 'longpass1')),
+        await fieldOf(() => reg(role: UserRole.ngo, password: 'longpass1')),
         AccountField.phone,
       );
       expect(
-        fieldOf(
+        await fieldOf(
           () => reg(
             role: UserRole.ngo,
             phone: '0300-1234567',
@@ -795,11 +799,12 @@ void main() {
       expect(s.currentDonor, isNull);
     });
 
-    test('a duplicate email is refused without revealing the account', () {
-      final s = DonorState()..auth.logout();
+    test('a duplicate email is refused without revealing the account', () async {
+      final s = testState();
+      await s.auth.logout();
       final before = s.auth.users.length;
       try {
-        s.auth.register(
+        await s.auth.register(
           name: 'Copy Cat',
           email: 'ADEEL@foodlink.demo',
           phone: '',
@@ -808,7 +813,7 @@ void main() {
         fail('Duplicate email was accepted.');
       } on AccountFieldError catch (e) {
         expect(e.field, AccountField.email);
-        expect(e.message, InMemoryLocalAuthRepository.duplicateEmailMessage);
+        expect(e.message, AuthRepository.duplicateEmailMessage);
         expect(e.message, isNot(contains('Adeel')));
         expect(e.message, isNot(contains('Donor')));
       }
@@ -816,26 +821,28 @@ void main() {
       expect(s.currentDonor, isNull);
     });
 
-    test('two registrations in the same instant get different IDs', () {
-      final s = DonorState(seed: false);
-      final ids = {
-        for (var i = 0; i < 5; i++)
-          s.auth
-              .register(
-                name: 'Donor $i',
-                email: 'd$i@example.com',
-                phone: '',
-                password: 'secret12',
-              )
+    test('two registrations in the same instant get different IDs', () async {
+      final s = testState(seed: false);
+      final ids = <String>{};
+      for (var i = 0; i < 5; i++) {
+        ids.add(
+          (await s.auth.register(
+            name: 'Donor $i',
+            email: 'd$i@example.com',
+            phone: '',
+            password: 'secret12',
+          ))
               .id,
-      };
+        );
+      }
       expect(ids, hasLength(5));
     });
 
     testWidgets('sign-up shows errors beside fields and keeps the input', (
       tester,
     ) async {
-      final s = DonorState()..auth.logout();
+      final s = testState();
+      await s.auth.logout();
       await pumpScreen(
         tester,
         AuthScreen(role: 'Donor', isSignup: true, state: s),
@@ -894,7 +901,7 @@ void main() {
       await tester.pumpAndSettle();
       // The repository's duplicate check is shown beside the email.
       expect(
-        find.text(InMemoryLocalAuthRepository.duplicateEmailMessage),
+        find.text(AuthRepository.duplicateEmailMessage),
         findsOneWidget,
       );
       expect(find.text('Copy Cat'), findsOneWidget);
@@ -907,7 +914,7 @@ void main() {
       );
       await tester.pump();
       expect(
-        find.text(InMemoryLocalAuthRepository.duplicateEmailMessage),
+        find.text(AuthRepository.duplicateEmailMessage),
         findsNothing,
       );
     });
@@ -917,7 +924,7 @@ void main() {
     ) async {
       await pumpScreen(
         tester,
-        AuthScreen(role: 'NGO', isSignup: true, state: DonorState()),
+        AuthScreen(role: 'NGO', isSignup: true, state: testState()),
       );
       expect(find.text('Organisation name'), findsOneWidget);
       expect(find.text('Organisation phone'), findsOneWidget);
@@ -931,17 +938,17 @@ void main() {
 
   // ------------------------------------------------------------------
   group('Task 4 — demo preview separate from login (DEC-18 interim)', () {
-    test('each role opens its sample account, marked as a demo session', () {
-      final s = DonorState();
+    test('each role opens its sample account, marked as a demo session', () async {
+      final s = testState();
       for (final role in ['Donor', 'NGO', 'Admin']) {
-        final user = s.startDemoPreview(role);
+        final user = await s.startDemoPreview(role);
         expect(user.role, role);
         expect(user.isSampleAccount, isTrue);
         expect(s.isDemoSession, isTrue);
       }
-      expect(() => s.startDemoPreview('Guest'), throwsArgumentError);
+      await expectLater(s.startDemoPreview('Guest'), throwsArgumentError);
       // A registered account is never a demo session.
-      s.auth.register(
+      await s.auth.register(
         name: 'Real Donor',
         email: 'real@foodlink.test',
         phone: '',
@@ -950,39 +957,39 @@ void main() {
       expect(s.isDemoSession, isFalse);
     });
 
-    test('the preview replaces a real session and changes no account', () {
-      final s = DonorState();
-      final real = s.auth.register(
+    test('the preview replaces a real session and changes no account', () async {
+      final s = testState();
+      final real = await s.auth.register(
         name: 'Real Donor',
         email: 'real@foodlink.test',
         phone: '',
         password: 'secret12',
       );
       final before = [for (final u in s.auth.users) u.toMap()];
-      s.startDemoPreview('NGO');
+      await s.startDemoPreview('NGO');
       expect(s.currentDonor!.id, isNot(real.id));
       expect([for (final u in s.auth.users) u.toMap()], before);
     });
 
-    test('demo sessions keep every role and suspension check', () {
-      final s = DonorState();
-      s.startDemoPreview('Donor');
+    test('demo sessions keep every role and suspension check', () async {
+      final s = testState();
+      await s.startDemoPreview('Donor');
       expect(
         () => s.suspendUser('ngo-1', reason: 'Trying from a demo donor'),
         throwsStateError,
       );
       expect(() => s.requestPickup('don-2', quantity: 1), throwsStateError);
-      s.startDemoPreview('NGO');
+      await s.startDemoPreview('NGO');
       expect(() => s.approveRequest('req-1'), throwsStateError);
       // A suspended sample account cannot be previewed.
-      s.startDemoPreview('Admin');
+      await s.startDemoPreview('Admin');
       s.suspendUser('ngo-iqtedar', reason: 'Checking the demo rules');
-      expect(() => s.startDemoPreview('NGO'), throwsStateError);
+      await expectLater(s.startDemoPreview('NGO'), throwsStateError);
       expect(s.currentDonor, isNull);
     });
 
     test('sample NGOs are never shown as genuinely verified', () {
-      final s = DonorState();
+      final s = testState();
       final sampleNgos = s.auth.users.where(
         (u) => u.role == 'NGO' && u.isSampleAccount,
       );
@@ -999,7 +1006,7 @@ void main() {
 
     testWidgets('the Demo preview screen is labelled and opens a banner '
         'dashboard', (tester) async {
-      final s = DonorState();
+      final s = testState();
       await pumpScreen(tester, DemoPreviewScreen(state: s));
       expect(find.text(AccountStrings.demoPreviewTitle), findsOneWidget);
       expect(find.textContaining('fictional sample data'), findsOneWidget);
@@ -1013,7 +1020,7 @@ void main() {
     testWidgets('login form has no demo shortcut or credentials', (
       tester,
     ) async {
-      await pumpScreen(tester, AuthScreen(state: DonorState()));
+      await pumpScreen(tester, AuthScreen(state: testState()));
       expect(find.text('View Demo'), findsNothing);
       expect(find.text('Demo accounts'), findsNothing);
       expect(find.textContaining('demo1234'), findsNothing);
@@ -1022,14 +1029,14 @@ void main() {
     });
 
     testWidgets('admins see sample accounts labelled as such', (tester) async {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+      final s = testState()..auth.loginAsSampleAdmin();
       await pumpScreen(
         tester,
         AdminUserDetailsScreen(userId: 'ngo-1', state: s),
       );
       expect(find.text(AccountStrings.sampleAccountLabel), findsOneWidget);
-      final real = DonorState();
-      real.auth.register(
+      final real = testState();
+      await real.auth.register(
         name: 'Real Donor',
         email: 'real@foodlink.test',
         phone: '',
@@ -1042,8 +1049,8 @@ void main() {
     });
 
     testWidgets('NGO profile shows the sample-account chip', (tester) async {
-      final s = DonorState();
-      asNgo(s, 'community');
+      final s = testState();
+      await asNgo(s, 'community');
       await pumpScreen(tester, NgoProfileScreen(state: s));
       expect(find.text(AccountStrings.sampleAccountLabel), findsOneWidget);
     });
@@ -1051,8 +1058,8 @@ void main() {
 
   // ------------------------------------------------------------------
   group('Task 5 — smaller workflow gaps', () {
-    test('admin account creation validates like registration', () {
-      final s = DonorState()..auth.loginAsSampleAdmin();
+    test('admin account creation validates like registration', () async {
+      final s = testState()..auth.loginAsSampleAdmin();
       final before = s.auth.users.length;
       for (final bad in [
         () => s.createAdminAccount(
@@ -1074,16 +1081,16 @@ void main() {
           password: 'onlyletters',
         ),
       ]) {
-        expect(bad, throwsArgumentError);
+        await expectLater(bad(), throwsArgumentError);
       }
       expect(s.auth.users.length, before);
-      s.createAdminAccount(
+      await s.createAdminAccount(
         fullName: 'New Admin',
         email: 'new.admin@foodlink.test',
         phone: '0300-1234567',
         password: 'AdminPass1',
       );
-      s.createAdminAccount(
+      await s.createAdminAccount(
         fullName: 'Second Admin',
         email: 'second.admin@foodlink.test',
         phone: '0300-1234568',
@@ -1096,7 +1103,7 @@ void main() {
     test(
       'the admin issue subtitle says "disputed" only for a real dispute',
       () {
-        final s = DonorState()..auth.loginAsSampleDonor();
+        final s = testState()..auth.loginAsSampleDonor();
         // req-1 is Pending: a transaction report cannot dispute it.
         final r = s.submitIssueReport(
           category: IssueCategory.transaction,

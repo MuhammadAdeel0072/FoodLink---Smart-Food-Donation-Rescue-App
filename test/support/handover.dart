@@ -6,23 +6,27 @@
 library;
 
 import 'package:foodlink/models/pickup_request_model.dart';
+import 'package:foodlink/repositories/local_auth_repository.dart';
 import 'package:foodlink/state/donor_state.dart';
 
-/// Signs in as [userId] through the normal login (prototype demo
-/// passwords).
-void signInAs(DonorState s, String userId) {
+/// Signs in as [userId] through the normal login, using the credential
+/// the test fake holds for that account (test code only). The state
+/// must be built on the test fake (see `test/support/test_auth.dart`).
+Future<void> signInAs(DonorState s, String userId) async {
   final user = s.auth.getUserById(userId)!;
-  s.auth.login(email: user.email, password: user.password);
+  final password = (s.auth as InMemoryLocalAuthRepository)
+      .credentialForEmail(user.email);
+  await s.auth.login(email: user.email, password: password!);
 }
 
 /// The donor of the request's donation confirms the pickup, moving an
 /// Approved request to Scheduled. Restores the previous sign-in.
-PickupRequestModel scheduleAsDonor(
+Future<PickupRequestModel> scheduleAsDonor(
   DonorState s,
   String requestId, {
   DateTime? at,
   String instructions = 'Gate 2, ask for the kitchen manager.',
-}) {
+}) async {
   final previous = s.auth.currentUser;
   final request = s.requestRepository.getById(requestId)!;
   final donation = s.donationRepository.getById(request.donationId)!;
@@ -30,30 +34,30 @@ PickupRequestModel scheduleAsDonor(
   if (at == null && !when.isBefore(donation.safeUseDeadline)) {
     when = DateTime.now();
   }
-  signInAs(s, donation.donorId);
+  await signInAs(s, donation.donorId);
   final scheduled = s.confirmPickup(
     requestId,
     pickupTime: when,
     instructions: instructions,
   );
-  if (previous != null) signInAs(s, previous.id);
+  if (previous != null) await signInAs(s, previous.id);
   return scheduled;
 }
 
 /// Schedules the pickup if needed, then signs in as the requesting NGO
 /// and records collection with the donor's pickup code. Leaves the NGO
 /// signed in.
-void collectWithCode(
+Future<void> collectWithCode(
   DonorState s,
   String requestId, {
   double? actualQuantity,
   DateTime? collectedAt,
-}) {
+}) async {
   var request = s.requestRepository.getById(requestId)!;
   if (request.status == PickupRequestStatus.approved) {
-    request = scheduleAsDonor(s, requestId);
+    request = await scheduleAsDonor(s, requestId);
   }
-  signInAs(s, request.ngoId);
+  await signInAs(s, request.ngoId);
   s.markRequestCollected(
     requestId,
     actualQuantity: actualQuantity,

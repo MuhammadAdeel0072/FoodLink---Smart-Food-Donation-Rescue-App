@@ -5,7 +5,7 @@ import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/validators.dart';
 import '../../models/user_model.dart';
-import '../../repositories/local_auth_repository.dart';
+import '../../repositories/auth_repository.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';
@@ -536,7 +536,7 @@ class _NgoEditProfileScreenState extends State<NgoEditProfileScreen> {
                   validator: (v) {
                     final base = required(v, 'Official email');
                     if (base != null) return base;
-                    return InMemoryLocalAuthRepository.isValidEmail(v!)
+                    return AuthRepository.isValidEmail(v!)
                         ? null
                         : 'Enter a valid email address.';
                   },

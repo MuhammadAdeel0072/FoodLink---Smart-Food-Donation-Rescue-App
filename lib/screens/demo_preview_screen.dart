@@ -18,10 +18,11 @@ class DemoPreviewScreen extends StatelessWidget {
   /// Injected in tests; the app uses [DonorState.instance].
   final DonorState? state;
 
-  void _open(BuildContext context, String role) {
+  Future<void> _open(BuildContext context, String role) async {
     final s = state ?? DonorState.instance;
     try {
-      final user = s.startDemoPreview(role);
+      final user = await s.startDemoPreview(role);
+      if (!context.mounted) return;
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(builder: (_) => DashboardScreen(role: user.role)),

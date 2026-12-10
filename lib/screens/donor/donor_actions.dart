@@ -27,7 +27,8 @@ Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
     icon: Icons.logout_rounded,
   );
   if (!confirmed || !context.mounted) return;
-  state.auth.logout();
+  await state.auth.logout();
+  if (!context.mounted) return;
   Navigator.popUntil(context, (route) => route.isFirst);
 }
 

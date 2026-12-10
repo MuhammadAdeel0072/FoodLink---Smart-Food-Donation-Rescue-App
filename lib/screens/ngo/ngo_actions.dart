@@ -278,7 +278,8 @@ Future<void> confirmNgoLogout(BuildContext context, DonorState state) async {
     confirmLabel: 'Log Out',
   );
   if (!ok || !context.mounted) return;
-  state.auth.logout();
+  await state.auth.logout();
+  if (!context.mounted) return;
   Navigator.popUntil(context, (route) => route.isFirst);
 }
 

@@ -63,7 +63,7 @@ extension NgoWorkflow on DonorState {
     final cleanName = need(name, 'organisation name', max: 80);
     final cleanPerson = need(contactPerson, 'contact person', max: 80);
     final cleanEmail = need(officialEmail, 'official email');
-    if (!InMemoryLocalAuthRepository.isValidEmail(cleanEmail)) {
+    if (!AuthRepository.isValidEmail(cleanEmail)) {
       throw ArgumentError('Please enter a valid official email.');
     }
     final phoneError = Validators.validatePhoneNumber(phone);

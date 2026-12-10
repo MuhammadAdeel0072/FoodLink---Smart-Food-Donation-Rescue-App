@@ -9,6 +9,7 @@ import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 import 'support/handover.dart';
+import 'support/test_auth.dart';
 
 import 'support/attachments.dart';
 
@@ -28,8 +29,11 @@ const _food = FoodInfo(
 final _registrationCertificate = verificationDoc('registration.pdf');
 
 /// Registers and signs in a new NGO with a complete organisation profile.
-UserModel registerNgo(DonorState s, {String email = 'new.ngo@foodlink.test'}) {
-  s.auth.register(
+Future<UserModel> registerNgo(
+  DonorState s, {
+  String email = 'new.ngo@foodlink.test',
+}) async {
+  await s.auth.register(
     name: 'New Hope Kitchen',
     email: email,
     phone: '03001234567',
@@ -95,20 +99,20 @@ PickupRequestModel approvedRequest(
 }
 
 /// Approved, then scheduled by the donor (DEC-03): code issued.
-PickupRequestModel scheduledRequest(
+Future<PickupRequestModel> scheduledRequest(
   DonorState s,
   String donationId, {
   double quantity = 4,
-}) {
+}) async {
   final r = approvedRequest(s, donationId, quantity: quantity);
   return scheduleAsDonor(s, r.id);
 }
 
 void main() {
   group('Organisation profile (FR-20)', () {
-    test('saves every field and marks the profile complete', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('saves every field and marks the profile complete', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       expect(ngo.contactPerson, 'Sara Ali');
       expect(ngo.officialEmail, 'office@newhope.test');
       expect(ngo.serviceArea, 'Islamabad');
@@ -116,9 +120,9 @@ void main() {
       expect(s.ngoProfileCompletion(ngo), 1.0);
     });
 
-    test('rejects a missing field and an invalid official email', () {
-      final s = DonorState();
-      registerNgo(s);
+    test('rejects a missing field and an invalid official email', () async {
+      final s = testState();
+      await registerNgo(s);
       expect(
         () => s.updateNgoOrganizationProfile(
           name: 'X',
@@ -148,7 +152,7 @@ void main() {
     });
 
     test('a donor cannot update an NGO organisation profile', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       expect(
         () => s.updateNgoOrganizationProfile(
           name: 'X',
@@ -166,18 +170,18 @@ void main() {
   });
 
   group('Verification (FR-21 – FR-25, BR-04)', () {
-    test('a new NGO starts as Draft and cannot request (TC-03)', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('a new NGO starts as Draft and cannot request (TC-03)', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       expect(ngo.verificationStatus, NgoVerificationStatus.notSubmitted);
       expect(s.myNgoRequestBlockedReason, isNotNull);
       expect(() => s.requestPickup('don-2', quantity: 1), throwsStateError);
       expect(s.requestRepository.getByNgo(ngo.id), isEmpty);
     });
 
-    test('draft keeps input without submitting', () {
-      final s = DonorState();
-      registerNgo(s);
+    test('draft keeps input without submitting', () async {
+      final s = testState();
+      await registerNgo(s);
       s.saveVerificationDraft(registrationNumber: 'REG-1');
       expect(s.myVerification!.registrationNumber, 'REG-1');
       expect(
@@ -186,9 +190,9 @@ void main() {
       );
     });
 
-    test('submission validates the required information', () {
-      final s = DonorState();
-      registerNgo(s);
+    test('submission validates the required information', () async {
+      final s = testState();
+      await registerNgo(s);
       expect(
         () => s.submitVerification(
           registrationNumber: 'R',
@@ -211,9 +215,9 @@ void main() {
       );
     });
 
-    test('submit moves to Pending review, notifies admins, records audit', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('submit moves to Pending review, notifies admins, records audit', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       submit(s);
       expect(s.currentDonor!.verificationStatus, NgoVerificationStatus.pending);
       expect(() => submit(s), throwsStateError);
@@ -230,9 +234,9 @@ void main() {
       expect(s.verificationHistory(ngo.id), hasLength(1));
     });
 
-    test('an NGO can never verify itself (TC-02)', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('an NGO can never verify itself (TC-02)', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       submit(s);
       expect(
         () => s.reviewNgoVerification(
@@ -247,9 +251,9 @@ void main() {
       );
     });
 
-    test('rejection with reason; NGO sees it and resubmits (FR-25, TC-19)', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('rejection with reason; NGO sees it and resubmits (FR-25, TC-19)', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       submit(s);
       s.auth.loginAsSampleAdmin();
       expect(
@@ -268,7 +272,7 @@ void main() {
       expect(record.decisionReason, 'Certificate unreadable');
       expect(record.reviewerName, 'FoodLink Administrator');
       expect(record.reviewedAt, isNotNull);
-      s.auth.login(email: 'new.ngo@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'new.ngo@foodlink.test', password: 'password123');
       expect(
         s.currentDonor!.verificationStatus,
         NgoVerificationStatus.rejected,
@@ -283,13 +287,13 @@ void main() {
       expect(s.currentDonor!.verificationStatus, NgoVerificationStatus.pending);
     });
 
-    test('approved NGO can request; suspended verification blocks again', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('approved NGO can request; suspended verification blocks again', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       submit(s);
       s.auth.loginAsSampleAdmin();
       s.reviewNgoVerification(ngo.id, decision: NgoVerificationStatus.verified);
-      s.auth.login(email: 'new.ngo@foodlink.test', password: 'password123');
+      await s.auth.login(email: 'new.ngo@foodlink.test', password: 'password123');
       expect(s.myNgoRequestBlockedReason, isNull);
       final r = s.requestPickup('don-2', quantity: 1);
       expect(r.status, PickupRequestStatus.pending);
@@ -308,15 +312,15 @@ void main() {
       expect(() => s.approveRequest(r.id), throwsStateError);
     });
 
-    test('verification record is private to the NGO and admins (NFR-03)', () {
-      final s = DonorState();
-      final ngo = registerNgo(s);
+    test('verification record is private to the NGO and admins (NFR-03)', () async {
+      final s = testState();
+      final ngo = await registerNgo(s);
       submit(s);
       s.auth.loginAsSampleDonor();
       expect(s.verificationFor(ngo.id), isNull);
       s.auth.loginAsSampleNgo();
       expect(s.verificationFor(ngo.id), isNull);
-      s.auth.logout();
+      await s.auth.logout();
       expect(s.verificationFor(ngo.id), isNull);
       s.auth.loginAsSampleAdmin();
       expect(s.verificationFor(ngo.id), isNotNull);
@@ -325,16 +329,16 @@ void main() {
 
   group('Collection and distribution (FR-43, FR-49 – FR-52)', () {
     test('cannot deliver before collecting (BR-11, TC-13)', () {
-      final s = DonorState();
+      final s = testState();
       final id = createListing(s);
       final r = approvedRequest(s, id);
       expect(() => s.markRequestDelivered(r.id), throwsStateError);
     });
 
-    test('collected quantity cannot exceed the approved quantity (TC-14)', () {
-      final s = DonorState();
+    test('collected quantity cannot exceed the approved quantity (TC-14)', () async {
+      final s = testState();
       final id = createListing(s);
-      final r = scheduledRequest(s, id, quantity: 4);
+      final r = await scheduledRequest(s, id, quantity: 4);
       expect(
         () => s.markRequestCollected(
           r.id,
@@ -351,11 +355,11 @@ void main() {
       expect(s.notificationsFor('donor-1').first.type, 'donationCollected');
     });
 
-    test('distribution validates distributed + remaining (FR-51, TC-15)', () {
-      final s = DonorState();
+    test('distribution validates distributed + remaining (FR-51, TC-15)', () async {
+      final s = testState();
       final id = createListing(s);
-      final r = scheduledRequest(s, id, quantity: 4);
-      collectWithCode(s, r.id, actualQuantity: 4);
+      final r = await scheduledRequest(s, id, quantity: 4);
+      await collectWithCode(s, r.id, actualQuantity: 4);
       expect(
         () => s.markRequestDelivered(r.id, distributedQuantity: 5),
         throwsArgumentError,
@@ -394,10 +398,10 @@ void main() {
 
     test(
       'refusal at collection needs a reason and notifies donor and admin',
-      () {
-        final s = DonorState();
+      () async {
+        final s = testState();
         final id = createListing(s);
-        final r = scheduledRequest(s, id);
+        final r = await scheduledRequest(s, id);
         expect(
           () => s.refuseAtCollection(
             r.id,
@@ -428,11 +432,11 @@ void main() {
       },
     );
 
-    test('another NGO cannot record collection on my request (TC-17)', () {
-      final s = DonorState();
+    test('another NGO cannot record collection on my request (TC-17)', () async {
+      final s = testState();
       final id = createListing(s);
       final r = approvedRequest(s, id);
-      s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
       expect(() => s.markRequestCollected(r.id), throwsStateError);
       expect(
         () => s.refuseAtCollection(
@@ -445,12 +449,12 @@ void main() {
   });
 
   group('Divisible allocation across NGOs (FR-34, FR-36, BR-06)', () {
-    test('two NGOs share a divisible donation within its quantity', () {
-      final s = DonorState();
+    test('two NGOs share a divisible donation within its quantity', () async {
+      final s = testState();
       final id = createListing(s, quantity: 10);
       s.auth.loginAsSampleNgo();
       final a = s.requestPickup(id, quantity: 6);
-      s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
       final b = s.requestPickup(id, quantity: 6);
       s.auth.loginAsSampleDonor();
       s.approveRequest(a.id);
@@ -467,7 +471,7 @@ void main() {
 
   group('Issue reports (FR-60)', () {
     test('NGO reports a pickup it took part in; admins are alerted', () {
-      final s = DonorState();
+      final s = testState();
       final id = createListing(s);
       final r = approvedRequest(s, id);
       final report = s.submitIssueReport(
@@ -486,11 +490,11 @@ void main() {
       expect(s.isDisputed(s.requestRepository.getById(r.id)!), isTrue);
     });
 
-    test('cannot report a pickup the user did not take part in', () {
-      final s = DonorState();
+    test('cannot report a pickup the user did not take part in', () async {
+      final s = testState();
       final id = createListing(s);
       final r = approvedRequest(s, id);
-      s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
+      await s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
       expect(
         () => s.submitIssueReport(
           category: IssueCategory.transaction,
@@ -502,7 +506,7 @@ void main() {
     });
 
     test('donor can report too; short descriptions are refused', () {
-      final s = DonorState()..auth.loginAsSampleDonor();
+      final s = testState()..auth.loginAsSampleDonor();
       expect(
         () => s.submitIssueReport(
           category: IssueCategory.account,
@@ -518,17 +522,17 @@ void main() {
     });
 
     test('non-admins cannot list every report', () {
-      final s = DonorState()..auth.loginAsSampleNgo();
+      final s = testState()..auth.loginAsSampleNgo();
       expect(() => s.allIssueReports, throwsStateError);
     });
   });
 
   group('History (FR-53)', () {
-    test('delivered request appears in NGO history with a timeline', () {
-      final s = DonorState();
+    test('delivered request appears in NGO history with a timeline', () async {
+      final s = testState();
       final id = createListing(s);
       final r = approvedRequest(s, id);
-      collectWithCode(s, r.id);
+      await collectWithCode(s, r.id);
       s.markRequestDelivered(r.id);
       final history = s.ngoHistory(stage: NgoRequestStage.delivered);
       expect(history.map((h) => h.id), contains(r.id));

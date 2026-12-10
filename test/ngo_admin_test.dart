@@ -5,15 +5,16 @@ import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/screens/admin_dashboard.dart';
 import 'package:foodlink/state/donor_state.dart';
+import 'support/test_auth.dart';
 import 'package:foodlink/widgets/admin_stat_card.dart';
 
-DonorState freshState() => DonorState();
+DonorState freshState() => testState();
 
 void main() {
   group('NGO and Admin auth', () {
-    test('NGO can log in with the restored demo account', () {
+    test('NGO can log in with the restored demo account', () async {
       final state = freshState();
-      final user = state.auth.login(
+      final user = await state.auth.login(
         email: 'iqtedarNGO@gmail.com',
         password: 'Pass1234',
       );
@@ -22,9 +23,9 @@ void main() {
       expect(state.currentDonor?.email, 'iqtedarNGO@gmail.com');
     });
 
-    test('Admin can log in with the restored demo account', () {
+    test('Admin can log in with the restored demo account', () async {
       final state = freshState();
-      final user = state.auth.login(
+      final user = await state.auth.login(
         email: 'admin@gmail.com',
         password: 'Admin@12345',
       );
@@ -32,9 +33,9 @@ void main() {
       expect(state.currentDonor?.email, 'admin@gmail.com');
     });
 
-    test('Donor login still works after the auth change', () {
+    test('Donor login still works after the auth change', () async {
       final state = freshState();
-      final user = state.auth.login(
+      final user = await state.auth.login(
         email: 'adeel@foodlink.demo',
         password: 'demo1234',
       );
@@ -42,10 +43,10 @@ void main() {
       expect(state.currentDonor?.email, 'adeel@foodlink.demo');
     });
 
-    test('NGO login with a wrong password fails', () {
+    test('NGO login with a wrong password fails', () async {
       final state = freshState();
-      expect(
-        () => state.auth.login(
+      await expectLater(
+        state.auth.login(
           email: 'iqtedarNGO@gmail.com',
           password: 'wrongpass',
         ),
@@ -53,9 +54,9 @@ void main() {
       );
     });
 
-    test('NGO registration creates an NGO account and signs it in', () {
+    test('NGO registration creates an NGO account and signs it in', () async {
       final state = freshState();
-      final user = state.auth.register(
+      final user = await state.auth.register(
         name: 'New NGO',
         email: 'newngo@foodlink.demo',
         phone: '0300-8888888',
@@ -73,10 +74,10 @@ void main() {
     // NGO minimum is locked in by its own case below.
     test(
       'registration rejects a too-short password (Donor min 6, NGO min 8)',
-      () {
+      () async {
         final state = freshState();
-        expect(
-          () => state.auth.register(
+        await expectLater(
+          state.auth.register(
             name: 'Short',
             email: 'short@foodlink.demo',
             phone: '',
@@ -86,15 +87,15 @@ void main() {
         );
         // A 6-character password is valid for a Donor but too short
         // for an NGO.
-        final six = state.auth.register(
+        final six = await state.auth.register(
           name: 'Six Chars',
           email: 'six@foodlink.demo',
           phone: '',
           password: 'short1',
         );
         expect(six.email, 'six@foodlink.demo');
-        expect(
-          () => state.auth.register(
+        await expectLater(
+          state.auth.register(
             name: 'Short NGO',
             email: 'shortngo@foodlink.demo',
             phone: '',
@@ -103,7 +104,7 @@ void main() {
           ),
           throwsArgumentError,
         );
-        final user = state.auth.register(
+        final user = await state.auth.register(
           name: 'Long Enough',
           email: 'long@foodlink.demo',
           phone: '',
@@ -113,10 +114,10 @@ void main() {
       },
     );
 
-    test('registration rejects duplicate email and Admin role', () {
+    test('registration rejects duplicate email and Admin role', () async {
       final state = freshState();
-      expect(
-        () => state.auth.register(
+      await expectLater(
+        state.auth.register(
           name: 'Dup',
           email: 'adeel@foodlink.demo',
           phone: '',
@@ -124,8 +125,8 @@ void main() {
         ),
         throwsArgumentError,
       );
-      expect(
-        () => state.auth.register(
+      await expectLater(
+        state.auth.register(
           name: 'Sneaky Admin',
           email: 'sneaky@foodlink.demo',
           phone: '',
@@ -177,13 +178,13 @@ void main() {
 
     test(
       'duplicate pickup request is blocked, another NGO may still request',
-      () {
+      () async {
         final state = freshState();
         state.auth.loginAsSampleNgo();
         state.requestPickup('don-2');
         expect(() => state.requestPickup('don-2'), throwsStateError);
         // A different NGO has no request for this donation yet.
-        state.auth.login(
+        await state.auth.login(
           email: 'community@foodlink.demo',
           password: 'demo1234',
         );
@@ -327,11 +328,11 @@ void main() {
 
     test(
       'only an admin can create admin accounts, and the new admin logs in',
-      () {
+      () async {
         final state = freshState();
         // Fresh state signs in as the sample donor: not an admin.
-        expect(
-          () => state.createAdminAccount(
+        await expectLater(
+          state.createAdminAccount(
             fullName: 'Second Admin',
             email: 'admin2@foodlink.demo',
             phone: '0300-7777777',
@@ -340,14 +341,14 @@ void main() {
           throwsStateError,
         );
         state.auth.loginAsSampleAdmin();
-        state.createAdminAccount(
+        await state.createAdminAccount(
           fullName: 'Second Admin',
           email: 'admin2@foodlink.demo',
           phone: '0300-7777777',
           password: 'AdminPass1',
         );
-        expect(
-          () => state.createAdminAccount(
+        await expectLater(
+          state.createAdminAccount(
             fullName: 'Again',
             email: 'admin2@foodlink.demo',
             phone: '',
@@ -355,8 +356,8 @@ void main() {
           ),
           throwsStateError,
         );
-        state.auth.logout();
-        final user = state.auth.login(
+        await state.auth.logout();
+        final user = await state.auth.login(
           email: 'admin2@foodlink.demo',
           password: 'AdminPass1',
         );

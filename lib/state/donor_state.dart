@@ -15,8 +15,9 @@ import '../models/ngo_request_stage.dart';
 import '../models/notification_model.dart';
 import '../models/pickup_request_model.dart';
 import '../models/user_model.dart';
+import '../repositories/auth_repository.dart';
 import '../repositories/donation_repository.dart';
-import '../repositories/local_auth_repository.dart';
+import '../repositories/firebase_auth_repository.dart';
 import '../repositories/pickup_request_repository.dart';
 
 part 'account_workflow.dart';
@@ -33,11 +34,11 @@ part 'ngo_workflow.dart';
 /// create their own [DonorState] with fresh repositories.
 class DonorState extends ChangeNotifier {
   DonorState({
-    LocalAuthRepository? auth,
+    AuthRepository? auth,
     DonationRepository? donations,
     PickupRequestRepository? requests,
     bool seed = true,
-  }) : auth = auth ?? InMemoryLocalAuthRepository(),
+  }) : auth = auth ?? FirebaseAuthRepository(),
        donationRepository = donations ?? InMemoryDonationRepository(),
        requestRepository = requests ?? InMemoryPickupRequestRepository() {
     if (seed) {
@@ -47,7 +48,7 @@ class DonorState extends ChangeNotifier {
 
   static final DonorState instance = DonorState();
 
-  final LocalAuthRepository auth;
+  final AuthRepository auth;
   final DonationRepository donationRepository;
   final PickupRequestRepository requestRepository;
 
@@ -3225,12 +3226,12 @@ class DonorState extends ChangeNotifier {
 
   /// Create an admin account. Only a signed-in Admin may do this.
   /// The new admin is NOT signed in automatically.
-  void createAdminAccount({
+  Future<void> createAdminAccount({
     required String fullName,
     required String email,
     required String phone,
     required String password,
-  }) {
+  }) async {
     if (currentDonor?.role != 'Admin') {
       throw StateError('Only an administrator can create admin accounts.');
     }
@@ -3259,6 +3260,10 @@ class DonorState extends ChangeNotifier {
     if (auth.users.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw StateError('An account with this email already exists.');
     }
+    // The creator is captured before the account is added: the Firebase
+    // implementation creates the new account without disturbing the
+    // creator's session, but the audit actor is the creator either way.
+    final creator = currentDonor!;
     final admin = UserModel(
       // _nextId adds a sequence number, so IDs never collide.
       id: _nextId('admin'),
@@ -3266,25 +3271,25 @@ class DonorState extends ChangeNotifier {
       email: cleanEmail,
       phone: phone.trim(),
       role: 'Admin',
-      password: password,
     );
     // register() cannot create Admins, so the account is added
-    // through the repository's addUser path (same user list).
-    auth.addUser(admin);
+    // through the repository's addUser path (same user list). The
+    // repository returns the stored record: the Firebase implementation
+    // replaces the local ID with the Firebase UID.
+    final stored = await auth.addUser(admin, password: password);
     // FR-68, BR-16: privileged account creation is audited with the
     // creating admin's stable ID. No email, phone or password is logged.
-    final creator = currentDonor!;
     _addHistory(
       donationId: '',
-      donationName: admin.name,
+      donationName: stored.name,
       eventType: 'adminAccountCreated',
       description:
-          'Administrator account created for ${admin.name} by '
+          'Administrator account created for ${stored.name} by '
           '${creator.name}.',
       actorId: creator.id,
       fromStatus: '',
       toStatus: 'Active administrator',
-      accountId: admin.id,
+      accountId: stored.id,
       auditTarget: AuditTargetType.account,
     );
     notifyListeners();

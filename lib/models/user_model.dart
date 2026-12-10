@@ -65,10 +65,12 @@ extension NgoVerificationStatusLabel on NgoVerificationStatus {
 
 /// Donor / user model.
 ///
-/// Phase 1: local prototype only. The password is stored in plain text
-/// in memory for the demo account only — NEVER do this in production.
-/// Phase 2 will replace this with Firebase Authentication, and the
-/// password field must NOT be written to Firestore (see [toMap]).
+/// Phase 1: Firebase Authentication. The Firebase UID is the stable
+/// user ID ([id]); credentials live only in Firebase Auth. There is no
+/// password field on this model — a password is never stored, logged,
+/// or placed in [toMap]. Role, account status and verification status
+/// are still client-side strings in Phase 1; server-controlled roles
+/// land in Phase 4 (DEC-10).
 class UserModel {
   const UserModel({
     required this.id,
@@ -76,7 +78,6 @@ class UserModel {
     required this.email,
     required this.phone,
     required this.role,
-    this.password = '',
     this.donorType = 'Household',
     this.ngoDescription = '',
     this.workingArea = '',
@@ -91,6 +92,8 @@ class UserModel {
     this.isSampleAccount = false,
   });
 
+  /// The stable user ID: the Firebase UID for real accounts, the seeded
+  /// sample ID (for example `donor-1`) for demo accounts.
   final String id;
   final String name;
   final String email;
@@ -98,9 +101,6 @@ class UserModel {
 
   /// 'Donor', 'NGO' or 'Admin'.
   final String role;
-
-  /// Demo-only prototype password. Excluded from [toMap] on purpose.
-  final String password;
 
   /// Donor type from registration ('Household', 'Restaurant',
   /// 'Bakery', 'Supermarket'). Defaults to 'Household'.
@@ -140,13 +140,15 @@ class UserModel {
   /// change this flag ([copyWith] has no parameter for it).
   final bool isSampleAccount;
 
+  /// [copyWith] has no `role` parameter on purpose (Phase 1 interim
+  /// hardening, SRS §8.3): a role change never happens by copying a
+  /// record. [AuthRepository.updateUser] additionally refuses any record
+  /// whose role, email or ID differs from the stored one.
   UserModel copyWith({
     String? id,
     String? name,
     String? email,
     String? phone,
-    String? role,
-    String? password,
     String? donorType,
     String? ngoDescription,
     String? workingArea,
@@ -164,8 +166,7 @@ class UserModel {
       name: name ?? this.name,
       email: email ?? this.email,
       phone: phone ?? this.phone,
-      role: role ?? this.role,
-      password: password ?? this.password,
+      role: role,
       donorType: donorType ?? this.donorType,
       ngoDescription: ngoDescription ?? this.ngoDescription,
       workingArea: workingArea ?? this.workingArea,
@@ -183,7 +184,6 @@ class UserModel {
 
   /// Firestore-ready map. Dates are stored as milliseconds since epoch
   /// in Phase 1; Phase 2 converts them to Firestore Timestamps.
-  /// The password is deliberately never included.
   Map<String, dynamic> toMap() {
     return {
       'id': id,
