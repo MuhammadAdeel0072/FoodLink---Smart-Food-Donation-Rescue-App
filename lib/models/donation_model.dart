@@ -1,4 +1,7 @@
-/// Donation statuses from SRS §5.
+import 'food_info.dart';
+
+/// Donation statuses (SRS §6.3; migration to the full v2.0 list is
+/// pending decision DEC-12).
 ///
 /// Donation status and pickup-request status are kept separate, as the
 /// SRS requires. [requested] is the UI/storage state used when at least
@@ -33,7 +36,7 @@ extension DonationStatusLabel on DonationStatus {
     }
   }
 
-  /// Statuses in which the donor may still edit or cancel (SRS FR-08).
+  /// Statuses in which the donor may still edit or cancel (SRS FR-15).
   bool get isEditable =>
       this == DonationStatus.available || this == DonationStatus.requested;
 }
@@ -75,6 +78,14 @@ class DonationModel {
     this.status = DonationStatus.available,
     required this.createdAt,
     required this.updatedAt,
+    this.divisible = false,
+    this.foodInfo,
+    this.declarationAccepted = false,
+    this.cancellationReason = '',
+    this.photoRefs = const <String>[],
+    this.expiredAt,
+    this.underReview = false,
+    this.moderationReason = '',
   });
 
   final String id;
@@ -93,6 +104,39 @@ class DonationModel {
   final DateTime createdAt;
   final DateTime updatedAt;
 
+  /// SRS FR-11: true when the donor allows the quantity to be split
+  /// across several allocations; false when it must be collected as one
+  /// lot. Defaults to false so existing records keep one-lot behaviour.
+  final bool divisible;
+
+  /// SRS FR-12 food information; null only for records created before
+  /// FR-12 was implemented.
+  final FoodInfo? foodInfo;
+
+  /// SRS FR-12 safety declaration accepted by the donor.
+  final bool declarationAccepted;
+
+  /// SRS BR-13: reason recorded when the donor cancels the listing.
+  final String cancellationReason;
+
+  /// Local references to donation photos (SRS FR-13). Empty until photo
+  /// capture is enabled (allowed types, sizes and count: decision DEC-19).
+  final List<String> photoRefs;
+
+  /// When the expiry check closed this listing's pending requests
+  /// (SRS FR-48, BR-14). Null while the listing has not been processed.
+  final DateTime? expiredAt;
+
+  /// SRS FR-62 / §6.3 "Under Review": an administrator has temporarily
+  /// hidden the listing. Stored as a flag next to [status] (interim while
+  /// DEC-12 is pending) so the listing returns to its real state when
+  /// the hold is lifted. Hidden listings are not eligible for NGOs.
+  final bool underReview;
+
+  /// Reason recorded by the administrator for the latest moderation
+  /// action (hide or remove).
+  final String moderationReason;
+
   /// True when the safe-use deadline has passed and the donation has
   /// not already been collected / delivered / cancelled.
   bool get isExpired {
@@ -105,11 +149,12 @@ class DonationModel {
     return safeUseDeadline.isBefore(DateTime.now());
   }
 
-  /// Eligible for NGO browsing (SRS FR-19): not cancelled, not
+  /// Eligible for NGO browsing (SRS BR-02): not cancelled, not
   /// reserved/unavailable, and not past its safe-use deadline.
   bool get isEligible =>
       (status == DonationStatus.available ||
           status == DonationStatus.requested) &&
+      !underReview &&
       !isExpired;
 
   DonationModel copyWith({
@@ -128,6 +173,14 @@ class DonationModel {
     DonationStatus? status,
     DateTime? createdAt,
     DateTime? updatedAt,
+    bool? divisible,
+    FoodInfo? foodInfo,
+    bool? declarationAccepted,
+    String? cancellationReason,
+    List<String>? photoRefs,
+    DateTime? expiredAt,
+    bool? underReview,
+    String? moderationReason,
   }) {
     return DonationModel(
       id: id ?? this.id,
@@ -145,6 +198,14 @@ class DonationModel {
       status: status ?? this.status,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      divisible: divisible ?? this.divisible,
+      foodInfo: foodInfo ?? this.foodInfo,
+      declarationAccepted: declarationAccepted ?? this.declarationAccepted,
+      cancellationReason: cancellationReason ?? this.cancellationReason,
+      photoRefs: photoRefs ?? this.photoRefs,
+      expiredAt: expiredAt ?? this.expiredAt,
+      underReview: underReview ?? this.underReview,
+      moderationReason: moderationReason ?? this.moderationReason,
     );
   }
 
@@ -165,6 +226,14 @@ class DonationModel {
       'status': status.name,
       'createdAt': createdAt.millisecondsSinceEpoch,
       'updatedAt': updatedAt.millisecondsSinceEpoch,
+      'divisible': divisible,
+      ...?foodInfo?.toMap(),
+      'declarationAccepted': declarationAccepted,
+      'cancellationReason': cancellationReason,
+      'photoRefs': photoRefs,
+      'expiredAt': expiredAt?.millisecondsSinceEpoch,
+      'underReview': underReview,
+      'moderationReason': moderationReason,
     };
   }
 
@@ -199,6 +268,18 @@ class DonationModel {
       ),
       createdAt: readDate('createdAt'),
       updatedAt: readDate('updatedAt'),
+      divisible: map['divisible'] as bool? ?? false,
+      foodInfo: FoodInfo.fromMap(map),
+      declarationAccepted: map['declarationAccepted'] as bool? ?? false,
+      cancellationReason: map['cancellationReason'] as String? ?? '',
+      photoRefs:
+          (map['photoRefs'] as List?)?.whereType<String>().toList() ??
+          const <String>[],
+      expiredAt: map['expiredAt'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(map['expiredAt'] as int)
+          : null,
+      underReview: map['underReview'] as bool? ?? false,
+      moderationReason: map['moderationReason'] as String? ?? '',
     );
   }
 }

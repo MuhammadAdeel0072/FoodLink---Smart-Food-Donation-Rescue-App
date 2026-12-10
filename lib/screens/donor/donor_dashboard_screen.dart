@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
@@ -10,11 +11,12 @@ import '../../widgets/donor/donor_components.dart';
 import 'donation_details_screen.dart';
 import 'donation_history_screen.dart';
 import 'donor_actions.dart';
+import 'donor_notifications_screen.dart';
 import 'donor_profile_screen.dart';
 import 'my_donations_screen.dart';
 import 'pickup_requests_screen.dart';
 
-/// Donor dashboard (SRS FR-03). Counts are read from [DonorState] on
+/// Donor dashboard (SRS FR-05). Counts are read from [DonorState] on
 /// every build, so they update after create / edit / cancel / approve
 /// / reject actions. The screen listens to the state via
 /// [AnimatedBuilder], so a change made on another screen is reflected
@@ -38,7 +40,7 @@ class DonorDashboardScreen extends StatelessWidget {
   };
 
   void _open(BuildContext context, Widget screen) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+    Navigator.push(context, DonorPageRoute(builder: (_) => screen));
   }
 
   @override
@@ -54,6 +56,15 @@ class DonorDashboardScreen extends StatelessWidget {
               .toList();
           final priority = active.take(3).toList();
           final pending = state.pendingRequestCount;
+          // Approved pickups that need the donor: details still to confirm
+          // (FR-18) or a new time proposed by the NGO (FR-47).
+          final attention = {
+            for (final r in [
+              ...state.pickupsAwaitingConfirmation,
+              ...state.rescheduleProposalsForDonor,
+            ])
+              r.id: r,
+          }.values.toList();
           final requests = state.myRequests;
 
           int pendingFor(String donationId) => requests
@@ -76,6 +87,11 @@ class DonorDashboardScreen extends StatelessWidget {
                 ],
               ),
               actions: [
+                DonorNotificationBell(
+                  unread: state.unreadNotificationCount,
+                  onPressed: () =>
+                      _open(context, DonorNotificationsScreen(state: state)),
+                ),
                 IconButton(
                   tooltip: 'Profile',
                   icon: const Icon(Icons.account_circle_outlined),
@@ -147,6 +163,27 @@ class DonorDashboardScreen extends StatelessWidget {
                           initialFilter: 'Pending',
                         ),
                       ),
+                    ),
+                  ],
+                  if (attention.isNotEmpty) ...[
+                    const SizedBox(height: DonorSpace.md),
+                    _PickupsToConfirmPrompt(
+                      count: attention.length,
+                      onTap: () => attention.length == 1
+                          ? _open(
+                              context,
+                              DonationDetailsScreen(
+                                donationId: attention.first.donationId,
+                                state: state,
+                              ),
+                            )
+                          : _open(
+                              context,
+                              PickupRequestsScreen(
+                                state: state,
+                                initialFilter: 'Approved',
+                              ),
+                            ),
                     ),
                   ],
                   const SizedBox(height: DonorSpace.xxl),
@@ -558,6 +595,69 @@ class _QuickActionTile extends StatelessWidget {
             const SizedBox(width: 4),
             DonorCountBadge(count: action.badge),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Prompt for approved pickups that still need the time and private
+/// details confirmed (SRS FR-18).
+class _PickupsToConfirmPrompt extends StatelessWidget {
+  const _PickupsToConfirmPrompt({required this.count, required this.onTap});
+
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return DonorCard(
+      onTap: onTap,
+      color: DonorColors.primarySoft,
+      borderColor: DonorColors.primary.withValues(alpha: 0.25),
+      shadow: false,
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: const BoxDecoration(
+              color: DonorColors.primary,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.pending_actions_rounded,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: DonorSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  DonorStrings.pickupsNeedAttention(count),
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: DonorColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  DonorStrings.pickupsNeedAttentionSubtitle,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: DonorColors.primaryDark,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Icon(
+            Icons.chevron_right_rounded,
+            color: DonorColors.primaryDark,
+          ),
         ],
       ),
     );

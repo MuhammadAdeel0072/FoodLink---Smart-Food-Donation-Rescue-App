@@ -1,73 +1,77 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
-import '../../models/donation_model.dart';
 import '../../models/ngo_request_stage.dart';
+import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
-import 'ngo_actions.dart';
-import 'ngo_donation_details_screen.dart';
 import 'ngo_request_details_screen.dart';
 
-/// Collection history (tab 4): the NGO's decided requests — approved,
-/// collected, delivered, rejected and cancelled — and the donations
-/// from its own requests that are now closed. Built only from the
-/// existing [DonorState] getters; no invented data and no new
-/// actions. Pending requests live under My Requests, not here.
-class NgoHistoryScreen extends StatelessWidget {
+/// Date filters for NGO history.
+enum _Period { any, week, month }
+
+extension on _Period {
+  String get label => switch (this) {
+    _Period.any => 'Any time',
+    _Period.week => 'Last 7 days',
+    _Period.month => 'Last 30 days',
+  };
+
+  Duration? get window => switch (this) {
+    _Period.any => null,
+    _Period.week => const Duration(days: 7),
+    _Period.month => const Duration(days: 30),
+  };
+}
+
+/// NGO transaction history (SRS FR-53): completed (delivered), not
+/// collected, rejected, cancelled and expired requests, with their
+/// collection and distribution outcomes, filterable by status and date.
+/// Each entry opens the request with its full chronological events.
+/// "Disputed" waits for complaints (FR-60 – FR-62) and DEC-12.
+class NgoHistoryScreen extends StatefulWidget {
   const NgoHistoryScreen({super.key, DonorState? state}) : _state = state;
 
   final DonorState? _state;
 
-  DonorState get _ngoState => _state ?? DonorState.instance;
+  @override
+  State<NgoHistoryScreen> createState() => _NgoHistoryScreenState();
+}
 
-  static const _closedStatuses = {
-    DonationStatus.collected,
-    DonationStatus.delivered,
-    DonationStatus.cancelled,
-    DonationStatus.removed,
-  };
+class _NgoHistoryScreenState extends State<NgoHistoryScreen> {
+  NgoRequestStage? _stage;
+  _Period _period = _Period.any;
+
+  static const _stages = <NgoRequestStage>[
+    NgoRequestStage.delivered,
+    NgoRequestStage.notCollected,
+    NgoRequestStage.rejected,
+    NgoRequestStage.cancelled,
+    NgoRequestStage.expired,
+  ];
 
   @override
   Widget build(BuildContext context) {
-    final state = _ngoState;
+    final state = widget._state ?? DonorState.instance;
     return DonorTheme(
       child: AnimatedBuilder(
         animation: state,
         builder: (context, _) {
-          // Decided = every request except pending, newest first
-          // (myNgoRequests is already newest first).
-          final decided = state.myNgoRequests
-              .where((r) => state.requestStage(r) != NgoRequestStage.pending)
-              .toList();
-          // Closed donations the NGO itself requested, each shown once.
-          final seenIds = <String>{};
-          final closed = <DonationModel>[];
-          for (final request in state.myNgoRequests) {
-            if (!seenIds.add(request.donationId)) continue;
-            final donation = state.donationRepository.getById(
-              request.donationId,
-            );
-            if (donation != null && _closedStatuses.contains(donation.status)) {
-              closed.add(donation);
-            }
-          }
+          final all = state.ngoHistory();
+          final shown = state.ngoHistory(
+            stage: _stage,
+            since: _period.window,
+          );
+          final impact = state.ngoImpact;
           return Scaffold(
-            appBar: AppBar(title: const Text('Collection History')),
+            appBar: AppBar(title: const Text(NgoStrings.historyTitle)),
             body: NgoPage(
               children: [
                 Row(
                   children: [
-                    Expanded(
-                      child: NgoStatTile(
-                        label: 'Decided',
-                        value: decided.length,
-                        icon: Icons.assignment_turned_in_outlined,
-                      ),
-                    ),
-                    const SizedBox(width: DonorSpace.md),
                     Expanded(
                       child: NgoStatTile(
                         label: 'Delivered',
@@ -79,79 +83,82 @@ class NgoHistoryScreen extends StatelessWidget {
                     const SizedBox(width: DonorSpace.md),
                     Expanded(
                       child: NgoStatTile(
-                        label: 'Closed food',
-                        value: closed.length,
+                        label: 'People served',
+                        value: impact.peopleServed,
+                        icon: Icons.groups_outlined,
+                        color: DonorColors.primary,
+                      ),
+                    ),
+                    const SizedBox(width: DonorSpace.md),
+                    Expanded(
+                      child: NgoStatTile(
+                        label: 'Closed',
+                        value: all.length,
                         icon: Icons.inventory_2_outlined,
                         color: DonorColors.neutral,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: DonorSpace.xxl),
-                const DonorSectionHeader(
-                  title: 'Decided requests',
-                  subtitle:
-                      'Approved, collected, delivered, rejected, cancelled',
+                const SizedBox(height: DonorSpace.xl),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: Text('All (${all.length})'),
+                      selected: _stage == null,
+                      onSelected: (_) => setState(() => _stage = null),
+                    ),
+                    for (final s in _stages)
+                      ChoiceChip(
+                        label: Text(
+                          '${s.label} (${all.where((r) => state.requestStage(r) == s).length})',
+                        ),
+                        selected: _stage == s,
+                        onSelected: (_) =>
+                            setState(() => _stage = _stage == s ? null : s),
+                      ),
+                  ],
                 ),
-                if (decided.isEmpty)
+                const SizedBox(height: DonorSpace.md),
+                DropdownButtonFormField<_Period>(
+                  initialValue: _period,
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: 'Date'),
+                  items: [
+                    for (final p in _Period.values)
+                      DropdownMenuItem(value: p, child: Text(p.label)),
+                  ],
+                  onChanged: (v) => setState(() => _period = v ?? _Period.any),
+                ),
+                const SizedBox(height: DonorSpace.lg),
+                if (all.isEmpty)
                   const DonorEmptyState(
                     icon: Icons.history_rounded,
                     title: 'No collection history yet',
                     message:
-                        'Once a donor decides on one of your requests, it '
-                        'appears here with its final status.',
+                        'Requests appear here once they are delivered, '
+                        'rejected, cancelled, expired or not collected.',
+                  )
+                else if (shown.isEmpty)
+                  const DonorEmptyState(
+                    icon: Icons.filter_alt_off_outlined,
+                    title: 'Nothing matches these filters',
+                    message: 'Choose another status or date.',
                   )
                 else
-                  for (final request in decided)
+                  for (final request in shown)
                     Padding(
                       padding: const EdgeInsets.only(bottom: DonorSpace.md),
-                      child: NgoRequestCard(
+                      child: _HistoryTile(
+                        state: state,
                         request: request,
-                        stage: state.requestStage(request),
-                        donation: state.donationRepository.getById(
-                          request.donationId,
-                        ),
-                        actions: ngoRequestActionButtons(
-                          context,
-                          state,
-                          request,
-                          state.requestStage(request),
-                        ),
                         onTap: () => Navigator.push(
                           context,
-                          MaterialPageRoute(
+                          DonorPageRoute(
                             builder: (_) => NgoRequestDetailsScreen(
                               requestId: request.id,
-                              state: state,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                const SizedBox(height: DonorSpace.xxl),
-                const DonorSectionHeader(
-                  title: 'Closed donations',
-                  subtitle: 'Food you requested that is now collected, delivered or closed',
-                ),
-                if (closed.isEmpty)
-                  const DonorEmptyState(
-                    icon: Icons.no_food_outlined,
-                    title: 'No closed donations yet',
-                    message:
-                        'Donations you requested appear here once they are '
-                        'collected, delivered or closed.',
-                  )
-                else
-                  for (final donation in closed)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: DonorSpace.md),
-                      child: _ClosedDonationTile(
-                        donation: donation,
-                        onTap: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => NgoDonationDetailsScreen(
-                              donationId: donation.id,
                               state: state,
                             ),
                           ),
@@ -167,62 +174,76 @@ class NgoHistoryScreen extends StatelessWidget {
   }
 }
 
-/// Read-only summary of a closed donation: no request button, since
-/// the food can no longer be requested.
-class _ClosedDonationTile extends StatelessWidget {
-  const _ClosedDonationTile({required this.donation, required this.onTap});
+class _HistoryTile extends StatelessWidget {
+  const _HistoryTile({
+    required this.state,
+    required this.request,
+    required this.onTap,
+  });
 
-  final DonationModel donation;
+  final DonorState state;
+  final PickupRequestModel request;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final stage = state.requestStage(request);
+    final unit = request.unit;
     final theme = Theme.of(context).textTheme;
-    final info = DeadlineInfo.of(donation);
     return DonorCard(
       onTap: onTap,
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CategoryAvatar(category: donation.category, size: 48),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    DonorStatusChip.donation(donation.status, dense: true),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  donation.foodName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.titleMedium?.copyWith(fontSize: 17),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '${DonorFormat.quantity(donation.quantity, donation.unit)} · ${info.leftText}',
-                  style: theme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                DonorMetaLine(
-                  icon: Icons.place_outlined,
-                  text: donation.pickupArea,
-                ),
-                DonorMetaLine(
-                  icon: Icons.storefront_outlined,
-                  text: 'Donor: ${donation.donorName}',
-                ),
-              ],
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(request.donationName, style: theme.titleMedium),
+              ),
+              const SizedBox(width: DonorSpace.sm),
+              NgoStageChip(stage),
+            ],
           ),
-          const Padding(
-            padding: EdgeInsets.only(left: 4, top: 2),
-            child: Icon(Icons.chevron_right_rounded, color: DonorColors.subtle),
+          const SizedBox(height: 6),
+          DonorMetaLine(
+            icon: Icons.scale_outlined,
+            text:
+                'Requested ${DonorFormat.quantity(request.requestedQuantity, unit)}',
+          ),
+          if (request.isCollected)
+            DonorMetaLine(
+              icon: Icons.local_shipping_outlined,
+              text:
+                  'Collected ${DonorFormat.quantity(request.collectedQuantity ?? request.requestedQuantity, unit)} · '
+                  '${DonorFormat.dateTime(request.collectedAt!)}',
+            ),
+          if (request.isDelivered)
+            DonorMetaLine(
+              icon: Icons.volunteer_activism_outlined,
+              text: [
+                'Distributed ${DonorFormat.quantity(request.distributedQuantity ?? 0, unit)}',
+                if ((request.remainingAfterDistribution ?? 0) > 0)
+                  '${DonorFormat.quantity(request.remainingAfterDistribution!, unit)} '
+                      '${request.distributionException?.label.toLowerCase() ?? 'remaining'}',
+                if (request.beneficiaryCount != null)
+                  '~${request.beneficiaryCount} people',
+              ].join(' · '),
+            ),
+          if (request.collectionRejection != null)
+            DonorMetaLine(
+              icon: Icons.report_gmailerrorred_outlined,
+              text: request.collectionRejection!.reason.label,
+              color: DonorColors.danger,
+            ),
+          if (request.decisionReason.isNotEmpty &&
+              stage != NgoRequestStage.delivered)
+            DonorMetaLine(
+              icon: Icons.chat_outlined,
+              text: request.decisionReason,
+            ),
+          DonorMetaLine(
+            icon: Icons.history,
+            text: 'Last update ${DonorFormat.relative(state.lastActivityAt(request))}',
           ),
         ],
       ),

@@ -76,25 +76,52 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         id: 'ngo-1',
         name: 'Community Kitchen',
         email: 'community@foodlink.demo',
+        officialEmail: 'community@foodlink.demo',
         phone: '0301-1111111',
         role: 'NGO',
         password: 'demo1234',
+        // Demo only (DEC-18): "verified" is sample data, not a real
+        // administrator review, and is labelled "(demo)" in the app.
+        verificationStatus: NgoVerificationStatus.verified,
+        verificationIsDemo: true,
+        contactPerson: 'Sana Iqbal',
+        workingArea: 'G-9, Islamabad',
+        organizationAddress: 'Demo address, G-9 Markaz, Islamabad',
+        serviceArea: 'Families in G-9 and G-10',
       ),
       UserModel(
         id: 'ngo-2',
         name: 'Hope Foundation',
         email: 'hope@foodlink.demo',
+        officialEmail: 'hope@foodlink.demo',
         phone: '0302-2222222',
         role: 'NGO',
         password: 'demo1234',
+        // Demo only (DEC-18): "verified" is sample data, not a real
+        // administrator review, and is labelled "(demo)" in the app.
+        verificationStatus: NgoVerificationStatus.verified,
+        verificationIsDemo: true,
+        contactPerson: 'Bilal Ahmed',
+        workingArea: 'F-7, Islamabad',
+        organizationAddress: 'Demo address, F-7 Markaz, Islamabad',
+        serviceArea: 'Shelters in F-6 and F-7',
       ),
       UserModel(
         id: 'ngo-3',
         name: 'City Food Bank',
         email: 'cityfood@foodlink.demo',
+        officialEmail: 'cityfood@foodlink.demo',
         phone: '0303-3333333',
         role: 'NGO',
         password: 'demo1234',
+        // Demo only (DEC-18): "verified" is sample data, not a real
+        // administrator review, and is labelled "(demo)" in the app.
+        verificationStatus: NgoVerificationStatus.verified,
+        verificationIsDemo: true,
+        contactPerson: 'Ayesha Malik',
+        workingArea: 'I-8, Islamabad',
+        organizationAddress: 'Demo address, I-8 Markaz, Islamabad',
+        serviceArea: 'Community pantries across Islamabad',
       ),
       // Restored original NGO demo account (from the pre-simplification
       // code): profile data copied verbatim from the original seed.
@@ -102,12 +129,20 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         id: 'ngo-iqtedar',
         name: 'Iqtedar NGO',
         email: 'iqtedarNGO@gmail.com',
+        officialEmail: 'iqtedarNGO@gmail.com',
         phone: '+923001112223',
         role: 'NGO',
         password: 'Pass1234',
         ngoDescription: 'Supporting local communities through food rescue.',
         workingArea: 'Islamabad',
         communitiesServed: 'Families in need',
+        contactPerson: 'Iqtedar Ahmed',
+        organizationAddress: 'Demo address, Blue Area, Islamabad',
+        serviceArea: 'Islamabad and Rawalpindi',
+        // Demo only (DEC-18): "verified" is sample data, not a real
+        // administrator review, and is labelled "(demo)" in the app.
+        verificationStatus: NgoVerificationStatus.verified,
+        verificationIsDemo: true,
       ),
       // Restored original Admin demo account (from the
       // pre-simplification code).

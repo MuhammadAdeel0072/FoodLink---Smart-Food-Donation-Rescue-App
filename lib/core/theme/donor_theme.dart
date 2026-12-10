@@ -103,6 +103,62 @@ class DonorShadows {
   ];
 }
 
+/// Motion tokens for the Warm Rescue design system (NFR-01, NFR-11).
+///
+/// Every value matches a duration or curve already used by the Donor
+/// widgets, so adopting the tokens changes nothing visible. Motion is
+/// short (120–650 ms), only confirms or explains a change of state, and
+/// never holds back information.
+///
+/// Reduced motion: when the platform asks for animations to be disabled
+/// (Android "Remove animations", iOS "Reduce Motion", surfaced by Flutter
+/// as [MediaQueryData.disableAnimations]), [duration] returns
+/// [Duration.zero], so implicit animations jump straight to their final
+/// state. Always resolve durations through [duration] in widgets; the raw
+/// constants are for tests and documentation.
+class DonorMotion {
+  DonorMotion._();
+
+  /// Press-down feedback on a tappable item.
+  static const Duration press = Duration(milliseconds: 120);
+
+  /// Small scale changes on hover / press of a prominent button.
+  static const Duration quick = Duration(milliseconds: 160);
+
+  /// Icon swaps and small colour or shape changes.
+  static const Duration fast = Duration(milliseconds: 200);
+
+  /// Selection changes (bottom navigation destination).
+  static const Duration standard = Duration(milliseconds: 260);
+
+  /// Progress-step changes.
+  static const Duration emphasis = Duration(milliseconds: 350);
+
+  /// Count-up of a statistic.
+  static const Duration count = Duration(milliseconds: 500);
+
+  /// Fill of the safe-use deadline ring.
+  static const Duration progress = Duration(milliseconds: 650);
+
+  /// Default deceleration curve for things settling into place.
+  static const Curve standardCurve = Curves.easeOutCubic;
+
+  /// Short, simple ease for press feedback and small changes.
+  static const Curve easeOut = Curves.easeOut;
+
+  /// Slight overshoot for playful confirmation (icon bounce, button scale).
+  static const Curve overshoot = Curves.easeOutBack;
+
+  /// Whether the platform has asked for reduced motion. Safe to call
+  /// where no [MediaQuery] is present (returns false).
+  static bool reduceMotion(BuildContext context) =>
+      MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+
+  /// [base] normally, or [Duration.zero] when motion should be reduced.
+  static Duration duration(BuildContext context, Duration base) =>
+      reduceMotion(context) ? Duration.zero : base;
+}
+
 /// Applies the Donor theme to [child].
 ///
 /// Dialogs, date / time pickers and snack bars opened from inside the

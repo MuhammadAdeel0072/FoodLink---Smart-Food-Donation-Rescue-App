@@ -1,16 +1,23 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
+import '../../models/food_info.dart';
 import '../../widgets/donor/donor_components.dart';
 
-/// Shared donation form used by Create (FR-06) and Edit (FR-08).
+/// Shared donation form used by Create (FR-10) and Edit (FR-15).
 ///
-/// All SRS fields are present: food name, category, quantity (positive),
-/// unit, safe-use deadline (date + time, must be in the future), pickup
-/// start/end (end after start), pickup area/address, and notes. Fields
-/// are grouped into three short sections so the form never feels long.
+/// SRS fields: food name, category, quantity (positive), unit and
+/// divisibility (FR-10, FR-11); food type/state, storage, packaging,
+/// optional preparation time, ingredients and allergens (FR-12);
+/// safe-use deadline and pickup window (BR-01: deadline in the future,
+/// window ends in the future and after it starts); general pickup area
+/// (never the exact address — that is shared privately after approval,
+/// BR-15); notes; and the safety declaration (FR-12). Fields are grouped
+/// into short numbered sections so the form never feels long. Photos
+/// (FR-13) wait on decision DEC-19.
 ///
 /// Validation is done inline by the [Form] (and live for the time
 /// fields) and again by [DonorState]; [onSubmit] throws
@@ -41,6 +48,9 @@ class DonationForm extends StatefulWidget {
     required DateTime pickupEnd,
     required String pickupArea,
     required String notes,
+    required bool divisible,
+    required FoodInfo foodInfo,
+    required bool declarationAccepted,
   })
   onSubmit;
 
@@ -54,6 +64,16 @@ class _DonationFormState extends State<DonationForm> {
   late final TextEditingController _quantityController;
   late final TextEditingController _pickupAreaController;
   late final TextEditingController _notesController;
+  late final TextEditingController _foodTypeController;
+  late final TextEditingController _storageController;
+  late final TextEditingController _packagingController;
+  late final TextEditingController _ingredientsController;
+  late final TextEditingController _allergensController;
+
+  /// Null until the donor chooses (FR-11 requires an explicit choice).
+  bool? _divisible;
+  DateTime? _preparedAt;
+  bool _declared = false;
 
   late String _category;
   late String _unit;
@@ -82,6 +102,21 @@ class _DonationFormState extends State<DonationForm> {
       text: initial?.pickupArea ?? '',
     );
     _notesController = TextEditingController(text: initial?.notes ?? '');
+    final info = initial?.foodInfo;
+    _foodTypeController = TextEditingController(
+      text: info?.foodTypeState ?? '',
+    );
+    _storageController = TextEditingController(text: info?.storageMethod ?? '');
+    _packagingController = TextEditingController(
+      text: info?.packagingCondition ?? '',
+    );
+    _ingredientsController = TextEditingController(
+      text: info?.ingredients ?? '',
+    );
+    _allergensController = TextEditingController(text: info?.allergens ?? '');
+    _preparedAt = info?.preparedOrPackedAt;
+    _divisible = initial?.divisible;
+    _declared = initial?.declarationAccepted ?? false;
     _category = initial?.category ?? foodCategories.first;
     _unit = initial?.unit ?? quantityUnits.first;
     _deadline =
@@ -99,6 +134,11 @@ class _DonationFormState extends State<DonationForm> {
     _quantityController.dispose();
     _pickupAreaController.dispose();
     _notesController.dispose();
+    _foodTypeController.dispose();
+    _storageController.dispose();
+    _packagingController.dispose();
+    _ingredientsController.dispose();
+    _allergensController.dispose();
     super.dispose();
   }
 
@@ -106,9 +146,27 @@ class _DonationFormState extends State<DonationForm> {
       ? 'Safe-use deadline must be in the future.'
       : null;
 
-  String? get _windowError => _pickupEnd.isAfter(_pickupStart)
-      ? null
-      : 'Pickup end time must be after the start time.';
+  String? get _windowError {
+    if (!_pickupEnd.isAfter(_pickupStart)) {
+      return 'Pickup end time must be after the start time.';
+    }
+    if (!_pickupEnd.isAfter(DateTime.now())) {
+      return DonorStrings.windowEndedError;
+    }
+    return null;
+  }
+
+  String? get _preparedError =>
+      _preparedAt != null &&
+          _preparedAt!.isAfter(DateTime.now().add(const Duration(minutes: 5)))
+      ? DonorStrings.preparedFuture
+      : null;
+
+  /// Errors for the choice fields, shown after the first submit attempt.
+  String? get _divisibleError =>
+      _divisible == null ? DonorStrings.divisibleMissing : null;
+  String? get _declarationError =>
+      _declared ? null : DonorStrings.declarationMissing;
 
   /// Picks a date then a time, starting from [current].
   Future<DateTime?> _pickDateTime(DateTime current) async {
@@ -144,6 +202,18 @@ class _DonationFormState extends State<DonationForm> {
     });
   }
 
+  Future<void> _pickPreparedAt() async {
+    final now = DateTime.now();
+    final value = await _pickDateTime(
+      _preparedAt ?? DateTime(now.year, now.month, now.day, now.hour),
+    );
+    if (value == null) return;
+    setState(() {
+      _preparedAt = value;
+      _showTimeErrors = true;
+    });
+  }
+
   Future<void> _pickPickupTime({required bool isStart}) async {
     final value = await _pickDateTime(isStart ? _pickupStart : _pickupEnd);
     if (value == null) return;
@@ -169,7 +239,12 @@ class _DonationFormState extends State<DonationForm> {
       );
       return;
     }
-    final timeError = _deadlineError ?? _windowError;
+    final timeError =
+        _divisibleError ??
+        _preparedError ??
+        _deadlineError ??
+        _windowError ??
+        _declarationError;
     if (timeError != null) {
       showDonorSnack(context, timeError, error: true);
       return;
@@ -194,6 +269,16 @@ class _DonationFormState extends State<DonationForm> {
         pickupEnd: _pickupEnd,
         pickupArea: _pickupAreaController.text,
         notes: _notesController.text,
+        divisible: _divisible!,
+        foodInfo: FoodInfo(
+          foodTypeState: _foodTypeController.text,
+          storageMethod: _storageController.text,
+          packagingCondition: _packagingController.text,
+          preparedOrPackedAt: _preparedAt,
+          ingredients: _ingredientsController.text,
+          allergens: _allergensController.text,
+        ),
+        declarationAccepted: _declared,
       );
     } on ArgumentError catch (e) {
       showDonorSnack(context, '${e.message}', error: true);
@@ -354,11 +439,133 @@ class _DonationFormState extends State<DonationForm> {
                             ),
                           ],
                         ),
+                        const SizedBox(height: DonorSpace.lg),
+                        const _FieldLabel(DonorStrings.divisibleTitle),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: _ChoiceTile(
+                                icon: Icons.call_split_rounded,
+                                title: DonorStrings.divisibleYes,
+                                subtitle: DonorStrings.divisibleYesHint,
+                                selected: _divisible == true,
+                                onTap: () => setState(() => _divisible = true),
+                              ),
+                            ),
+                            const SizedBox(width: DonorSpace.md),
+                            Expanded(
+                              child: _ChoiceTile(
+                                icon: Icons.inventory_2_outlined,
+                                title: DonorStrings.divisibleNo,
+                                subtitle: DonorStrings.divisibleNoHint,
+                                selected: _divisible == false,
+                                onTap: () => setState(() => _divisible = false),
+                              ),
+                            ),
+                          ],
+                        ),
+                        _AnimatedError(
+                          text: _showTimeErrors ? _divisibleError : null,
+                        ),
+                        AnimatedSize(
+                          duration: DonorMotion.duration(
+                            context,
+                            DonorMotion.standard,
+                          ),
+                          curve: DonorMotion.standardCurve,
+                          child: _divisible == true
+                              ? const Padding(
+                                  padding: EdgeInsets.only(top: DonorSpace.md),
+                                  child: DonorNotice(
+                                    tone: DonorTone.info,
+                                    message: DonorStrings.divisibleInterimNote,
+                                  ),
+                                )
+                              : const SizedBox(width: double.infinity),
+                        ),
                       ],
                     ),
                     const SizedBox(height: DonorSpace.lg),
                     _FormSection(
                       step: 2,
+                      title: DonorStrings.foodDetailsTitle,
+                      subtitle: DonorStrings.foodDetailsSubtitle,
+                      children: [
+                        _TextField(
+                          controller: _foodTypeController,
+                          label: DonorStrings.foodTypeLabel,
+                          hint: DonorStrings.foodTypeHint,
+                          icon: Icons.soup_kitchen_outlined,
+                          missing: DonorStrings.foodTypeMissing,
+                        ),
+                        const SizedBox(height: DonorSpace.lg),
+                        _TextField(
+                          controller: _storageController,
+                          label: DonorStrings.storageLabel,
+                          hint: DonorStrings.storageHint,
+                          icon: Icons.kitchen_outlined,
+                          missing: DonorStrings.storageMissing,
+                        ),
+                        const SizedBox(height: DonorSpace.lg),
+                        _TextField(
+                          controller: _packagingController,
+                          label: DonorStrings.packagingLabel,
+                          hint: DonorStrings.packagingHint,
+                          icon: Icons.takeout_dining_outlined,
+                          missing: DonorStrings.packagingMissing,
+                        ),
+                        const SizedBox(height: DonorSpace.lg),
+                        if (_preparedAt == null)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 48),
+                              ),
+                              onPressed: _pickPreparedAt,
+                              icon: const Icon(Icons.more_time_rounded),
+                              label: const Text(DonorStrings.preparedAdd),
+                            ),
+                          )
+                        else ...[
+                          _PickerField(
+                            label: DonorStrings.preparedLabel,
+                            value: DonorFormat.dateTime(_preparedAt!),
+                            icon: Icons.more_time_rounded,
+                            errorText: _showTimeErrors ? _preparedError : null,
+                            onTap: _pickPreparedAt,
+                          ),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(0, 48),
+                              ),
+                              onPressed: () =>
+                                  setState(() => _preparedAt = null),
+                              child: const Text(DonorStrings.preparedClear),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: DonorSpace.md),
+                        _TextField(
+                          controller: _ingredientsController,
+                          label: DonorStrings.ingredientsLabel,
+                          icon: Icons.list_alt_rounded,
+                        ),
+                        const SizedBox(height: DonorSpace.lg),
+                        _TextField(
+                          controller: _allergensController,
+                          label: DonorStrings.allergensLabel,
+                          hint: DonorStrings.allergensHint,
+                          icon: Icons.warning_amber_rounded,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: DonorSpace.lg),
+                    _FormSection(
+                      step: 3,
                       title: 'When can it be picked up?',
                       subtitle:
                           'The listing is hidden from NGOs once the '
@@ -399,7 +606,7 @@ class _DonationFormState extends State<DonationForm> {
                     ),
                     const SizedBox(height: DonorSpace.lg),
                     _FormSection(
-                      step: 3,
+                      step: 4,
                       title: 'Where should NGOs collect it?',
                       children: [
                         TextFormField(
@@ -407,28 +614,36 @@ class _DonationFormState extends State<DonationForm> {
                           textCapitalization: TextCapitalization.words,
                           textInputAction: TextInputAction.next,
                           decoration: const InputDecoration(
-                            labelText: 'Pickup area / address',
-                            hintText: 'Shop, street, landmark',
-                            helperText: 'Visible to NGOs browsing donations.',
+                            labelText: DonorStrings.pickupAreaLabel,
+                            hintText: DonorStrings.pickupAreaHint,
+                            helperText: DonorStrings.pickupAreaHelper,
+                            helperMaxLines: 3,
                             prefixIcon: Icon(Icons.place_outlined),
                           ),
                           validator: (value) =>
                               (value == null || value.trim().isEmpty)
-                              ? 'Please enter the pickup area or address.'
+                              ? DonorStrings.pickupAreaMissing
                               : null,
                         ),
                         const SizedBox(height: DonorSpace.lg),
                         TextFormField(
                           controller: _notesController,
                           maxLines: 3,
+                          maxLength: 500,
                           textCapitalization: TextCapitalization.sentences,
                           decoration: const InputDecoration(
                             labelText: 'Notes for NGOs (optional)',
-                            hintText: 'Packaging, allergens, how to find you…',
+                            hintText: DonorStrings.notesHint,
                             alignLabelWithHint: true,
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: DonorSpace.lg),
+                    _DeclarationCard(
+                      accepted: _declared,
+                      errorText: _showTimeErrors ? _declarationError : null,
+                      onChanged: (value) => setState(() => _declared = value),
                     ),
                     const SizedBox(height: DonorSpace.lg),
                     const FoodSafetyNote(),
@@ -575,6 +790,194 @@ class _PickerField extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Text field with an optional "required" validator.
+class _TextField extends StatelessWidget {
+  const _TextField({
+    required this.controller,
+    required this.label,
+    required this.icon,
+    this.hint,
+    this.missing,
+  });
+
+  final TextEditingController controller;
+  final String label;
+  final String? hint;
+  final IconData icon;
+
+  /// Message when empty; null makes the field optional.
+  final String? missing;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextFormField(
+      controller: controller,
+      textCapitalization: TextCapitalization.sentences,
+      textInputAction: TextInputAction.next,
+      maxLength: FoodInfo.maxTextLength,
+      buildCounter: (
+        _, {
+        required currentLength,
+        required isFocused,
+        maxLength,
+      }) => null,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        prefixIcon: Icon(icon),
+      ),
+      validator: missing == null
+          ? null
+          : (value) => (value == null || value.trim().isEmpty) ? missing : null,
+    );
+  }
+}
+
+/// A selectable card for a two-way choice (used for divisibility).
+class _ChoiceTile extends StatelessWidget {
+  const _ChoiceTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Semantics(
+      button: true,
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      label: '$title. $subtitle',
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(DonorRadius.control),
+          child: AnimatedContainer(
+            duration: DonorMotion.duration(context, DonorMotion.fast),
+            curve: DonorMotion.standardCurve,
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.all(DonorSpace.md),
+            decoration: BoxDecoration(
+              color: selected ? DonorColors.primarySoft : DonorColors.surface,
+              borderRadius: BorderRadius.circular(DonorRadius.control),
+              border: Border.all(
+                color: selected ? DonorColors.primary : DonorColors.line,
+                width: selected ? 2 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      selected ? Icons.check_circle_rounded : icon,
+                      size: 20,
+                      color: selected ? DonorColors.primary : DonorColors.muted,
+                    ),
+                    const SizedBox(width: DonorSpace.sm),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: theme.titleSmall?.copyWith(
+                          color: selected
+                              ? DonorColors.primaryDark
+                              : DonorColors.ink,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(subtitle, style: theme.bodySmall),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Error text that fades in under a non-text field.
+class _AnimatedError extends StatelessWidget {
+  const _AnimatedError({required this.text});
+
+  final String? text;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: DonorMotion.duration(context, DonorMotion.fast),
+      child: text == null
+          ? const SizedBox(width: double.infinity)
+          : Padding(
+              key: ValueKey(text),
+              padding: const EdgeInsets.only(top: DonorSpace.sm, left: 4),
+              child: Text(
+                text!,
+                style: const TextStyle(
+                  color: DonorColors.danger,
+                  fontSize: 12.5,
+                ),
+              ),
+            ),
+    );
+  }
+}
+
+/// Safety declaration checkbox (SRS FR-12). Wording is interim pending
+/// decision DEC-07.
+class _DeclarationCard extends StatelessWidget {
+  const _DeclarationCard({
+    required this.accepted,
+    required this.onChanged,
+    this.errorText,
+  });
+
+  final bool accepted;
+  final ValueChanged<bool> onChanged;
+  final String? errorText;
+
+  @override
+  Widget build(BuildContext context) {
+    return DonorCard(
+      padding: const EdgeInsets.symmetric(
+        horizontal: DonorSpace.sm,
+        vertical: DonorSpace.sm,
+      ),
+      borderColor: errorText != null ? DonorColors.danger : DonorColors.line,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CheckboxListTile(
+            value: accepted,
+            onChanged: (value) => onChanged(value ?? false),
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            title: const Text(
+              DonorStrings.declarationText,
+              style: TextStyle(fontSize: 14, color: DonorColors.ink),
+            ),
+          ),
+          _AnimatedError(text: errorText),
+        ],
       ),
     );
   }

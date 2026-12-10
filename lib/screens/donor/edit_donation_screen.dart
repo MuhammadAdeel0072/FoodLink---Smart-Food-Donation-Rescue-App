@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../models/food_info.dart';
 import '../../models/donation_model.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import 'donation_form.dart';
 
-/// Edit donation (SRS FR-08). Only Available / Requested donations
+/// Edit donation (SRS FR-15). Only Available / Requested donations
 /// may be edited; every other status is refused with a clear message.
 class EditDonationScreen extends StatefulWidget {
   const EditDonationScreen({
@@ -43,7 +44,7 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
         ),
       );
     }
-    if (!donation.status.isEditable) {
+    if (!state.canEditOrCancel(donation)) {
       return DonorTheme(
         child: Scaffold(
           appBar: AppBar(title: const Text('Edit Donation')),
@@ -58,10 +59,12 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
                       DonorEmptyState(
                         icon: Icons.lock_outline_rounded,
                         title: 'This donation can’t be edited',
-                        message:
-                            '“${donation.foodName}” cannot be edited because '
-                            'it is ${donation.status.label}. Only Available or '
-                            'Requested donations can be edited.',
+                        message: donation.status.isEditable
+                            ? '“${donation.foodName}” cannot be edited while '
+                                  'part of it is reserved.'
+                            : '“${donation.foodName}” cannot be edited because '
+                                  'it is ${donation.status.label}. Only Available or '
+                                  'Requested donations can be edited.',
                       ),
                       OutlinedButton(
                         onPressed: () => Navigator.pop(context),
@@ -91,6 +94,9 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
             required DateTime pickupEnd,
             required String pickupArea,
             required String notes,
+            required bool divisible,
+            required FoodInfo foodInfo,
+            required bool declarationAccepted,
           }) {
             state.updateDonation(
               donation,
@@ -103,6 +109,9 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
               pickupEnd: pickupEnd,
               pickupArea: pickupArea,
               notes: notes,
+              divisible: divisible,
+              foodInfo: foodInfo,
+              declarationAccepted: declarationAccepted,
             );
           },
     );

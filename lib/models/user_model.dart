@@ -12,6 +12,57 @@ extension AccountStatusLabel on AccountStatus {
   }
 }
 
+/// NGO verification state (SRS FR-22): Draft, Pending Review, Verified,
+/// Rejected, Suspended. Only the NGO's own submission moves it from
+/// Draft/Rejected to Pending Review; every other change is an
+/// administrator decision (FR-23). A new NGO starts as [notSubmitted]
+/// (Draft). Donors see [publicLabel] on requests (FR-16).
+enum NgoVerificationStatus {
+  notSubmitted,
+  pending,
+  verified,
+  rejected,
+  suspended,
+}
+
+extension NgoVerificationStatusLabel on NgoVerificationStatus {
+  /// The state name shown to the NGO itself.
+  String get label {
+    switch (this) {
+      case NgoVerificationStatus.notSubmitted:
+        return 'Draft';
+      case NgoVerificationStatus.pending:
+        return 'Pending review';
+      case NgoVerificationStatus.verified:
+        return 'Verified';
+      case NgoVerificationStatus.rejected:
+        return 'Rejected';
+      case NgoVerificationStatus.suspended:
+        return 'Suspended';
+    }
+  }
+
+  /// What donors see next to the NGO's name.
+  String get publicLabel {
+    switch (this) {
+      case NgoVerificationStatus.notSubmitted:
+      case NgoVerificationStatus.rejected:
+        return 'Not verified';
+      case NgoVerificationStatus.pending:
+        return 'Verification pending';
+      case NgoVerificationStatus.verified:
+        return 'Verified NGO';
+      case NgoVerificationStatus.suspended:
+        return 'Verification suspended';
+    }
+  }
+
+  /// The NGO may (re)submit verification information.
+  bool get canSubmit =>
+      this == NgoVerificationStatus.notSubmitted ||
+      this == NgoVerificationStatus.rejected;
+}
+
 /// Donor / user model.
 ///
 /// Phase 1: local prototype only. The password is stored in plain text
@@ -31,6 +82,12 @@ class UserModel {
     this.workingArea = '',
     this.communitiesServed = '',
     this.status = AccountStatus.active,
+    this.verificationStatus = NgoVerificationStatus.notSubmitted,
+    this.verificationIsDemo = false,
+    this.contactPerson = '',
+    this.officialEmail = '',
+    this.organizationAddress = '',
+    this.serviceArea = '',
   });
 
   final String id;
@@ -58,6 +115,23 @@ class UserModel {
   /// Admin moderation status. Defaults to active.
   final AccountStatus status;
 
+  /// NGO verification (meaningful for NGO accounts only).
+  final NgoVerificationStatus verificationStatus;
+
+  /// True for seeded demo organisations whose "Verified" state is sample
+  /// data, not a real administrator review. Shown as "(demo)" wherever
+  /// the status appears, so a demo NGO is never presented as a
+  /// genuinely verified partner.
+  final bool verificationIsDemo;
+
+  /// NGO organisation profile (SRS FR-20). [workingArea] is the general
+  /// area; [organizationAddress] is the office address, shown to the NGO
+  /// itself and later to administrators, never on public cards.
+  final String contactPerson;
+  final String officialEmail;
+  final String organizationAddress;
+  final String serviceArea;
+
   UserModel copyWith({
     String? id,
     String? name,
@@ -70,6 +144,12 @@ class UserModel {
     String? workingArea,
     String? communitiesServed,
     AccountStatus? status,
+    NgoVerificationStatus? verificationStatus,
+    bool? verificationIsDemo,
+    String? contactPerson,
+    String? officialEmail,
+    String? organizationAddress,
+    String? serviceArea,
   }) {
     return UserModel(
       id: id ?? this.id,
@@ -83,6 +163,12 @@ class UserModel {
       workingArea: workingArea ?? this.workingArea,
       communitiesServed: communitiesServed ?? this.communitiesServed,
       status: status ?? this.status,
+      verificationStatus: verificationStatus ?? this.verificationStatus,
+      verificationIsDemo: verificationIsDemo ?? this.verificationIsDemo,
+      contactPerson: contactPerson ?? this.contactPerson,
+      officialEmail: officialEmail ?? this.officialEmail,
+      organizationAddress: organizationAddress ?? this.organizationAddress,
+      serviceArea: serviceArea ?? this.serviceArea,
     );
   }
 
@@ -101,6 +187,12 @@ class UserModel {
       'workingArea': workingArea,
       'communitiesServed': communitiesServed,
       'status': status.name,
+      'verificationStatus': verificationStatus.name,
+      'verificationIsDemo': verificationIsDemo,
+      'contactPerson': contactPerson,
+      'officialEmail': officialEmail,
+      'organizationAddress': organizationAddress,
+      'serviceArea': serviceArea,
     };
   }
 
@@ -119,6 +211,15 @@ class UserModel {
         (s) => s.name == map['status'],
         orElse: () => AccountStatus.active,
       ),
+      verificationStatus: NgoVerificationStatus.values.firstWhere(
+        (s) => s.name == map['verificationStatus'],
+        orElse: () => NgoVerificationStatus.notSubmitted,
+      ),
+      verificationIsDemo: map['verificationIsDemo'] as bool? ?? false,
+      contactPerson: map['contactPerson'] as String? ?? '',
+      officialEmail: map['officialEmail'] as String? ?? '',
+      organizationAddress: map['organizationAddress'] as String? ?? '',
+      serviceArea: map['serviceArea'] as String? ?? '',
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
@@ -8,12 +9,15 @@ import '../../widgets/donor/donor_components.dart' hide DeadlinePill;
 import '../../widgets/ngo/ngo_widgets.dart';
 import 'ngo_actions.dart';
 import 'ngo_request_details_screen.dart';
+import 'ngo_verification_screen.dart';
 
-/// Donation details for NGOs (SRS FR-12 / FR-13): quantity, safe-use
-/// deadline, pickup window and permitted pickup information, the
-/// NGO's own request on it (if any) and the Request Pickup action.
-/// Donor contact details are shared only after approval, on the
-/// request details screen.
+/// Donation details for NGOs (SRS FR-26, FR-29): food information,
+/// storage and packaging, allergens, photographs (when available),
+/// total / available / reserved quantities, divisibility, safe-use
+/// deadline and pickup window, the NGO's own request on it (if any) and
+/// the Request Pickup action. Only the general pickup area is shown;
+/// exact address and donor contact are shared after approval, on the
+/// request details screen (BR-15).
 class NgoDonationDetailsScreen extends StatelessWidget {
   const NgoDonationDetailsScreen({
     super.key,
@@ -39,7 +43,14 @@ class NgoDonationDetailsScreen extends StatelessWidget {
             );
           }
           final openRequest = state.myOpenRequestFor(donation.id);
-          final canRequest = donation.isEligible && openRequest == null;
+          final blocked = state.myNgoRequestBlockedReason;
+          final quantities = state.quantitiesFor(donation);
+          final info = donation.foodInfo;
+          final canRequest =
+              donation.isEligible &&
+              openRequest == null &&
+              blocked == null &&
+              quantities.availableToNgos > 0;
           final theme = Theme.of(context).textTheme;
           return Scaffold(
             appBar: AppBar(title: const Text('Donation Details')),
@@ -86,6 +97,32 @@ class NgoDonationDetailsScreen extends StatelessWidget {
                         ),
                       ),
                       NgoInfoRow(
+                        icon: Icons.inventory_outlined,
+                        label: 'Available to request',
+                        value: DonorFormat.quantity(
+                          quantities.availableToNgos,
+                          donation.unit,
+                        ),
+                      ),
+                      if (quantities.reserved + quantities.collected > 0)
+                        NgoInfoRow(
+                          icon: Icons.lock_clock_outlined,
+                          label: 'Already reserved or collected',
+                          value: DonorFormat.quantity(
+                            quantities.reserved + quantities.collected,
+                            donation.unit,
+                          ),
+                        ),
+                      NgoInfoRow(
+                        icon: donation.divisible
+                            ? Icons.call_split_rounded
+                            : Icons.inventory_2_outlined,
+                        label: 'Splitting',
+                        value: donation.divisible
+                            ? 'Can be split — you may request part of it'
+                            : 'Single lot — one NGO collects all of it',
+                      ),
+                      NgoInfoRow(
                         icon: Icons.health_and_safety_outlined,
                         label: 'Safe-use deadline',
                         value: DonorFormat.dateTime(donation.safeUseDeadline),
@@ -100,7 +137,7 @@ class NgoDonationDetailsScreen extends StatelessWidget {
                       ),
                       NgoInfoRow(
                         icon: Icons.place_outlined,
-                        label: 'Pickup location',
+                        label: 'General pickup area',
                         value: donation.pickupArea,
                       ),
                       NgoInfoRow(
@@ -114,10 +151,105 @@ class NgoDonationDetailsScreen extends StatelessWidget {
                           label: 'Donor notes',
                           value: donation.notes,
                         ),
+                      const DonorMetaLine(
+                        icon: Icons.lock_outline_rounded,
+                        text:
+                            'The exact address and donor contact are shared '
+                            'only after the donor approves your request.',
+                      ),
                     ],
                   ),
                 ),
+                const SizedBox(height: DonorSpace.xxl),
+                const DonorSectionHeader(title: 'Food information'),
+                DonorCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DonorSpace.lg,
+                    vertical: DonorSpace.xs,
+                  ),
+                  child: info == null
+                      ? const Padding(
+                          padding: EdgeInsets.symmetric(
+                            vertical: DonorSpace.md,
+                          ),
+                          child: DonorMetaLine(
+                            icon: Icons.info_outline,
+                            text:
+                                'The donor did not add food details to this '
+                                'older listing. Ask before collecting.',
+                          ),
+                        )
+                      : Column(
+                          children: [
+                            NgoInfoRow(
+                              icon: Icons.restaurant_outlined,
+                              label: 'Food type and state',
+                              value: info.foodTypeState,
+                            ),
+                            NgoInfoRow(
+                              icon: Icons.kitchen_outlined,
+                              label: 'Storage',
+                              value: info.storageMethod,
+                            ),
+                            NgoInfoRow(
+                              icon: Icons.inventory_2_outlined,
+                              label: 'Packaging',
+                              value: info.packagingCondition,
+                            ),
+                            if (info.preparedOrPackedAt != null)
+                              NgoInfoRow(
+                                icon: Icons.schedule_outlined,
+                                label: 'Prepared or packed',
+                                value: DonorFormat.dateTime(
+                                  info.preparedOrPackedAt!,
+                                ),
+                              ),
+                            NgoInfoRow(
+                              icon: Icons.list_alt_outlined,
+                              label: 'Ingredients',
+                              value: info.ingredients.isEmpty
+                                  ? 'Not provided'
+                                  : info.ingredients,
+                            ),
+                            NgoInfoRow(
+                              icon: Icons.warning_amber_rounded,
+                              label: 'Allergens',
+                              value: info.allergens.isEmpty
+                                  ? 'Not provided — ask the donor'
+                                  : info.allergens,
+                            ),
+                          ],
+                        ),
+                ),
                 const SizedBox(height: DonorSpace.lg),
+                DonorCard(
+                  shadow: false,
+                  child: DonorMetaLine(
+                    icon: Icons.photo_library_outlined,
+                    text: donation.photoRefs.isEmpty
+                        ? 'No photographs provided.'
+                        : '${donation.photoRefs.length} photograph(s) — '
+                              'viewing photos arrives with photo upload '
+                              '(DEC-19).',
+                  ),
+                ),
+                const SizedBox(height: DonorSpace.lg),
+                if (blocked != null && openRequest == null) ...[
+                  DonorNotice(
+                    tone: DonorTone.warning,
+                    icon: Icons.verified_user_outlined,
+                    title: 'Requests are locked',
+                    message: blocked,
+                    actionLabel: NgoStrings.verificationTitle,
+                    onAction: () => Navigator.push(
+                      context,
+                      DonorPageRoute(
+                        builder: (_) => NgoVerificationScreen(state: state),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: DonorSpace.lg),
+                ],
                 if (openRequest != null)
                   DonorCard(
                     onTap: () => Navigator.push(

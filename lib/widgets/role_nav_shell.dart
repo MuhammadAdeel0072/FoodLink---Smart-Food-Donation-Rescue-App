@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/strings/donor_strings.dart';
+import '../core/strings/ngo_strings.dart';
 import '../core/theme/donor_theme.dart';
 import '../screens/admin/admin_donations_screen.dart';
 import '../screens/admin/admin_more_screen.dart';
@@ -13,8 +15,8 @@ import '../screens/donor/my_donations_screen.dart';
 import '../screens/donor/pickup_requests_screen.dart';
 import '../screens/ngo/ngo_browse_donations_screen.dart';
 import '../screens/ngo/ngo_dashboard_screen.dart';
-import '../screens/ngo/ngo_history_screen.dart';
 import '../screens/ngo/ngo_my_requests_screen.dart';
+import '../screens/ngo/ngo_notifications_screen.dart';
 import '../screens/ngo/ngo_profile_screen.dart';
 import '../state/donor_state.dart';
 
@@ -52,12 +54,16 @@ class _NavTab {
     required this.label,
     required this.icon,
     required this.selectedIcon,
+    this.showsUnread = false,
   });
 
   final Widget screen;
   final String label;
   final IconData icon;
   final IconData selectedIcon;
+
+  /// Shows the unread-notification badge on the icon (SRS FR-57).
+  final bool showsUnread;
 }
 
 class _RoleNavShellState extends State<RoleNavShell> {
@@ -75,26 +81,27 @@ class _RoleNavShellState extends State<RoleNavShell> {
             selectedIcon: Icons.home,
           ),
           _NavTab(
-            screen: NgoBrowseDonationsScreen(state: state),
-            label: 'Browse',
+            screen: NgoBrowseDonationsScreen(state: state, showBack: false),
+            label: NgoStrings.navExplore,
             icon: Icons.search_outlined,
             selectedIcon: Icons.search,
           ),
           _NavTab(
             screen: NgoMyRequestsScreen(state: state),
-            label: 'My Requests',
+            label: NgoStrings.navRequests,
             icon: Icons.inbox_outlined,
             selectedIcon: Icons.inbox,
           ),
           _NavTab(
-            screen: NgoHistoryScreen(state: state),
-            label: 'History',
-            icon: Icons.history_outlined,
-            selectedIcon: Icons.history,
+            screen: NgoNotificationsScreen(state: state, showBack: false),
+            label: NgoStrings.navNotifications,
+            icon: Icons.notifications_none_rounded,
+            selectedIcon: Icons.notifications_rounded,
+            showsUnread: true,
           ),
           _NavTab(
             screen: NgoProfileScreen(state: state),
-            label: 'Profile',
+            label: NgoStrings.navProfile,
             icon: Icons.person_outlined,
             selectedIcon: Icons.person,
           ),
@@ -140,25 +147,25 @@ class _RoleNavShellState extends State<RoleNavShell> {
         return [
           _NavTab(
             screen: DonorDashboardScreen(state: state),
-            label: 'Home',
+            label: DonorStrings.navHome,
             icon: Icons.home_outlined,
             selectedIcon: Icons.home,
           ),
           _NavTab(
             screen: MyDonationsScreen(state: state),
-            label: 'My Donations',
+            label: DonorStrings.navMyDonations,
             icon: Icons.inventory_2_outlined,
             selectedIcon: Icons.inventory_2,
           ),
           _NavTab(
             screen: PickupRequestsScreen(state: state),
-            label: 'Pickup Requests',
+            label: DonorStrings.navPickupRequests,
             icon: Icons.inbox_outlined,
             selectedIcon: Icons.inbox,
           ),
           _NavTab(
             screen: DonorProfileScreen(state: state),
-            label: 'Profile',
+            label: DonorStrings.navProfile,
             icon: Icons.person_outlined,
             selectedIcon: Icons.person,
           ),
@@ -212,10 +219,15 @@ class _RoleNavShellState extends State<RoleNavShell> {
                 destinations: [
                   for (final tab in tabs)
                     NavigationDestination(
-                      icon: Icon(tab.icon, color: DonorColors.muted),
-                      selectedIcon: Icon(
-                        tab.selectedIcon,
-                        color: DonorColors.primaryDark,
+                      icon: _TabIcon(
+                        tab: tab,
+                        selected: false,
+                        state: widget.state ?? DonorState.instance,
+                      ),
+                      selectedIcon: _TabIcon(
+                        tab: tab,
+                        selected: true,
+                        state: widget.state ?? DonorState.instance,
                       ),
                       label: tab.label,
                     ),
@@ -340,14 +352,15 @@ class _DonorNavItem extends StatefulWidget {
 }
 
 class _DonorNavItemState extends State<_DonorNavItem> {
-  static const _duration = Duration(milliseconds: 260);
-  static const _curve = Curves.easeOutCubic;
+  static const _curve = DonorMotion.standardCurve;
 
   bool _hovered = false;
   bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
+    // Durations collapse to zero when the platform requests reduced motion.
+    final duration = DonorMotion.duration(context, DonorMotion.standard);
     final selected = widget.selected;
     final active = selected || _hovered || _pressed;
     final color = active ? DonorColors.primary : DonorColors.muted;
@@ -372,15 +385,15 @@ class _DonorNavItemState extends State<_DonorNavItem> {
           hoverColor: Colors.transparent,
           child: AnimatedScale(
             scale: _pressed ? 0.92 : 1,
-            duration: const Duration(milliseconds: 120),
-            curve: Curves.easeOut,
+            duration: DonorMotion.duration(context, DonorMotion.press),
+            curve: DonorMotion.easeOut,
             child: Stack(
               children: [
                 // Top indicator line for the selected destination.
                 Align(
                   alignment: Alignment.topCenter,
                   child: AnimatedContainer(
-                    duration: _duration,
+                    duration: duration,
                     curve: _curve,
                     width: selected ? 26 : 0,
                     height: 3,
@@ -397,7 +410,7 @@ class _DonorNavItemState extends State<_DonorNavItem> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       AnimatedContainer(
-                        duration: _duration,
+                        duration: duration,
                         curve: _curve,
                         width: selected ? 52 : 40,
                         height: 28,
@@ -408,10 +421,13 @@ class _DonorNavItemState extends State<_DonorNavItem> {
                         alignment: Alignment.center,
                         child: AnimatedScale(
                           scale: selected ? 1.1 : 1,
-                          duration: _duration,
-                          curve: Curves.easeOutBack,
+                          duration: duration,
+                          curve: DonorMotion.overshoot,
                           child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 200),
+                            duration: DonorMotion.duration(
+                              context,
+                              DonorMotion.fast,
+                            ),
                             transitionBuilder: (child, animation) =>
                                 ScaleTransition(
                                   scale: animation,
@@ -423,7 +439,7 @@ class _DonorNavItemState extends State<_DonorNavItem> {
                             child: TweenAnimationBuilder<Color?>(
                               key: ValueKey(selected),
                               tween: ColorTween(end: color),
-                              duration: _duration,
+                              duration: duration,
                               builder: (context, value, _) => Icon(
                                 selected ? widget.selectedIcon : widget.icon,
                                 size: 22,
@@ -435,7 +451,7 @@ class _DonorNavItemState extends State<_DonorNavItem> {
                       ),
                       const SizedBox(height: 3),
                       AnimatedDefaultTextStyle(
-                        duration: _duration,
+                        duration: duration,
                         curve: _curve,
                         style: TextStyle(
                           fontSize: 11.5,
@@ -485,14 +501,14 @@ class _CreateButtonState extends State<_CreateButton> {
   Widget build(BuildContext context) {
     final scale = _pressed ? 0.9 : (_hovered ? 1.06 : 1.0);
     return Tooltip(
-      message: 'New donation',
+      message: DonorStrings.navNewDonationTooltip,
       child: AnimatedScale(
         scale: scale,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutBack,
+        duration: DonorMotion.duration(context, DonorMotion.quick),
+        curve: DonorMotion.overshoot,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
+          duration: DonorMotion.duration(context, DonorMotion.fast),
+          curve: DonorMotion.easeOut,
           width: 56,
           height: 56,
           decoration: BoxDecoration(
@@ -522,14 +538,48 @@ class _CreateButtonState extends State<_CreateButton> {
               hoverColor: Colors.white.withValues(alpha: 0.08),
               child: AnimatedRotation(
                 turns: _pressed ? 0.25 : 0,
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOut,
+                duration: DonorMotion.duration(context, DonorMotion.fast),
+                curve: DonorMotion.easeOut,
                 child: const Icon(Icons.add, size: 28, color: Colors.white),
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Navigation icon; the Notifications tab carries a live unread badge.
+class _TabIcon extends StatelessWidget {
+  const _TabIcon({
+    required this.tab,
+    required this.selected,
+    required this.state,
+  });
+
+  final _NavTab tab;
+  final bool selected;
+  final DonorState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = Icon(
+      selected ? tab.selectedIcon : tab.icon,
+      color: selected ? DonorColors.primaryDark : DonorColors.muted,
+    );
+    if (!tab.showsUnread) return icon;
+    return ListenableBuilder(
+      listenable: state,
+      builder: (context, _) {
+        final unread = state.unreadNotificationCount;
+        return Badge(
+          isLabelVisible: unread > 0,
+          label: Text('$unread'),
+          backgroundColor: DonorColors.danger,
+          child: icon,
+        );
+      },
     );
   }
 }

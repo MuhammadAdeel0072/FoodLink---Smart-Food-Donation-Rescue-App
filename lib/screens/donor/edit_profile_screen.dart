@@ -4,7 +4,7 @@ import '../../core/theme/donor_theme.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
 
-/// Edit donor profile (SRS FR-04).
+/// Edit donor profile (SRS FR-06).
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key, DonorState? state}) : _state = state;
 

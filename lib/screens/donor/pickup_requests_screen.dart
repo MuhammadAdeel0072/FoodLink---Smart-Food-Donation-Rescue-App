@@ -8,7 +8,7 @@ import '../../widgets/donor/donor_components.dart';
 import 'donor_actions.dart';
 import 'request_details_screen.dart';
 
-/// Pickup requests received by the donor (SRS FR-09, FR-10).
+/// Pickup requests received by the donor (SRS FR-16, FR-17).
 ///
 /// Each pending request can be approved or rejected right from its card.
 /// Approval is disabled, with the reason shown, when the business rules
@@ -112,13 +112,16 @@ class _PickupRequestsScreenState extends State<PickupRequestsScreen> {
                                 ),
                                 child: DonorRequestCard(
                                   request: request,
+                                  verificationLabel: state.ngoVerificationLabel(
+                                    request.ngoId,
+                                  ),
                                   blockedReason: approvalBlockedReason(
                                     state,
                                     request,
                                   ),
                                   onTap: () => Navigator.push(
                                     context,
-                                    MaterialPageRoute(
+                                    DonorPageRoute(
                                       builder: (_) => RequestDetailsScreen(
                                         requestId: request.id,
                                         state: state,

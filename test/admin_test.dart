@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/models/donation_model.dart';
+import 'package:foodlink/models/food_info.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/repositories/local_auth_repository.dart';
@@ -13,6 +14,13 @@ import 'package:foodlink/screens/admin/admin_user_details_screen.dart';
 import 'package:foodlink/screens/admin/admin_users_screen.dart';
 import 'package:foodlink/screens/admin_dashboard.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+/// Required food information for test listings (SRS FR-12).
+const testFoodInfo = FoodInfo(
+  foodTypeState: 'Cooked, still warm',
+  storageMethod: 'Room temperature',
+  packagingCondition: 'Sealed containers',
+);
 
 /// Fresh seeded state per test, following donor_test.dart.
 /// Seeded data: 5 donations (don-1 requested, don-2 available,
@@ -99,9 +107,9 @@ void main() {
     test('Donor cannot perform Admin mutations', () {
       final state = freshState();
       state.auth.loginAsSampleDonor();
-      expect(() => state.suspendUser('ngo-1'), throwsStateError);
-      expect(() => state.activateUser('ngo-1'), throwsStateError);
-      expect(() => state.removeDonation('don-2'), throwsStateError);
+      expect(() => state.suspendUser('ngo-1', reason: 'Policy check'), throwsStateError);
+      expect(() => state.activateUser('ngo-1', reason: 'Policy check'), throwsStateError);
+      expect(() => state.removeDonation('don-2', reason: 'Policy check'), throwsStateError);
       expect(
         () => state.createAdminAccount(
           fullName: 'Sneaky Admin',
@@ -128,9 +136,9 @@ void main() {
       final state = freshState();
       state.auth.loginAsSampleNgo();
       expect(state.currentDonor?.role, 'NGO');
-      expect(() => state.suspendUser('donor-1'), throwsStateError);
-      expect(() => state.activateUser('donor-1'), throwsStateError);
-      expect(() => state.removeDonation('don-2'), throwsStateError);
+      expect(() => state.suspendUser('donor-1', reason: 'Policy check'), throwsStateError);
+      expect(() => state.activateUser('donor-1', reason: 'Policy check'), throwsStateError);
+      expect(() => state.removeDonation('don-2', reason: 'Policy check'), throwsStateError);
       expect(
         () => state.createAdminAccount(
           fullName: 'Sneaky Admin',
@@ -162,7 +170,7 @@ void main() {
       expect(state.currentDonor?.email, 'suspended@foodlink.demo');
       state.auth.logout();
       state.auth.loginAsSampleAdmin();
-      state.suspendUser(user.id);
+      state.suspendUser(user.id, reason: 'Policy check');
       expect(
         state.auth.getUserById(user.id)?.status,
         AccountStatus.suspended,
@@ -226,6 +234,9 @@ void main() {
         pickupStart: now.add(const Duration(hours: 1)),
         pickupEnd: now.add(const Duration(hours: 2)),
         pickupArea: 'F-7, Islamabad',
+        divisible: false,
+        foodInfo: testFoodInfo,
+        declarationAccepted: true,
       );
       expect(state.totalDonationCount, 6);
       expect(state.donationCountByStatus(DonationStatus.available), 2);
@@ -320,7 +331,7 @@ void main() {
 
     test('suspend an active user', () {
       final state = adminState();
-      state.suspendUser('ngo-1');
+      state.suspendUser('ngo-1', reason: 'Policy check');
       expect(
         state.auth.getUserById('ngo-1')?.status,
         AccountStatus.suspended,
@@ -332,12 +343,12 @@ void main() {
 
     test('activate a suspended user', () {
       final state = adminState();
-      state.suspendUser('ngo-1');
+      state.suspendUser('ngo-1', reason: 'Policy check');
       expect(
         state.auth.getUserById('ngo-1')?.status,
         AccountStatus.suspended,
       );
-      state.activateUser('ngo-1');
+      state.activateUser('ngo-1', reason: 'Policy check');
       expect(
         state.auth.getUserById('ngo-1')?.status,
         AccountStatus.active,
@@ -349,7 +360,7 @@ void main() {
     test('cannot suspend own account', () {
       final state = adminState();
       expect(
-        () => state.suspendUser('admin-1'),
+        () => state.suspendUser('admin-1', reason: 'Policy check'),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -377,7 +388,7 @@ void main() {
         email: 'admin2@foodlink.demo',
         password: 'AdminPass1',
       );
-      state.suspendUser('admin-1');
+      state.suspendUser('admin-1', reason: 'Policy check');
       expect(
         state.auth.getUserById('admin-1')?.status,
         AccountStatus.suspended,
@@ -388,15 +399,15 @@ void main() {
     test('cannot suspend an already-suspended user or activate an active one',
         () {
       final state = adminState();
-      state.suspendUser('ngo-1');
-      expect(() => state.suspendUser('ngo-1'), throwsStateError);
-      expect(() => state.activateUser('donor-1'), throwsStateError);
-      expect(() => state.activateUser('admin-1'), throwsStateError);
+      state.suspendUser('ngo-1', reason: 'Policy check');
+      expect(() => state.suspendUser('ngo-1', reason: 'Policy check'), throwsStateError);
+      expect(() => state.activateUser('donor-1', reason: 'Policy check'), throwsStateError);
+      expect(() => state.activateUser('admin-1', reason: 'Policy check'), throwsStateError);
     });
 
     test('suspended donor cannot create a donation (in-flight gate)', () {
       final state = adminState();
-      state.suspendUser('donor-1');
+      state.suspendUser('donor-1', reason: 'Policy check');
       // A second state sharing the same auth repo, unseeded: the
       // suspended donor is signed in without going through login
       // (loginAsSampleDonor does not check suspension), so the
@@ -415,6 +426,9 @@ void main() {
           pickupStart: now.add(const Duration(hours: 1)),
           pickupEnd: now.add(const Duration(hours: 2)),
           pickupArea: 'F-7',
+          divisible: false,
+          foodInfo: testFoodInfo,
+          declarationAccepted: true,
         ),
         throwsA(
           isA<StateError>().having(
@@ -471,7 +485,7 @@ void main() {
 
     test('remove an eligible Available donation', () {
       final state = adminState();
-      state.removeDonation('don-2');
+      state.removeDonation('don-2', reason: 'Policy check');
       final removed = state.donationRepository.getById('don-2');
       expect(removed, isNotNull);
       expect(removed!.status, DonationStatus.removed);
@@ -497,7 +511,7 @@ void main() {
 
     test('remove a Requested donation cancels its pending requests', () {
       final state = adminState();
-      state.removeDonation('don-1');
+      state.removeDonation('don-1', reason: 'Policy check');
       expect(
         state.donationRepository.getById('don-1')?.status,
         DonationStatus.removed,
@@ -516,17 +530,17 @@ void main() {
 
     test('cannot remove Reserved, Delivered or Cancelled donations', () {
       final state = adminState();
-      expect(() => state.removeDonation('don-3'), throwsStateError);
+      expect(() => state.removeDonation('don-3', reason: 'Policy check'), throwsStateError);
       expect(
         state.donationRepository.getById('don-3')?.status,
         DonationStatus.reserved,
       );
-      expect(() => state.removeDonation('don-4'), throwsStateError);
+      expect(() => state.removeDonation('don-4', reason: 'Policy check'), throwsStateError);
       expect(
         state.donationRepository.getById('don-4')?.status,
         DonationStatus.delivered,
       );
-      expect(() => state.removeDonation('don-5'), throwsStateError);
+      expect(() => state.removeDonation('don-5', reason: 'Policy check'), throwsStateError);
       expect(
         state.donationRepository.getById('don-5')?.status,
         DonationStatus.cancelled,
@@ -536,8 +550,8 @@ void main() {
 
     test('cannot remove a donation twice', () {
       final state = adminState();
-      state.removeDonation('don-2');
-      expect(() => state.removeDonation('don-2'), throwsStateError);
+      state.removeDonation('don-2', reason: 'Policy check');
+      expect(() => state.removeDonation('don-2', reason: 'Policy check'), throwsStateError);
       expect(
         state.donationRepository.getById('don-2')?.status,
         DonationStatus.removed,

@@ -1,9 +1,15 @@
-/// One entry in a donation's history (SRS FR-11).
+/// One entry in a donation's history (SRS FR-19, FR-39).
 ///
 /// Event types used in Phase 1: created, requestReceived,
 /// requestApproved, requestRejected, requestCancelled, donationCollected,
 /// donationDelivered, donationCancelled, donationUpdated,
-/// donationRemoved, profileUpdated.
+/// donationRemoved, profileUpdated, pickupConfirmed, pickupUpdated,
+/// pickupCancelled, donationExpired, rescheduleProposed,
+/// rescheduleAccepted, rescheduleDeclined, noShowReported.
+///
+/// [actorName], [fromStatus], [toStatus] and [reason] record who made a
+/// change, the transition and why (FR-39). They are optional so older
+/// entries and events without a status change stay valid.
 class DonationHistoryModel {
   const DonationHistoryModel({
     required this.id,
@@ -12,6 +18,11 @@ class DonationHistoryModel {
     required this.eventType,
     required this.description,
     required this.timestamp,
+    this.actorName = '',
+    this.fromStatus = '',
+    this.toStatus = '',
+    this.reason = '',
+    this.requestId = '',
   });
 
   final String id;
@@ -20,6 +31,17 @@ class DonationHistoryModel {
   final String eventType;
   final String description;
   final DateTime timestamp;
+  final String actorName;
+  final String fromStatus;
+  final String toStatus;
+  final String reason;
+
+  /// The pickup request the event belongs to, when there is one. Lets
+  /// each request show its own chronological timeline (SRS FR-39, FR-53).
+  final String requestId;
+
+  bool get hasTransition =>
+      fromStatus.isNotEmpty && toStatus.isNotEmpty && fromStatus != toStatus;
 
   String get eventLabel {
     switch (eventType) {
@@ -45,6 +67,30 @@ class DonationHistoryModel {
         return 'Donation removed by admin';
       case 'profileUpdated':
         return 'Profile updated';
+      case 'pickupConfirmed':
+        return 'Pickup confirmed';
+      case 'pickupUpdated':
+        return 'Pickup details updated';
+      case 'pickupCancelled':
+        return 'Approved pickup cancelled';
+      case 'donationExpired':
+        return 'Donation expired';
+      case 'rescheduleProposed':
+        return 'New pickup time proposed';
+      case 'rescheduleAccepted':
+        return 'New pickup time accepted';
+      case 'rescheduleDeclined':
+        return 'New pickup time declined';
+      case 'noShowReported':
+        return 'No-show reported';
+      case 'requestSubmitted':
+        return 'Request submitted';
+      case 'collectionRefused':
+        return 'Food not accepted at collection';
+      case 'verificationSubmitted':
+        return 'Verification submitted';
+      case 'verificationReviewed':
+        return 'Verification reviewed';
       default:
         return 'Activity';
     }
@@ -58,6 +104,11 @@ class DonationHistoryModel {
       'eventType': eventType,
       'description': description,
       'timestamp': timestamp.millisecondsSinceEpoch,
+      'actorName': actorName,
+      'fromStatus': fromStatus,
+      'toStatus': toStatus,
+      'reason': reason,
+      'requestId': requestId,
     };
   }
 
@@ -73,6 +124,10 @@ class DonationHistoryModel {
       eventType: map['eventType'] as String? ?? '',
       description: map['description'] as String? ?? '',
       timestamp: timestamp,
+      actorName: map['actorName'] as String? ?? '',
+      fromStatus: map['fromStatus'] as String? ?? '',
+      toStatus: map['toStatus'] as String? ?? '',
+      reason: map['reason'] as String? ?? '',
     );
   }
 }

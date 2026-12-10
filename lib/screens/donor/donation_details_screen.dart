@@ -1,18 +1,23 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_cards.dart';
 import '../../widgets/donor/donor_components.dart';
+import 'approved_pickup_card.dart';
 import 'donation_history_screen.dart';
 import 'donor_actions.dart';
 import 'request_details_screen.dart';
 
-/// Donation details (SRS FR-07): full information, where the donation is
-/// in its journey, the pickup requests received for it, its own status
-/// history, and the donor actions permitted for its current status.
+/// Donation details (SRS FR-14): full information including food details
+/// (FR-12) and divisibility (FR-11), total / reserved / collected
+/// quantities (FR-34), where the donation is in its journey, the approved
+/// pickup and its coordination (FR-18, FR-45), the pickup requests
+/// received, its status history (FR-19), and the donor actions permitted
+/// for its current status (FR-15).
 class DonationDetailsScreen extends StatelessWidget {
   const DonationDetailsScreen({
     super.key,
@@ -46,13 +51,16 @@ class DonationDetailsScreen extends StatelessWidget {
             );
           }
           final requests = state.requestsFor(donation.id);
-          final editable = donation.status.isEditable;
+          final editable = state.canEditOrCancel(donation);
           final history = state.sortedHistory
               .where((h) => h.donationId == donation.id)
               .toList();
           final closedOut =
               donation.status == DonationStatus.cancelled ||
               donation.status == DonationStatus.removed;
+          final allocations = state.activeAllocations(donation.id);
+          final quantities = state.quantitiesFor(donation);
+          final info = donation.foodInfo;
 
           return Scaffold(
             appBar: AppBar(title: const Text('Donation Details')),
@@ -93,18 +101,22 @@ class DonationDetailsScreen extends StatelessWidget {
                   DonorSpace.xxxl,
                 ),
                 children: [
-                  _Summary(donation: donation),
+                  _Summary(
+                    donation: donation,
+                    partialStage: state.partialStageLabel(donation),
+                  ),
                   const SizedBox(height: DonorSpace.lg),
                   if (donation.isExpired)
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: DonorSpace.lg),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: DonorSpace.lg),
                       child: DonorNotice(
                         tone: DonorTone.danger,
                         title: 'Expired',
-                        message:
-                            'This donation is past its safe-use deadline. It '
-                            'is hidden from NGOs and can no longer be '
-                            'approved for pickup.',
+                        message: donation.expiredAt != null
+                            ? DonorStrings.expiredClosedNotice
+                            : 'This donation is past its safe-use deadline. '
+                                  'It is hidden from NGOs and can no longer '
+                                  'be approved for pickup.',
                       ),
                     ),
                   if (closedOut)
@@ -114,8 +126,12 @@ class DonationDetailsScreen extends StatelessWidget {
                           : DonorTone.neutral,
                       icon: DonorStatusStyle.donation(donation.status).icon,
                       title: donation.status.label,
-                      message: DonorStatusStyle.donation(donation.status)
-                          .description,
+                      message: donation.cancellationReason.isEmpty
+                          ? DonorStatusStyle.donation(donation.status)
+                                .description
+                          : '${DonorStatusStyle.donation(donation.status).description}\n'
+                                '${DonorStrings.cancellationReasonRow}: '
+                                '${donation.cancellationReason}',
                     )
                   else
                     DonorCard(child: DonationProgress(status: donation.status)),
@@ -124,10 +140,37 @@ class DonationDetailsScreen extends StatelessWidget {
                     DonorNotice(
                       tone: DonorTone.neutral,
                       message:
-                          'Editing and cancelling are locked because this '
-                          'donation is ${donation.status.label}.',
+                          donation.status.isEditable && allocations.isNotEmpty
+                          ? DonorStrings.editLockedReserved
+                          : DonorStrings.editLockedStatus(
+                              donation.status.label,
+                            ),
                     ),
                   ],
+                  if (allocations.isNotEmpty) ...[
+                    const SizedBox(height: DonorSpace.xxl),
+                    DonorSectionHeader(
+                      title: donation.divisible
+                          ? DonorStrings.allocationsTitle
+                          : DonorStrings.pickupSectionTitle,
+                      subtitle: donation.divisible
+                          ? DonorStrings.allocationsSubtitle(allocations.length)
+                          : null,
+                      badge: donation.divisible ? allocations.length : null,
+                    ),
+                    for (final allocation in allocations)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
+                        child: ApprovedPickupCard(
+                          state: state,
+                          request: allocation,
+                          donation: donation,
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(title: DonorStrings.quantitiesTitle),
+                  _QuantitiesCard(quantities: quantities, unit: donation.unit),
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: 'Details'),
                   DonorCard(
@@ -146,6 +189,17 @@ class DonationDetailsScreen extends StatelessWidget {
                           ),
                         ),
                         DonorInfoRow(
+                          icon: donation.divisible
+                              ? Icons.call_split_rounded
+                              : Icons.inventory_2_outlined,
+                          label: DonorStrings.collectionLabel,
+                          value: donation.divisible
+                              ? '${DonorStrings.divisibleYes} — '
+                                    '${DonorStrings.divisibleYesHint}'
+                              : '${DonorStrings.divisibleNo} — '
+                                    '${DonorStrings.divisibleNoHint}',
+                        ),
+                        DonorInfoRow(
                           icon: Icons.event_available_outlined,
                           label: 'Safe-use deadline',
                           value: DonorFormat.dateTime(donation.safeUseDeadline),
@@ -160,7 +214,7 @@ class DonationDetailsScreen extends StatelessWidget {
                         ),
                         DonorInfoRow(
                           icon: Icons.place_outlined,
-                          label: 'Pickup area',
+                          label: DonorStrings.pickupAreaLabel,
                           value: donation.pickupArea,
                         ),
                         if (donation.notes.isNotEmpty)
@@ -177,6 +231,63 @@ class DonationDetailsScreen extends StatelessWidget {
                       ],
                     ),
                   ),
+                  if (info != null) ...[
+                    const SizedBox(height: DonorSpace.xxl),
+                    const DonorSectionHeader(
+                      title: DonorStrings.foodDetailsTitle,
+                    ),
+                    DonorCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: DonorSpace.lg,
+                        vertical: DonorSpace.sm,
+                      ),
+                      child: Column(
+                        children: [
+                          DonorInfoRow(
+                            icon: Icons.soup_kitchen_outlined,
+                            label: DonorStrings.foodTypeRow,
+                            value: info.foodTypeState,
+                          ),
+                          DonorInfoRow(
+                            icon: Icons.kitchen_outlined,
+                            label: DonorStrings.storageRow,
+                            value: info.storageMethod,
+                          ),
+                          DonorInfoRow(
+                            icon: Icons.takeout_dining_outlined,
+                            label: DonorStrings.packagingRow,
+                            value: info.packagingCondition,
+                          ),
+                          if (info.preparedOrPackedAt != null)
+                            DonorInfoRow(
+                              icon: Icons.more_time_rounded,
+                              label: DonorStrings.preparedRow,
+                              value: DonorFormat.dateTime(
+                                info.preparedOrPackedAt!,
+                              ),
+                            ),
+                          if (info.ingredients.isNotEmpty)
+                            DonorInfoRow(
+                              icon: Icons.list_alt_rounded,
+                              label: DonorStrings.ingredientsRow,
+                              value: info.ingredients,
+                            ),
+                          if (info.allergens.isNotEmpty)
+                            DonorInfoRow(
+                              icon: Icons.warning_amber_rounded,
+                              label: DonorStrings.allergensRow,
+                              value: info.allergens,
+                            ),
+                          if (donation.declarationAccepted)
+                            const DonorInfoRow(
+                              icon: Icons.verified_user_outlined,
+                              label: DonorStrings.declarationRow,
+                              value: DonorStrings.declarationAccepted,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: DonorSpace.xxl),
                   DonorSectionHeader(
                     title: 'Pickup Requests',
@@ -198,10 +309,13 @@ class DonationDetailsScreen extends StatelessWidget {
                         child: DonorRequestCard(
                           request: request,
                           showDonation: false,
+                          verificationLabel: state.ngoVerificationLabel(
+                            request.ngoId,
+                          ),
                           blockedReason: approvalBlockedReason(state, request),
                           onTap: () => Navigator.push(
                             context,
-                            MaterialPageRoute(
+                            DonorPageRoute(
                               builder: (_) => RequestDetailsScreen(
                                 requestId: request.id,
                                 state: state,
@@ -243,9 +357,12 @@ class DonationDetailsScreen extends StatelessWidget {
 }
 
 class _Summary extends StatelessWidget {
-  const _Summary({required this.donation});
+  const _Summary({required this.donation, this.partialStage});
 
   final DonationModel donation;
+
+  /// "Partially reserved" / "Partially collected" for divisible donations.
+  final String? partialStage;
 
   @override
   Widget build(BuildContext context) {
@@ -265,7 +382,23 @@ class _Summary extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    DonorStatusChip.donation(donation.status),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        DonorStatusChip.donation(donation.status),
+                        if (partialStage != null)
+                          DonorStatusChip(
+                            style: DonorStatusStyle(
+                              label: partialStage!,
+                              foreground: DonorColors.accentInk,
+                              background: DonorColors.accentSoft,
+                              icon: Icons.pie_chart_outline_rounded,
+                              description: '',
+                            ),
+                          ),
+                      ],
+                    ),
                     const SizedBox(height: 8),
                     Text(donation.foodName, style: theme.headlineSmall),
                     const SizedBox(height: 4),
@@ -315,6 +448,75 @@ class _Summary extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Total / reserved / collected / still-open quantities (SRS FR-14,
+/// FR-34). Each tile has a text label, so meaning never relies on colour.
+class _QuantitiesCard extends StatelessWidget {
+  const _QuantitiesCard({required this.quantities, required this.unit});
+
+  final DonationQuantities quantities;
+  final String unit;
+
+  @override
+  Widget build(BuildContext context) {
+    final tiles = [
+      (DonorStrings.quantityTotal, quantities.total, DonorColors.ink),
+      (
+        DonorStrings.quantityOpen,
+        quantities.availableToNgos,
+        DonorColors.primary,
+      ),
+      (
+        DonorStrings.quantityReserved,
+        quantities.reserved,
+        DonorColors.accentInk,
+      ),
+      (DonorStrings.quantityCollected, quantities.collected, DonorColors.teal),
+      (DonorStrings.quantityRequested, quantities.requested, DonorColors.muted),
+    ];
+    return DonorCard(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final columns = constraints.maxWidth < 320 ? 2 : 3;
+          final width =
+              (constraints.maxWidth - (columns - 1) * DonorSpace.sm) / columns;
+          return Wrap(
+            spacing: DonorSpace.sm,
+            runSpacing: DonorSpace.md,
+            children: [
+              for (final (label, value, color) in tiles)
+                SizedBox(
+                  width: width,
+                  child: Semantics(
+                    label: '$label: ${DonorFormat.quantity(value, unit)}',
+                    excludeSemantics: true,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          DonorFormat.quantity(value, unit),
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: color,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          label,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }

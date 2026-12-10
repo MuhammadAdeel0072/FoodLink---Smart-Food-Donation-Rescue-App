@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../core/utils/validators.dart';
@@ -44,7 +45,9 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
     super.initState();
     final donation = _donation;
     _quantityController = TextEditingController(
-      text: donation == null ? '' : _quantityText(donation.quantity),
+      text: donation == null
+          ? ''
+          : _quantityText(_state.remainingQuantity(donation)),
     );
     if (donation != null) {
       _pickupTime = _defaultPickupTime(donation);
@@ -160,6 +163,24 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
   @override
   Widget build(BuildContext context) {
     final donation = _donation;
+    final blocked = _state.myNgoRequestBlockedReason;
+    if (blocked != null) {
+      return DonorTheme(
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Request Pickup')),
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(32),
+              child: DonorEmptyState(
+                icon: Icons.verified_user_outlined,
+                title: 'Requests are locked',
+                message: blocked,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     if (donation == null || !donation.isEligible) {
       return DonorTheme(
         child: Scaffold(
@@ -182,6 +203,8 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
         (pickup.isBefore(donation.pickupStart) ||
             pickup.isAfter(donation.pickupEnd));
     final theme = Theme.of(context).textTheme;
+    final available = _state.remainingQuantity(donation);
+    final typed = double.tryParse(_quantityController.text.trim());
     return DonorTheme(
       child: Scaffold(
         appBar: AppBar(title: const Text('Request Pickup')),
@@ -209,10 +232,7 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
                     const SizedBox(height: DonorSpace.sm),
                     NgoInfoRow(
                       label: 'Available quantity',
-                      value: DonorFormat.quantity(
-                        donation.quantity,
-                        donation.unit,
-                      ),
+                      value: DonorFormat.quantity(available, donation.unit),
                     ),
                     NgoInfoRow(
                       label: 'Donor pickup window',
@@ -229,9 +249,11 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
                 ),
               ),
               const SizedBox(height: DonorSpace.xxl),
-              const DonorSectionHeader(
+              DonorSectionHeader(
                 title: 'Your request',
-                subtitle: 'The donor approves one NGO per donation',
+                subtitle: donation.divisible
+                    ? 'Can be split — request only what you can use'
+                    : 'Single lot — the donor approves one NGO for all of it',
               ),
               TextFormField(
                 controller: _quantityController,
@@ -242,13 +264,14 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
                   labelText: 'Quantity needed',
                   suffixText: donation.unit,
                   helperText:
-                      'Up to ${DonorFormat.quantity(donation.quantity, donation.unit)}',
+                      'Up to ${DonorFormat.quantity(available, donation.unit)}',
                 ),
+                onChanged: (_) => setState(() {}),
                 validator: (value) {
                   final base = Validators.validatePositiveFiniteNumber(value);
                   if (base != null) return base;
-                  if (double.parse(value!.trim()) > donation.quantity) {
-                    return 'Cannot exceed ${DonorFormat.quantity(donation.quantity, donation.unit)}.';
+                  if (double.parse(value!.trim()) > available) {
+                    return 'Cannot exceed ${DonorFormat.quantity(available, donation.unit)}.';
                   }
                   return null;
                 },
@@ -296,6 +319,22 @@ class _NgoRequestPickupScreenState extends State<NgoRequestPickupScreen> {
                 textCapitalization: TextCapitalization.sentences,
               ),
               const SizedBox(height: DonorSpace.sm),
+              DonorSectionHeader(title: NgoStrings.reviewTitle),
+              DonorCard(
+                color: DonorColors.primarySoft,
+                shadow: false,
+                child: Text(
+                  typed == null || typed <= 0 || pickup == null
+                      ? 'Enter a quantity and choose a pickup time.'
+                      : 'You will ask for ${DonorFormat.quantity(typed, donation.unit)} '
+                            'of ${donation.foodName}, pickup around '
+                            '${DonorFormat.dateTime(pickup)}. Nothing is '
+                            'reserved until the donor approves; you can '
+                            'cancel while it is pending.',
+                  style: theme.bodyMedium,
+                ),
+              ),
+              const SizedBox(height: DonorSpace.lg),
               const FoodSafetyCard(compact: true),
               const SizedBox(height: DonorSpace.xxl),
               SizedBox(

@@ -11,6 +11,12 @@ SRS §14 (TC-01…TC-24, release acceptance), NFR-02…NFR-11. Working guide:
 | `flutter analyze --no-pub lib test` | 0 errors, 0 warnings, 37 infos (30 `prefer_initializing_formals`, 7 `deprecated_member_use`) |
 | `flutter analyze --no-pub` (whole repo) | 99 issues: the extra 61 errors + 1 warning all come from untracked `legacy/` (DEC-11) |
 
+After the all-roles prototype work (2026-12-10, uncommitted on `main`): **249 passed**,
+0 failed; analyzer still 0 errors, 0 warnings, 37 infos (all pre-existing). New suites:
+`ngo_workflow_test.dart`, `admin_workflow_test.dart`, `guest_admin_ui_test.dart`
+(role boundaries for Guest/Donor/NGO/Admin, verification, moderation, issues, audit,
+reports, privacy, cross-role workflow, layout at 320/360 px with 1.3× text).
+
 Regression rule: no change may reduce the passing count or add analyzer issues in `lib/`
 or `test/`.
 

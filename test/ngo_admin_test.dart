@@ -5,6 +5,7 @@ import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/screens/admin_dashboard.dart';
 import 'package:foodlink/state/donor_state.dart';
+import 'package:foodlink/widgets/admin_stat_card.dart';
 
 DonorState freshState() => DonorState();
 
@@ -396,7 +397,20 @@ void main() {
       expect(find.text('Donations'), findsOneWidget);
       expect(find.text('5'), findsOneWidget);
       expect(find.text('Pending'), findsWidgets);
-      expect(find.text('2'), findsOneWidget);
+      // '2' is the pending-request count and, since the Platform
+      // section was added, also the computed active-listing count
+      // (don-1 and don-2). Both are pinned exactly.
+      expect(find.text('2'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Active listings'),
+            matching: find.byType(AdminStatCard),
+          ),
+          matching: find.text('2'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Collected'), findsOneWidget);
       expect(find.text('1'), findsWidgets);
       expect(find.text('Removed'), findsOneWidget);

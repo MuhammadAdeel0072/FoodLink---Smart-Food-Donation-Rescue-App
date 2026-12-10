@@ -1,0 +1,655 @@
+part of 'donor_state.dart';
+
+/// NGO organisation profile, verification, collection refusal, issue
+/// reports and NGO dashboard queries (SRS FR-20 – FR-25, FR-49, FR-53,
+/// FR-60). Lives in a `part` of [DonorState] so it shares the same
+/// repositories, history, notifications and private guards; there is
+/// still exactly one state object for Donor, NGO and Admin.
+///
+/// Phase 1 only: every rule here is enforced in memory. In the Firebase
+/// phase the same checks move into Cloud Functions
+/// (`submitNGOVerification`, `reviewNGOVerification`, `confirmCollection`,
+/// `recordDistribution`) and security rules.
+extension NgoWorkflow on DonorState {
+  // ------------------------------------------------------------------
+  // Organisation profile — SRS FR-20
+  // ------------------------------------------------------------------
+
+  /// The eight organisation-profile fields with whether each is filled.
+  List<(String, bool)> ngoProfileChecklist(UserModel ngo) => [
+    ('Organisation name', ngo.name.trim().isNotEmpty),
+    ('Contact person', ngo.contactPerson.trim().isNotEmpty),
+    ('Official email', ngo.officialEmail.trim().isNotEmpty),
+    ('Phone number', ngo.phone.trim().isNotEmpty),
+    ('Organisation address', ngo.organizationAddress.trim().isNotEmpty),
+    ('General area', ngo.workingArea.trim().isNotEmpty),
+    ('Service area', ngo.serviceArea.trim().isNotEmpty),
+    ('Organisation description', ngo.ngoDescription.trim().isNotEmpty),
+  ];
+
+  /// Share of the organisation profile that is filled in, 0 – 1.
+  double ngoProfileCompletion(UserModel ngo) {
+    final items = ngoProfileChecklist(ngo);
+    return items.where((i) => i.$2).length / items.length;
+  }
+
+  /// Whether every field verification needs is present (FR-20, FR-21).
+  bool isNgoProfileComplete(UserModel ngo) =>
+      ngoProfileChecklist(ngo).every((i) => i.$2);
+
+  /// Saves the signed-in NGO's organisation profile (SRS FR-20). Every
+  /// field is required and validated here, not only in the form.
+  UserModel updateNgoOrganizationProfile({
+    required String name,
+    required String contactPerson,
+    required String officialEmail,
+    required String phone,
+    required String address,
+    required String generalArea,
+    required String serviceArea,
+    required String description,
+    String communitiesServed = '',
+  }) {
+    final ngo = _requireNgo();
+    String need(String value, String label, {int max = 120}) {
+      final v = value.trim();
+      if (v.isEmpty) throw ArgumentError('Please enter the $label.');
+      if (v.length > max) {
+        throw ArgumentError('The $label must be $max characters or fewer.');
+      }
+      return v;
+    }
+
+    final cleanName = need(name, 'organisation name', max: 80);
+    final cleanPerson = need(contactPerson, 'contact person', max: 80);
+    final cleanEmail = need(officialEmail, 'official email');
+    if (!InMemoryLocalAuthRepository.isValidEmail(cleanEmail)) {
+      throw ArgumentError('Please enter a valid official email.');
+    }
+    final phoneError = Validators.validatePhoneNumber(phone);
+    if (phoneError != null) throw ArgumentError(phoneError);
+    final updated = ngo.copyWith(
+      name: cleanName,
+      contactPerson: cleanPerson,
+      officialEmail: cleanEmail,
+      phone: phone.trim(),
+      organizationAddress: need(address, 'organisation address', max: 200),
+      workingArea: need(generalArea, 'general area', max: 80),
+      serviceArea: need(serviceArea, 'service area', max: 200),
+      ngoDescription: need(description, 'organisation description', max: 300),
+      communitiesServed: communitiesServed.trim(),
+    );
+    auth.updateUser(updated);
+    _addHistory(
+      donationId: '',
+      donationName: updated.name,
+      eventType: 'profileUpdated',
+      description: 'NGO organisation profile updated.',
+    );
+    _changed();
+    return updated;
+  }
+
+  // ------------------------------------------------------------------
+  // Verification — SRS FR-21 – FR-25, BR-04
+  // ------------------------------------------------------------------
+
+  /// Why [ngo] may not make live pickup requests, or null when it may
+  /// (SRS FR-24, BR-04): the account must be active and verified.
+  String? ngoRequestBlockedReason(UserModel ngo) {
+    if (ngo.status != AccountStatus.active) {
+      return 'Your account is suspended.';
+    }
+    switch (ngo.verificationStatus) {
+      case NgoVerificationStatus.verified:
+        return null;
+      case NgoVerificationStatus.notSubmitted:
+        return 'Only verified NGOs can request donations. Submit your '
+            'verification information first.';
+      case NgoVerificationStatus.pending:
+        return 'Only verified NGOs can request donations. Your '
+            'verification is waiting for administrator review.';
+      case NgoVerificationStatus.rejected:
+        return 'Only verified NGOs can request donations. Your '
+            'verification was not approved; you can correct it and '
+            'resubmit.';
+      case NgoVerificationStatus.suspended:
+        return 'Your NGO verification is suspended, so you cannot request '
+            'donations.';
+    }
+  }
+
+  /// The signed-in NGO's request block, or null when it may request.
+  String? get myNgoRequestBlockedReason {
+    final user = currentDonor;
+    if (user == null || user.role != 'NGO') return null;
+    return ngoRequestBlockedReason(user);
+  }
+
+  /// An NGO's verification record (private, NFR-03): only that NGO and
+  /// administrators may read it. Anyone else gets null.
+  NgoVerificationRecord? verificationFor(String ngoId) {
+    final user = currentDonor;
+    if (user == null) return null;
+    if (user.role != 'Admin' && user.id != ngoId) return null;
+    return _verifications[ngoId];
+  }
+
+  NgoVerificationRecord? get myVerification {
+    final user = currentDonor;
+    return user == null ? null : _verifications[user.id];
+  }
+
+  /// Saves verification information without submitting it (Draft), so
+  /// the NGO does not lose its input. Allowed only while the NGO may
+  /// submit (Draft or Rejected).
+  NgoVerificationRecord saveVerificationDraft({
+    String registrationNumber = '',
+    String registeringAuthority = '',
+    String yearEstablished = '',
+    String notes = '',
+    List<VerificationDocument> documents = const <VerificationDocument>[],
+  }) {
+    final ngo = _requireNgo();
+    if (!ngo.verificationStatus.canSubmit) {
+      throw StateError(
+        'Verification information cannot be changed while it is '
+        '${ngo.verificationStatus.label.toLowerCase()}.',
+      );
+    }
+    final record =
+        (_verifications[ngo.id] ?? NgoVerificationRecord(ngoId: ngo.id))
+            .copyWith(
+              registrationNumber: registrationNumber.trim(),
+              registeringAuthority: registeringAuthority.trim(),
+              yearEstablished: yearEstablished.trim(),
+              notes: notes.trim(),
+              documents: List<VerificationDocument>.unmodifiable(documents),
+            );
+    _verifications[ngo.id] = record;
+    _changed();
+    return record;
+  }
+
+  /// Submits verification information for administrator review (SRS
+  /// FR-21). Draft or Rejected → Pending review. The NGO can never set
+  /// itself Verified (FR-04, TC-02): only [reviewNgoVerification] can.
+  NgoVerificationRecord submitVerification({
+    required String registrationNumber,
+    required String registeringAuthority,
+    String yearEstablished = '',
+    String notes = '',
+    required List<VerificationDocument> documents,
+  }) {
+    final ngo = _requireNgo();
+    if (!ngo.verificationStatus.canSubmit) {
+      throw StateError(
+        ngo.verificationStatus == NgoVerificationStatus.pending
+            ? 'Your verification is already waiting for review.'
+            : 'Verification cannot be submitted while it is '
+                  '${ngo.verificationStatus.label.toLowerCase()}.',
+      );
+    }
+    if (!isNgoProfileComplete(ngo)) {
+      throw StateError(
+        'Complete your organisation profile before submitting verification.',
+      );
+    }
+    final reg = registrationNumber.trim();
+    if (reg.length < 3 || reg.length > 40) {
+      throw ArgumentError(
+        'Enter the registration number (3 to 40 characters).',
+      );
+    }
+    final authority = registeringAuthority.trim();
+    if (authority.isEmpty || authority.length > 120) {
+      throw ArgumentError('Enter the authority the NGO is registered with.');
+    }
+    final year = yearEstablished.trim();
+    if (year.isNotEmpty) {
+      final value = int.tryParse(year);
+      if (value == null || value < 1900 || value > DateTime.now().year) {
+        throw ArgumentError('Enter a valid year established.');
+      }
+    }
+    final note = notes.trim();
+    if (note.length > 500) {
+      throw ArgumentError('Notes must be 500 characters or fewer.');
+    }
+    if (!documents.any(
+      (d) => d.type == VerificationDocumentType.registrationCertificate,
+    )) {
+      throw ArgumentError('Attach the registration certificate.');
+    }
+    if (documents.length > 5) {
+      throw ArgumentError('Attach at most 5 documents.');
+    }
+    final previous = _verifications[ngo.id];
+    final record = NgoVerificationRecord(
+      ngoId: ngo.id,
+      registrationNumber: reg,
+      registeringAuthority: authority,
+      yearEstablished: year,
+      notes: note,
+      documents: List<VerificationDocument>.unmodifiable(documents),
+      submittedAt: DateTime.now(),
+      submissionCount: (previous?.submissionCount ?? 0) + 1,
+      // The last decision stays visible until the next review.
+      reviewedAt: previous?.reviewedAt,
+      reviewerName: previous?.reviewerName ?? '',
+      decisionReason: previous?.decisionReason ?? '',
+    );
+    _verifications[ngo.id] = record;
+    final from = ngo.verificationStatus;
+    auth.updateUser(
+      ngo.copyWith(
+        verificationStatus: NgoVerificationStatus.pending,
+        verificationIsDemo: false,
+      ),
+    );
+    _addHistory(
+      donationId: '',
+      donationName: ngo.name,
+      eventType: 'verificationSubmitted',
+      description: record.submissionCount > 1
+          ? 'Verification resubmitted for review.'
+          : 'Verification submitted for review.',
+      fromStatus: from.label,
+      toStatus: NgoVerificationStatus.pending.label,
+      accountId: ngo.id,
+      auditTarget: AuditTargetType.verification,
+    );
+    // FR-59: no document names or registration data in the text.
+    _notifyAdmins(
+      type: 'verificationSubmitted',
+      title: 'NGO verification to review',
+      body: '${ngo.name} submitted verification information.',
+    );
+    _changed();
+    return record;
+  }
+
+  /// Administrator decision on an NGO's verification (SRS FR-23). Used
+  /// by tests now and by the Admin verification queue in the Admin
+  /// phase. Pending → Verified / Rejected; Verified → Suspended;
+  /// Suspended → Verified. Rejection and suspension need a reason; the
+  /// reviewer and time are recorded (BR-16).
+  void reviewNgoVerification(
+    String ngoId, {
+    required NgoVerificationStatus decision,
+    String reason = '',
+  }) {
+    _requireAdmin();
+    _requireNotSuspended();
+    final ngo = userById(ngoId);
+    if (ngo == null || ngo.role != 'NGO') {
+      throw StateError('NGO not found.');
+    }
+    final from = ngo.verificationStatus;
+    final allowed = switch ((from, decision)) {
+      (NgoVerificationStatus.pending, NgoVerificationStatus.verified) => true,
+      (NgoVerificationStatus.pending, NgoVerificationStatus.rejected) => true,
+      (NgoVerificationStatus.verified, NgoVerificationStatus.suspended) => true,
+      (NgoVerificationStatus.suspended, NgoVerificationStatus.verified) => true,
+      _ => false,
+    };
+    if (!allowed) {
+      throw StateError(
+        'A ${from.label.toLowerCase()} verification cannot be changed to '
+        '${decision.label.toLowerCase()}.',
+      );
+    }
+    final why = reason.trim();
+    if ((decision == NgoVerificationStatus.rejected ||
+            decision == NgoVerificationStatus.suspended) &&
+        why.isEmpty) {
+      throw ArgumentError('Please give a reason for this decision.');
+    }
+    if (why.length > DonorState.maxReasonLength) {
+      throw ArgumentError(
+        'The reason must be ${DonorState.maxReasonLength} characters or fewer.',
+      );
+    }
+    final admin = currentDonor!;
+    _verifications[ngoId] =
+        (_verifications[ngoId] ?? NgoVerificationRecord(ngoId: ngoId)).copyWith(
+          reviewedAt: DateTime.now(),
+          reviewerName: admin.name,
+          decisionReason: why,
+        );
+    auth.updateUser(
+      ngo.copyWith(verificationStatus: decision, verificationIsDemo: false),
+    );
+    _addHistory(
+      donationId: '',
+      donationName: ngo.name,
+      eventType: 'verificationReviewed',
+      description:
+          'Verification ${decision.label.toLowerCase()} by ${admin.name}.',
+      fromStatus: from.label,
+      toStatus: decision.label,
+      reason: why,
+      accountId: ngoId,
+      auditTarget: AuditTargetType.verification,
+    );
+    final (title, body) = switch (decision) {
+      NgoVerificationStatus.verified => (
+        'Verification approved',
+        'Your organisation is verified. You can now request donations.',
+      ),
+      NgoVerificationStatus.rejected => (
+        'Verification not approved',
+        'Open Verification to see the reason and resubmit.',
+      ),
+      _ => ('Verification suspended', 'Open Verification to see the reason.'),
+    };
+    _notify(
+      recipientId: ngoId,
+      type: 'verificationDecision',
+      title: title,
+      body: body,
+    );
+    _changed();
+  }
+
+  // ------------------------------------------------------------------
+  // Food refused at collection — SRS FR-49
+  // ------------------------------------------------------------------
+
+  /// The approved NGO records that it did not accept the food at
+  /// collection, with a reason. The allocation is closed (nothing
+  /// collected, nothing distributed) and the donor is notified. When
+  /// every approved NGO refused, the listing closes (interim, DEC-12).
+  void refuseAtCollection(
+    String requestId, {
+    required CollectionRejectionReason reason,
+    String note = '',
+  }) {
+    final ngo = _requireNgo();
+    final request = _requireOwnRequest(ngo, requestId);
+    final donation = donationRepository.getById(request.donationId);
+    if (donation == null) {
+      throw StateError('The donation for this request was not found.');
+    }
+    _requireCoordinatable(request, donation);
+    final text = note.trim();
+    if (reason == CollectionRejectionReason.other && text.isEmpty) {
+      throw ArgumentError('Please describe the issue.');
+    }
+    if (text.length > DonorState.maxReasonLength) {
+      throw ArgumentError(
+        'The note must be ${DonorState.maxReasonLength} characters or fewer.',
+      );
+    }
+    requestRepository.update(
+      request.copyWith(
+        collectionRejection: CollectionRejection(
+          reason: reason,
+          recordedAt: DateTime.now(),
+          note: text,
+        ),
+        collectedQuantity: 0,
+        clearRescheduleProposal: true,
+      ),
+    );
+    _syncDonationStatus(donation.id);
+    final after = donationRepository.getById(donation.id)!;
+    _addHistory(
+      requestId: request.id,
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'collectionRefused',
+      description: '${ngo.name} did not accept the food at collection.',
+      fromStatus: partialStageLabel(donation) ?? donation.status.label,
+      toStatus: partialStageLabel(after) ?? after.status.label,
+      reason: text.isEmpty ? reason.label : '${reason.label}: $text',
+    );
+    _notify(
+      recipientId: donation.donorId,
+      type: 'collectionRefused',
+      title: 'Food not accepted at collection',
+      body:
+          '${ngo.name} did not accept “${donation.foodName}” at collection '
+          '(${reason.label}).',
+      donationId: donation.id,
+      requestId: request.id,
+    );
+    _notifyAdmins(
+      type: 'collectionRefused',
+      title: 'Food refused at collection',
+      body:
+          '${ngo.name} did not accept “${donation.foodName}” at collection '
+          '(${reason.label}).',
+      donationId: donation.id,
+      requestId: request.id,
+    );
+    _changed();
+  }
+
+  // ------------------------------------------------------------------
+  // Issue reports — SRS FR-60
+  // ------------------------------------------------------------------
+
+  /// Reports an issue (donor or NGO). Donation and transaction issues
+  /// must name a donation / request the reporter took part in.
+  IssueReportModel submitIssueReport({
+    required IssueCategory category,
+    required String description,
+    String donationId = '',
+    String requestId = '',
+  }) {
+    _requireNotSuspended();
+    final user = currentDonor;
+    if (user == null || (user.role != 'NGO' && user.role != 'Donor')) {
+      throw StateError('Please sign in as a donor or NGO to report an issue.');
+    }
+    final text = description.trim();
+    if (text.length < 10) {
+      throw ArgumentError(
+        'Please describe the issue (at least 10 characters).',
+      );
+    }
+    if (text.length > 1000) {
+      throw ArgumentError('The description must be 1000 characters or fewer.');
+    }
+    var relatedDonation = donationId.trim();
+    final relatedRequest = requestId.trim();
+    if (category == IssueCategory.transaction && relatedRequest.isEmpty) {
+      throw ArgumentError('Choose the pickup this issue is about.');
+    }
+    if (category == IssueCategory.donation &&
+        relatedDonation.isEmpty &&
+        relatedRequest.isEmpty) {
+      throw ArgumentError('Choose the donation this issue is about.');
+    }
+    if (relatedRequest.isNotEmpty) {
+      final r = requestRepository.getById(relatedRequest);
+      final d = r == null ? null : donationRepository.getById(r.donationId);
+      final mine =
+          r != null &&
+          (r.ngoId == user.id || (d != null && d.donorId == user.id));
+      if (!mine) {
+        throw StateError('You can only report pickups you took part in.');
+      }
+      relatedDonation = r.donationId;
+    }
+    final donation = relatedDonation.isEmpty
+        ? null
+        : donationRepository.getById(relatedDonation);
+    if (relatedDonation.isNotEmpty && donation == null) {
+      throw StateError('Donation not found.');
+    }
+    final report = IssueReportModel(
+      id: _nextId('issue'),
+      reporterId: user.id,
+      reporterName: user.name,
+      reporterRole: user.role,
+      category: category,
+      description: text,
+      createdAt: DateTime.now(),
+      relatedDonationId: relatedDonation,
+      relatedRequestId: relatedRequest,
+      relatedLabel: donation?.foodName ?? '',
+    );
+    _issueReports.add(report);
+    _audit(
+      action: 'issueReported',
+      targetType: AuditTargetType.issue,
+      targetId: report.id,
+      targetLabel: report.relatedLabel.isEmpty
+          ? category.label
+          : report.relatedLabel,
+      toState: IssueStatus.open.label,
+    );
+    _notifyAdmins(
+      type: 'issueReported',
+      title: 'New issue report',
+      body: '${user.name} reported a ${category.label.toLowerCase()}.',
+      donationId: relatedDonation,
+      requestId: relatedRequest,
+    );
+    _changed();
+    return report;
+  }
+
+  /// The signed-in user's own reports, newest first.
+  List<IssueReportModel> get myIssueReports {
+    final user = currentDonor;
+    if (user == null) return const <IssueReportModel>[];
+    return _issueReports.where((r) => r.reporterId == user.id).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  /// All reports, newest first. Administrators only.
+  List<IssueReportModel> get allIssueReports => adminIssues();
+
+  // ------------------------------------------------------------------
+  // NGO dashboard, pickups and history queries
+  // ------------------------------------------------------------------
+
+  /// Approved, not yet collected pickups of the signed-in NGO, soonest
+  /// first (confirmed time, else the proposed time).
+  List<PickupRequestModel> get ngoUpcomingPickups {
+    final list = myNgoRequests
+        .where((r) => requestStage(r) == NgoRequestStage.approved)
+        .toList();
+    DateTime at(PickupRequestModel r) =>
+        r.confirmedPickupTime ?? r.proposedPickupTime;
+    list.sort((a, b) => at(a).compareTo(at(b)));
+    return list;
+  }
+
+  /// Collected allocations still waiting for a distribution record.
+  List<PickupRequestModel> get ngoAwaitingDistribution => myNgoRequests
+      .where((r) => requestStage(r) == NgoRequestStage.collected)
+      .toList();
+
+  /// Donor proposals for a new pickup time waiting for this NGO.
+  List<PickupRequestModel> get ngoRescheduleProposalsToAnswer => myNgoRequests
+      .where(
+        (r) =>
+            canCoordinatePickup(r) &&
+            r.rescheduleProposal?.proposedByRole == 'Donor',
+      )
+      .toList();
+
+  int get ngoExpiredCount => myNgoRequests
+      .where((r) => requestStage(r) == NgoRequestStage.expired)
+      .length;
+
+  int get ngoNotCollectedCount => myNgoRequests
+      .where((r) => requestStage(r) == NgoRequestStage.notCollected)
+      .length;
+
+  /// Aggregate impact of the signed-in NGO (SRS FR-52, BR-18): number of
+  /// completed collections and distributions, approximate people served
+  /// and distributed quantity per unit.
+  NgoImpact get ngoImpact {
+    var collections = 0;
+    var distributions = 0;
+    var people = 0;
+    final byUnit = <String, double>{};
+    for (final r in myNgoRequests) {
+      if (r.status != PickupRequestStatus.approved || r.isRefusedAtCollection) {
+        continue;
+      }
+      final d = donationRepository.getById(r.donationId);
+      if (d == null) continue;
+      if (isAllocationCollected(r, d)) collections++;
+      if (isAllocationDelivered(r, d)) {
+        distributions++;
+        people += r.beneficiaryCount ?? 0;
+        final qty =
+            r.distributedQuantity ?? r.collectedQuantity ?? r.requestedQuantity;
+        byUnit[r.unit] = (byUnit[r.unit] ?? 0) + qty;
+      }
+    }
+    return NgoImpact(
+      collections: collections,
+      distributions: distributions,
+      peopleServed: people,
+      distributedByUnit: byUnit,
+    );
+  }
+
+  /// Events on one request, oldest first (SRS FR-39, FR-53).
+  List<DonationHistoryModel> requestTimeline(String requestId) {
+    final list = _history.where((h) => h.requestId == requestId).toList()
+      ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    return list;
+  }
+
+  /// Recent events on the signed-in NGO's requests, newest first.
+  List<DonationHistoryModel> ngoRecentActivity({int limit = 5}) {
+    final ids = myNgoRequests.map((r) => r.id).toSet();
+    final list = _history.where((h) => ids.contains(h.requestId)).toList()
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    return list.take(limit).toList();
+  }
+
+  /// The signed-in NGO's requests in a final state (FR-53), optionally
+  /// limited to [stage] and to activity within [since].
+  List<PickupRequestModel> ngoHistory({
+    NgoRequestStage? stage,
+    Duration? since,
+    DateTime? now,
+  }) {
+    final cutoff = since == null
+        ? null
+        : (now ?? DateTime.now()).subtract(since);
+    return ngoPastRequests.where((r) {
+      if (stage != null && requestStage(r) != stage) return false;
+      if (cutoff != null && lastActivityAt(r).isBefore(cutoff)) return false;
+      return true;
+    }).toList();
+  }
+
+  /// Latest recorded time on a request.
+  DateTime lastActivityAt(PickupRequestModel r) {
+    final times = <DateTime>[
+      r.createdAt,
+      ?r.collectedAt,
+      ?r.deliveredAt,
+      ?r.expiredAt,
+      ?r.collectionRejection?.recordedAt,
+      for (final h in requestTimeline(r.id)) h.timestamp,
+    ];
+    return times.reduce((a, b) => a.isAfter(b) ? a : b);
+  }
+}
+
+/// Aggregate NGO impact figures (SRS FR-52, BR-18). No beneficiary
+/// identities are stored, only counts.
+class NgoImpact {
+  const NgoImpact({
+    required this.collections,
+    required this.distributions,
+    required this.peopleServed,
+    required this.distributedByUnit,
+  });
+
+  final int collections;
+  final int distributions;
+  final int peopleServed;
+  final Map<String, double> distributedByUnit;
+}

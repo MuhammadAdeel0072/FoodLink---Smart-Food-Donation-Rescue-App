@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/donor_strings.dart';
+import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../add_donation_screen.dart';
 import 'edit_donation_screen.dart';
+import 'pickup_coordination_screen.dart';
 
 /// Shared Donor action flows.
 ///
@@ -17,10 +20,10 @@ import 'edit_donation_screen.dart';
 Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
   final confirmed = await showDonorConfirmDialog(
     context,
-    title: 'Log out?',
-    message: 'You will be signed out of your donor account.',
-    confirmLabel: 'Log Out',
-    cancelLabel: 'Stay signed in',
+    title: DonorStrings.logoutTitle,
+    message: DonorStrings.logoutMessage,
+    confirmLabel: DonorStrings.logoutConfirm,
+    cancelLabel: DonorStrings.logoutCancel,
     icon: Icons.logout_rounded,
   );
   if (!confirmed || !context.mounted) return;
@@ -32,10 +35,10 @@ Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
 Future<void> openAddDonation(BuildContext context, DonorState state) async {
   final created = await Navigator.push<bool>(
     context,
-    MaterialPageRoute(builder: (_) => AddDonationScreen(state: state)),
+    DonorPageRoute(builder: (_) => AddDonationScreen(state: state)),
   );
   if (created == true && context.mounted) {
-    showDonorSnack(context, 'Donation created.');
+    showDonorSnack(context, DonorStrings.donationCreated);
   }
 }
 
@@ -47,16 +50,17 @@ Future<void> openEditDonation(
 ) async {
   final updated = await Navigator.push<bool>(
     context,
-    MaterialPageRoute(
+    DonorPageRoute(
       builder: (_) => EditDonationScreen(donationId: donationId, state: state),
     ),
   );
   if (updated == true && context.mounted) {
-    showDonorSnack(context, 'Donation updated.');
+    showDonorSnack(context, DonorStrings.donationUpdated);
   }
 }
 
-/// Confirms, then cancels a donation (and its pending requests).
+/// Asks for a reason (SRS BR-13), then cancels a donation and its
+/// pending requests.
 Future<void> confirmCancelDonation(
   BuildContext context,
   DonorState state,
@@ -66,29 +70,29 @@ Future<void> confirmCancelDonation(
       .requestsFor(donation.id)
       .where((r) => r.status == PickupRequestStatus.pending)
       .length;
-  final pendingText = pending == 0
-      ? ''
-      : pending == 1
-      ? ' Its 1 pending request will also be cancelled.'
-      : ' Its $pending pending requests will also be cancelled.';
-  final confirmed = await showDonorConfirmDialog(
+  final reason = await showDonorReasonDialog(
     context,
-    title: 'Cancel this donation?',
-    message:
-        '“${donation.foodName}” will be removed from NGO listings.'
-        '$pendingText This can’t be undone.',
-    confirmLabel: 'Cancel Donation',
-    cancelLabel: 'Keep donation',
-    destructive: true,
+    title: DonorStrings.cancelDonationTitle,
+    message: DonorStrings.cancelDonationMessage(donation.foodName, pending),
+    confirmLabel: DonorStrings.cancelDonationConfirm,
+    cancelLabel: DonorStrings.cancelDonationKeep,
+    fieldLabel: DonorStrings.cancelDonationReasonLabel,
+    hint: DonorStrings.reasonHint,
+    reasonRequired: true,
+    missingReasonText: DonorStrings.reasonMissing,
+    suggestions: DonorStrings.cancelDonationReasonSuggestions,
   );
-  if (!confirmed || !context.mounted) return;
+  if (reason == null || !context.mounted) return;
   try {
-    state.cancelDonation(donation.id);
+    state.cancelDonation(donation.id, reason: reason);
     if (!context.mounted) return;
-    showDonorSnack(context, '“${donation.foodName}” cancelled.');
+    showDonorSnack(context, DonorStrings.donationCancelled(donation.foodName));
   } on StateError catch (e) {
     if (!context.mounted) return;
     showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, '${e.message}', error: true);
   }
 }
 
@@ -100,30 +104,43 @@ String? approvalBlockedReason(DonorState state, PickupRequestModel request) {
   if (request.status != PickupRequestStatus.pending) return null;
   final donation = state.donationRepository.getById(request.donationId);
   if (donation == null) {
-    return 'The donation for this request no longer exists.';
+    return DonorStrings.approvalBlockedMissingDonation;
   }
-  final hasApproved = state
-      .requestsFor(donation.id)
-      .any((r) => r.isActiveApproved);
-  if (hasApproved) {
-    return 'Another NGO is already approved for this donation. '
-        'You can still reject this request.';
+  final active = state.activeAllocations(donation.id);
+  if (!donation.divisible && active.isNotEmpty) {
+    return DonorStrings.approvalBlockedAlreadyApproved;
   }
   switch (donation.status) {
     case DonationStatus.reserved:
+      return donation.divisible
+          ? DonorStrings.approvalBlockedFullyReserved
+          : DonorStrings.approvalBlockedStatus(donation.status.label);
     case DonationStatus.collected:
     case DonationStatus.delivered:
     case DonationStatus.cancelled:
     case DonationStatus.removed:
-      return 'This donation is ${donation.status.label} and can no longer '
-          'be approved.';
+      return DonorStrings.approvalBlockedStatus(donation.status.label);
     case DonationStatus.available:
     case DonationStatus.requested:
       break;
   }
   if (donation.isExpired) {
-    return 'This donation is past its safe-use deadline and cannot be '
-        'approved.';
+    return DonorStrings.approvalBlockedExpired;
+  }
+  if (active.any((r) => r.ngoId == request.ngoId)) {
+    return DonorStrings.approvalBlockedSameNgo;
+  }
+  final requester = state.userById(request.ngoId);
+  if (requester != null && state.ngoRequestBlockedReason(requester) != null) {
+    return DonorStrings.approvalBlockedUnverified;
+  }
+  final remaining = state.remainingQuantity(donation);
+  if (request.requestedQuantity > remaining) {
+    return active.isEmpty
+        ? DonorStrings.approvalBlockedQuantity
+        : DonorStrings.approvalBlockedRemaining(
+            DonorFormat.quantity(remaining, donation.unit),
+          );
   }
   return null;
 }
@@ -135,64 +152,225 @@ void approveRequestNow(
   DonorState state,
   PickupRequestModel request,
 ) {
+  final donation = state.donationRepository.getById(request.donationId);
   try {
     state.approveRequest(request.id);
     showDonorSnack(
       context,
-      'Request approved for ${request.ngoName}. Donation is now Reserved.',
+      donation != null && donation.divisible
+          ? DonorStrings.requestApprovedSplit(
+              request.ngoName,
+              DonorFormat.quantity(request.requestedQuantity, request.unit),
+            )
+          : DonorStrings.requestApproved(request.ngoName),
     );
   } on StateError catch (e) {
     showDonorSnack(context, e.message, error: true);
   }
 }
 
-/// Confirms, then approves a request.
+/// Confirms, then approves a request. For a divisible donation the
+/// dialog says how much stays open to other NGOs (SRS FR-36).
 Future<void> confirmApproveRequest(
   BuildContext context,
   DonorState state,
   PickupRequestModel request,
 ) async {
   final donation = state.donationRepository.getById(request.donationId);
+  final foodName = donation?.foodName ?? request.donationName;
+  final String message;
+  if (donation != null && donation.divisible) {
+    final after = state.remainingQuantity(donation) - request.requestedQuantity;
+    message = DonorStrings.approveMessageSplit(
+      DonorFormat.quantity(request.requestedQuantity, request.unit),
+      foodName,
+      request.ngoName,
+      DonorFormat.quantity(after < 0 ? 0 : after, request.unit),
+    );
+  } else {
+    message = DonorStrings.approveMessage(foodName, request.ngoName);
+  }
   final confirmed = await showDonorConfirmDialog(
     context,
-    title: 'Approve this request?',
-    message:
-        '“${donation?.foodName ?? request.donationName}” will be reserved '
-        'for ${request.ngoName}. Other pending requests can still be '
-        'rejected.',
-    confirmLabel: 'Approve',
-    cancelLabel: 'Not now',
+    title: DonorStrings.approveTitle,
+    message: message,
+    confirmLabel: DonorStrings.approveConfirm,
+    cancelLabel: DonorStrings.approveCancel,
     icon: Icons.check_circle_outline,
   );
   if (!confirmed || !context.mounted) return;
   approveRequestNow(context, state, request);
 }
 
-/// Confirms, then rejects a request.
+/// Confirms, then rejects a request with an optional reason (SRS FR-17).
 Future<void> confirmRejectRequest(
   BuildContext context,
   DonorState state,
   PickupRequestModel request,
 ) async {
-  final confirmed = await showDonorConfirmDialog(
+  final reason = await showDonorReasonDialog(
     context,
-    title: 'Reject this request?',
-    message:
-        'The request from ${request.ngoName} for '
-        '“${request.donationName}” will be marked as rejected. '
-        'They will see this in their requests.',
-    confirmLabel: 'Reject',
-    cancelLabel: 'Keep request',
-    destructive: true,
+    title: DonorStrings.rejectTitle,
+    message: DonorStrings.rejectMessage(request.ngoName, request.donationName),
+    confirmLabel: DonorStrings.rejectConfirm,
+    cancelLabel: DonorStrings.rejectCancel,
+    fieldLabel: DonorStrings.rejectReasonLabel,
+    hint: DonorStrings.reasonHint,
+    reasonRequired: false,
+    missingReasonText: DonorStrings.reasonMissing,
+    suggestions: DonorStrings.rejectReasonSuggestions,
     icon: Icons.cancel_outlined,
   );
-  if (!confirmed || !context.mounted) return;
+  if (reason == null || !context.mounted) return;
   try {
-    state.rejectRequest(request.id);
+    state.rejectRequest(request.id, reason: reason);
     if (!context.mounted) return;
-    showDonorSnack(context, 'Request from ${request.ngoName} rejected.');
+    showDonorSnack(context, DonorStrings.requestRejected(request.ngoName));
   } on StateError catch (e) {
     if (!context.mounted) return;
     showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, '${e.message}', error: true);
+  }
+}
+
+/// Opens the pickup-coordination form for an approved request (SRS
+/// FR-18) and confirms the result.
+Future<void> openPickupCoordination(
+  BuildContext context,
+  DonorState state,
+  PickupRequestModel request,
+) async {
+  final wasConfirmed = request.isPickupConfirmed;
+  final saved = await Navigator.push<bool>(
+    context,
+    DonorPageRoute(
+      builder: (_) =>
+          PickupCoordinationScreen(requestId: request.id, state: state),
+    ),
+  );
+  if (saved == true && context.mounted) {
+    showDonorSnack(
+      context,
+      wasConfirmed
+          ? DonorStrings.pickupUpdated(request.ngoName)
+          : DonorStrings.pickupConfirmed(request.ngoName),
+    );
+  }
+}
+
+/// Asks for a reason, then cancels an approved pickup (SRS FR-45, BR-13).
+Future<void> confirmCancelApprovedPickup(
+  BuildContext context,
+  DonorState state,
+  PickupRequestModel request,
+) async {
+  final reason = await showDonorReasonDialog(
+    context,
+    title: DonorStrings.cancelPickupTitle,
+    message: DonorStrings.cancelPickupMessage(
+      request.ngoName,
+      request.donationName,
+    ),
+    confirmLabel: DonorStrings.cancelPickupConfirm,
+    cancelLabel: DonorStrings.cancelPickupKeep,
+    fieldLabel: DonorStrings.reasonRequiredLabel,
+    hint: DonorStrings.reasonHint,
+    reasonRequired: true,
+    missingReasonText: DonorStrings.reasonMissing,
+    suggestions: DonorStrings.cancelPickupReasonSuggestions,
+    icon: Icons.event_busy_outlined,
+  );
+  if (reason == null || !context.mounted) return;
+  try {
+    state.cancelApprovedPickup(request.id, reason: reason);
+    if (!context.mounted) return;
+    showDonorSnack(context, DonorStrings.pickupCancelled(request.ngoName));
+  } on StateError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, '${e.message}', error: true);
+  }
+}
+
+/// Accepts a new pickup time proposed by the NGO (SRS FR-47).
+void acceptReschedule(
+  BuildContext context,
+  DonorState state,
+  PickupRequestModel request,
+) {
+  try {
+    state.respondToReschedule(request.id, accept: true);
+    showDonorSnack(context, DonorStrings.rescheduleAccepted);
+  } on StateError catch (e) {
+    showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    showDonorSnack(context, '${e.message}', error: true);
+  }
+}
+
+/// Declines a proposed pickup time with an optional reason (SRS FR-47).
+Future<void> confirmDeclineReschedule(
+  BuildContext context,
+  DonorState state,
+  PickupRequestModel request,
+) async {
+  final reason = await showDonorReasonDialog(
+    context,
+    title: DonorStrings.rescheduleDeclineTitle,
+    message: DonorStrings.rescheduleDeclineMessage(request.ngoName),
+    confirmLabel: DonorStrings.rescheduleDecline,
+    cancelLabel: DonorStrings.rescheduleKeep,
+    fieldLabel: DonorStrings.rescheduleDeclineReasonLabel,
+    hint: DonorStrings.reasonHint,
+    reasonRequired: false,
+    missingReasonText: DonorStrings.reasonMissing,
+    icon: Icons.event_busy_outlined,
+  );
+  if (reason == null || !context.mounted) return;
+  try {
+    state.respondToReschedule(request.id, accept: false, reason: reason);
+    if (!context.mounted) return;
+    showDonorSnack(context, DonorStrings.rescheduleDeclined);
+  } on StateError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, '${e.message}', error: true);
+  }
+}
+
+/// Reports a no-show after the scheduled pickup time (SRS FR-46).
+Future<void> confirmReportNoShow(
+  BuildContext context,
+  DonorState state,
+  PickupRequestModel request,
+) async {
+  final notes = await showDonorReasonDialog(
+    context,
+    title: DonorStrings.noShowTitle,
+    message: DonorStrings.noShowMessage(request.ngoName),
+    confirmLabel: DonorStrings.noShowConfirm,
+    cancelLabel: DonorStrings.rescheduleKeep,
+    fieldLabel: DonorStrings.noShowNotesLabel,
+    reasonRequired: false,
+    missingReasonText: DonorStrings.reasonMissing,
+    icon: Icons.person_off_outlined,
+  );
+  if (notes == null || !context.mounted) return;
+  try {
+    state.reportNoShow(request.id, notes: notes);
+    if (!context.mounted) return;
+    showDonorSnack(context, DonorStrings.noShowReported);
+  } on StateError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, '${e.message}', error: true);
   }
 }

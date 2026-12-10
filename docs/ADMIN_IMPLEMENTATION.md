@@ -1,5 +1,33 @@
 # FoodLink — Admin Module Implementation Report
 
+## Update 2026-12-10 — SRS v2.0 administrator module (on `main`, uncommitted)
+
+Everything below this section is the original report and uses SRS **v1.0** IDs.
+This update uses **v2.0** IDs. It is still the in-memory Phase 1 prototype:
+no Firebase, no server-side authorization, no persistence.
+
+| Area | SRS v2.0 | Where |
+|---|---|---|
+| Suspend / reactivate with **mandatory reason**, audited, user notified | FR-07, FR-66 | `DonorState.suspendUser/activateUser(reason:)`, `admin/admin_user_details_screen.dart` |
+| NGO verification queue, review (profile, registration details, selected documents, latest decision, history), approve / reject / suspend / reinstate with reason | FR-23, FR-64, FR-65, TC-19 | `state/admin_workflow.dart`, `admin/admin_verification_screens.dart` |
+| Listing moderation: hide for review / restore / remove, each with a reason; related reports; audit history | FR-62, FR-67, TC-20 | `hideDonation`, `restoreDonation`, `removeDonation(reason:)`, `admin/admin_donation_details_screen.dart` |
+| Transaction oversight: outcome records, no-show, refusal, cancellation reason, derived "Disputed", audit history (private pickup instructions deliberately hidden, BR-15) | FR-64 | `admin/admin_request_details_screen.dart` |
+| Issues & complaints: queue with status/category filters and search, details, internal notes, start review, resolve / dismiss with text; reporter notified and sees the outcome | FR-61, FR-67 | `admin/admin_issue_screens.dart` |
+| Reports & impact with period filter (7 / 30 days / all): quantities per unit, collections, distributions, people served, expiries, cancellations, participation, issues, disputes | FR-54, FR-69 | `platformReport`, `admin/admin_insight_screens.dart` |
+| Audit log: append-only, admin-only read, filters and search | FR-68, BR-16, NFR-10 | `models/audit_log_model.dart`, `AdminAuditLogScreen` |
+| Admin notifications: verification submitted, new issue, no-show, refusal at collection; unread badge; mark read; opens the related record | FR-55, FR-57 | `_notifyAdmins`, `AdminNotificationsScreen` |
+| Dashboard: Needs attention, Platform tiles, Recent activity | FR-69 | `admin_dashboard.dart` |
+
+Limits that remain: the audit log is in memory and not tamper-proof; admin
+provisioning is pending (DEC-06, DEC-10); verification documents are not
+uploaded (DEC-19); nothing is enforced by Firestore/Storage rules or Cloud
+Functions yet. Tests: `test/admin_workflow_test.dart`,
+`test/guest_admin_ui_test.dart`, plus the original `test/admin_test.dart`
+(admin action calls now pass a reason, as FR-07/FR-62/FR-66 require).
+
+---
+
+
 **Branch:** `feature/complete-admin-module` (from `main` @ `4622385`)
 **Status:** Implemented in this workspace. **Not verified by execution** — no test
 was run (see §6). Nothing on `main` was changed; this branch is for review.

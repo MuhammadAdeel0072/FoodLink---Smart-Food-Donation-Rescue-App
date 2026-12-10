@@ -1,17 +1,21 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_cards.dart';
 import '../../widgets/donor/donor_components.dart';
+import 'approved_pickup_card.dart';
 import 'donation_details_screen.dart';
 import 'donor_actions.dart';
 
-/// Request details (SRS FR-09, FR-10): complete request and donation
-/// information, with approve / reject (each confirmed) for pending
-/// requests.
+/// Request details (SRS FR-16, FR-17, FR-18): complete request and
+/// donation information, approve / reject (each confirmed, rejection with
+/// an optional reason) for pending requests, the decision reason for
+/// closed requests, and pickup coordination once approved. The NGO
+/// verification badge (FR-16) waits on NGO verification (FR-20..FR-25).
 class RequestDetailsScreen extends StatelessWidget {
   const RequestDetailsScreen({
     super.key,
@@ -92,6 +96,20 @@ class RequestDetailsScreen extends StatelessWidget {
                   DonorSpace.xxxl,
                 ),
                 children: [
+                  // SRS §6.4: disputed pickups stay visible to both
+                  // participants until an administrator resolves them.
+                  if (state.isDisputed(request)) ...[
+                    const DonorNotice(
+                      tone: DonorTone.warning,
+                      icon: Icons.report_gmailerrorred,
+                      title: 'Disputed',
+                      message:
+                          'An issue report about this pickup is open. It '
+                          'stays visible to you, the NGO and administrators '
+                          'until an administrator resolves it.',
+                    ),
+                    const SizedBox(height: DonorSpace.lg),
+                  ],
                   DonorCard(
                     padding: const EdgeInsets.all(DonorSpace.xl),
                     child: Column(
@@ -114,6 +132,8 @@ class RequestDetailsScreen extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
+                                    '${state.ngoVerificationLabel(request.ngoId) ?? ''}'
+                                    '${state.ngoVerificationLabel(request.ngoId) == null ? '' : ' · '}'
                                     'Sent ${DonorFormat.relative(request.createdAt)}',
                                     style: theme.bodySmall,
                                   ),
@@ -130,6 +150,28 @@ class RequestDetailsScreen extends StatelessWidget {
                   if (pending && blocked != null) ...[
                     const SizedBox(height: DonorSpace.md),
                     DonorNotice(tone: DonorTone.neutral, message: blocked),
+                  ],
+                  if (request.decisionReason.isNotEmpty) ...[
+                    const SizedBox(height: DonorSpace.md),
+                    DonorNotice(
+                      tone: DonorTone.neutral,
+                      icon: Icons.chat_outlined,
+                      title: DonorStrings.decisionReasonRow,
+                      message: request.decisionReason,
+                    ),
+                  ],
+                  if (request.status == PickupRequestStatus.approved &&
+                      donation != null) ...[
+                    const SizedBox(height: DonorSpace.xxl),
+                    const DonorSectionHeader(
+                      title: DonorStrings.pickupSectionTitle,
+                    ),
+                    ApprovedPickupCard(
+                      state: state,
+                      request: request,
+                      donation: donation,
+                      showNgo: false,
+                    ),
                   ],
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: 'Request'),
@@ -186,7 +228,7 @@ class RequestDetailsScreen extends StatelessWidget {
                       donation: donation,
                       onTap: () => Navigator.push(
                         context,
-                        MaterialPageRoute(
+                        DonorPageRoute(
                           builder: (_) => DonationDetailsScreen(
                             donationId: donation.id,
                             state: state,

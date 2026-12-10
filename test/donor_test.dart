@@ -1,11 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/models/donation_model.dart';
+import 'package:foodlink/models/food_info.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/screens/donor/donor_dashboard_screen.dart';
 import 'package:foodlink/screens/donor/my_donations_screen.dart';
 import 'package:foodlink/screens/donor/pickup_requests_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+/// Required food information for test listings (SRS FR-12).
+const testFoodInfo = FoodInfo(
+  foodTypeState: 'Cooked, still warm',
+  storageMethod: 'Room temperature',
+  packagingCondition: 'Sealed containers',
+);
 
 DonorState freshState() => DonorState();
 
@@ -84,7 +92,7 @@ void main() {
     });
   });
 
-  group('Donation creation and validation (FR-06)', () {
+  group('Donation creation and validation (FR-10, BR-01)', () {
     test('creating a donation adds it and updates history', () {
       final state = freshState();
       final before = state.totalDonations;
@@ -98,6 +106,9 @@ void main() {
         pickupStart: now.add(const Duration(hours: 1)),
         pickupEnd: now.add(const Duration(hours: 2)),
         pickupArea: 'F-7, Islamabad',
+        divisible: false,
+        foodInfo: testFoodInfo,
+        declarationAccepted: true,
       );
       expect(donation.status, DonationStatus.available);
       expect(state.totalDonations, before + 1);
@@ -122,6 +133,9 @@ void main() {
           pickupStart: now,
           pickupEnd: now.add(const Duration(hours: 1)),
           pickupArea: 'F-7',
+          divisible: false,
+          foodInfo: testFoodInfo,
+          declarationAccepted: true,
         ),
         throwsArgumentError,
       );
@@ -135,6 +149,9 @@ void main() {
           pickupStart: now,
           pickupEnd: now.add(const Duration(hours: 1)),
           pickupArea: 'F-7',
+          divisible: false,
+          foodInfo: testFoodInfo,
+          declarationAccepted: true,
         ),
         throwsArgumentError,
       );
@@ -148,13 +165,16 @@ void main() {
           pickupStart: now.add(const Duration(hours: 2)),
           pickupEnd: now.add(const Duration(hours: 1)),
           pickupArea: 'F-7',
+          divisible: false,
+          foodInfo: testFoodInfo,
+          declarationAccepted: true,
         ),
         throwsArgumentError,
       );
     });
   });
 
-  group('Edit and cancel with status restrictions (FR-08)', () {
+  group('Edit and cancel with status restrictions (FR-15)', () {
     test('an available donation can be edited', () {
       final state = freshState();
       final donation = state.myDonations.firstWhere(
@@ -196,14 +216,20 @@ void main() {
         ),
         throwsStateError,
       );
-      expect(() => state.cancelDonation(donation.id), throwsStateError);
+      expect(
+        () => state.cancelDonation(
+          donation.id,
+          reason: 'Food no longer available',
+        ),
+        throwsStateError,
+      );
     });
 
     test('cancelling an available donation cancels its pending requests', () {
       final state = freshState();
       final donation = state.myDonations.firstWhere((d) => d.id == 'don-1');
       expect(donation.status, DonationStatus.requested);
-      state.cancelDonation(donation.id);
+      state.cancelDonation(donation.id, reason: 'Food no longer available');
       final cancelled = state.donationRepository.getById('don-1')!;
       expect(cancelled.status, DonationStatus.cancelled);
       expect(
@@ -215,7 +241,7 @@ void main() {
     });
   });
 
-  group('Pickup request approval and rejection (FR-09, FR-10, FR-22)', () {
+  group('Pickup request approval and rejection (FR-16, FR-17, FR-37)', () {
     test('approving a pending request reserves the donation', () {
       final state = freshState();
       state.approveRequest('req-1');
@@ -225,7 +251,7 @@ void main() {
       expect(donation.status, DonationStatus.reserved);
     });
 
-    test('duplicate approval is prevented (FR-22)', () {
+    test('duplicate approval is prevented (FR-37, BR-07)', () {
       final state = freshState();
       state.approveRequest('req-1');
       // don-1 now has an active approved request, so approving the
@@ -249,7 +275,7 @@ void main() {
     );
   });
 
-  group('Deadline filtering and sorting (FR-19, FR-20)', () {
+  group('Deadline filtering and sorting (BR-02, FR-28)', () {
     test('donations are sorted by earliest deadline first', () {
       final state = freshState();
       final deadlines = state.myDonationsByDeadline
@@ -305,7 +331,7 @@ void main() {
     });
   });
 
-  group('Donor dashboard and navigation (FR-03, FR-07, FR-09)', () {
+  group('Donor dashboard and navigation (FR-05, FR-14, FR-16)', () {
     testWidgets('donor dashboard shows counts and opens My Donations', (
       tester,
     ) async {
@@ -315,8 +341,20 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Donor Dashboard'), findsOneWidget);
+      // The seeded reschedule proposal adds a "needs your attention"
+      // prompt above the statistics, so scroll them into view first.
+      await tester.scrollUntilVisible(
+        find.text('Total donations'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Total donations'), findsOneWidget);
       expect(find.text('Pending requests'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('My Donations'),
+        -200,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.tap(find.text('My Donations'));
       await tester.pumpAndSettle();
       expect(find.text('My Donations'), findsWidgets);

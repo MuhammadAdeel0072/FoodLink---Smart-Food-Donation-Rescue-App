@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/admin_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
-import '../../widgets/confirm_dialog.dart';
+import '../../widgets/admin/admin_widgets.dart';
 import '../../widgets/donor/donor_components.dart';
+import 'admin_verification_screens.dart';
 
-/// Admin view of one user account, with suspend / activate actions.
+/// Admin view of one user account, with suspend / activate actions
+/// (SRS FR-07, FR-66: a reason is required and recorded), the NGO
+/// organisation profile and verification state, and recent activity
+/// from the audit log.
 ///
 /// The suspend button is hidden for the signed-in admin's own
 /// account; [DonorState.suspendUser] also enforces that guard (and
@@ -46,104 +51,174 @@ class AdminUserDetailsScreen extends StatelessWidget {
           return Scaffold(
             appBar: AppBar(title: const Text('User Details')),
             body: DonorBody(
-              child: ListView(
+              // Bounded detail page: built eagerly so every action is in
+              // the tree (the activity list is capped).
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(
                   DonorSpace.page,
                   DonorSpace.lg,
                   DonorSpace.page,
                   DonorSpace.xxxl,
                 ),
-                children: [
-                  if (user == null)
-                    const DonorCard(
-                      child: DonorEmptyState(
-                        icon: Icons.person_off_outlined,
-                        title: 'User not found',
-                        message: 'This account no longer exists.',
-                      ),
-                    )
-                  else ...[
-                    _IdentityCard(user: user, roleTint: _roleTint(user.role)),
-                    const SizedBox(height: DonorSpace.lg),
-                    DonorCard(
-                      child: Column(
-                        children: [
-                          DonorInfoRow(
-                            icon: Icons.badge_outlined,
-                            label: 'Account ID',
-                            value: user.id,
-                          ),
-                          if (user.role == 'Donor' && user.donorType.isNotEmpty)
-                            DonorInfoRow(
-                              icon: Icons.volunteer_activism_outlined,
-                              label: 'Donor type',
-                              value: user.donorType,
-                            ),
-                          if (user.role == 'NGO' &&
-                              user.ngoDescription.isNotEmpty)
-                            DonorInfoRow(
-                              icon: Icons.description_outlined,
-                              label: 'Description',
-                              value: user.ngoDescription,
-                            ),
-                          if (user.role == 'NGO' && user.workingArea.isNotEmpty)
-                            DonorInfoRow(
-                              icon: Icons.place_outlined,
-                              label: 'Working area',
-                              value: user.workingArea,
-                            ),
-                          if (user.role == 'NGO' &&
-                              user.communitiesServed.isNotEmpty)
-                            DonorInfoRow(
-                              icon: Icons.groups_outlined,
-                              label: 'Communities served',
-                              value: user.communitiesServed,
-                            ),
-                          if (user.role == 'Donor')
-                            DonorInfoRow(
-                              icon: Icons.restaurant_outlined,
-                              label: 'Donations created',
-                              value:
-                                  '${state.donationRepository.getByDonor(userId).length}',
-                            ),
-                          if (user.role == 'NGO')
-                            DonorInfoRow(
-                              icon: Icons.local_shipping_outlined,
-                              label: 'Pickup requests submitted',
-                              value:
-                                  '${state.requestRepository.getByNgo(userId).length}',
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: DonorSpace.xl),
-                    if (userId == state.currentDonor?.id)
-                      const DonorNotice(
-                        tone: DonorTone.neutral,
-                        message:
-                            'This is your own account. You cannot suspend it.',
-                      )
-                    else if (user.status == AccountStatus.active)
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: DonorColors.danger,
-                          ),
-                          onPressed: () => _suspend(context, state, user),
-                          child: const Text('Suspend Account'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (user == null)
+                      const DonorCard(
+                        child: DonorEmptyState(
+                          icon: Icons.person_off_outlined,
+                          title: 'User not found',
+                          message: 'This account no longer exists.',
                         ),
                       )
-                    else
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                          onPressed: () => _activate(context, state, user),
-                          child: const Text('Activate Account'),
+                    else ...[
+                      _IdentityCard(user: user, roleTint: _roleTint(user.role)),
+                      const SizedBox(height: DonorSpace.lg),
+                      DonorCard(
+                        child: Column(
+                          children: [
+                            DonorInfoRow(
+                              icon: Icons.badge_outlined,
+                              label: 'Account ID',
+                              value: user.id,
+                            ),
+                            if (user.role == 'Donor' &&
+                                user.donorType.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.volunteer_activism_outlined,
+                                label: 'Donor type',
+                                value: user.donorType,
+                              ),
+                            if (user.role == 'NGO' &&
+                                user.ngoDescription.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.description_outlined,
+                                label: 'Description',
+                                value: user.ngoDescription,
+                              ),
+                            if (user.role == 'NGO' &&
+                                user.workingArea.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.place_outlined,
+                                label: 'Working area',
+                                value: user.workingArea,
+                              ),
+                            if (user.role == 'NGO' &&
+                                user.contactPerson.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.person_outline,
+                                label: 'Contact person',
+                                value: user.contactPerson,
+                              ),
+                            if (user.role == 'NGO' &&
+                                user.officialEmail.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.email_outlined,
+                                label: 'Official email',
+                                value: user.officialEmail,
+                              ),
+                            if (user.role == 'NGO' &&
+                                user.serviceArea.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.map_outlined,
+                                label: 'Service area',
+                                value: user.serviceArea,
+                              ),
+                            if (user.role == 'NGO' &&
+                                user.communitiesServed.isNotEmpty)
+                              DonorInfoRow(
+                                icon: Icons.groups_outlined,
+                                label: 'Communities served',
+                                value: user.communitiesServed,
+                              ),
+                            if (user.role == 'Donor')
+                              DonorInfoRow(
+                                icon: Icons.restaurant_outlined,
+                                label: 'Donations created',
+                                value:
+                                    '${state.donationRepository.getByDonor(userId).length}',
+                              ),
+                            if (user.role == 'NGO')
+                              DonorInfoRow(
+                                icon: Icons.local_shipping_outlined,
+                                label: 'Pickup requests submitted',
+                                value:
+                                    '${state.requestRepository.getByNgo(userId).length}',
+                              ),
+                          ],
                         ),
                       ),
+                      const SizedBox(height: DonorSpace.xl),
+                      if (userId == state.currentDonor?.id)
+                        const DonorNotice(
+                          tone: DonorTone.neutral,
+                          message: 'This is your own account. You cannot suspend it.',
+                        )
+                      else if (user.status == AccountStatus.active)
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: DonorColors.danger,
+                            ),
+                            onPressed: () => _suspend(context, state, user),
+                            child: const Text('Suspend Account'),
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: () => _activate(context, state, user),
+                            child: const Text('Activate Account'),
+                          ),
+                        ),
+                      if (user.role == 'NGO') ...[
+                        const SizedBox(height: DonorSpace.lg),
+                        DonorCard(
+                          padding: EdgeInsets.zero,
+                          child: AdminLinkRow(
+                            icon: Icons.verified_user_outlined,
+                            title:
+                                'Verification: ${user.verificationStatus.label}'
+                                '${user.verificationIsDemo ? ' (demo)' : ''}',
+                            subtitle: 'Open the verification review',
+                            onTap: () => Navigator.push(
+                              context,
+                              DonorPageRoute(
+                                builder: (_) => AdminVerificationReviewScreen(
+                                  ngoId: user.id,
+                                  state: state,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: DonorSpace.xl),
+                      const DonorSectionHeader(title: 'Recent activity'),
+                      Builder(
+                        builder: (context) {
+                          final activity = state.userActivity(userId, limit: 8);
+                          if (activity.isEmpty) {
+                            return const DonorNotice(
+                              tone: DonorTone.neutral,
+                              message: 'No recorded activity in this session.',
+                            );
+                          }
+                          return DonorCard(
+                            child: Column(
+                              children: [
+                                for (final e in activity)
+                                  AuditEntryTile(entry: e),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           );
@@ -157,27 +232,23 @@ class AdminUserDetailsScreen extends StatelessWidget {
     DonorState state,
     UserModel user,
   ) async {
-    final confirmed = await showConfirmDialog(
+    final reason = await askAdminReason(
       context,
       title: 'Suspend account?',
       message:
-          '${user.name} will not be able to sign in or make changes. Their donations and pickup requests are kept.',
+          '${user.name} will not be able to sign in or make changes. Their '
+          'donations and pickup requests are kept. The reason is recorded '
+          'and shared with them.',
       confirmLabel: 'Suspend',
-      destructive: true,
+      suggestions: AdminStrings.suspendSuggestions,
+      icon: Icons.block_outlined,
     );
-    if (!confirmed) return;
-    if (!context.mounted) return;
-    try {
-      state.suspendUser(userId);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Account suspended.')));
-    } on StateError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    } on ArgumentError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    }
+    if (reason == null || !context.mounted) return;
+    runAdminAction(
+      context,
+      () => state.suspendUser(userId, reason: reason),
+      success: 'Account suspended.',
+    );
   }
 
   Future<void> _activate(
@@ -185,25 +256,21 @@ class AdminUserDetailsScreen extends StatelessWidget {
     DonorState state,
     UserModel user,
   ) async {
-    final confirmed = await showConfirmDialog(
+    final reason = await askAdminReason(
       context,
       title: 'Activate account?',
       message: '${user.name} will be able to sign in again.',
       confirmLabel: 'Activate',
+      suggestions: AdminStrings.reactivateSuggestions,
+      destructive: false,
+      icon: Icons.restart_alt_rounded,
     );
-    if (!confirmed) return;
-    if (!context.mounted) return;
-    try {
-      state.activateUser(userId);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Account activated.')));
-    } on StateError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    } on ArgumentError catch (error) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
-    }
+    if (reason == null || !context.mounted) return;
+    runAdminAction(
+      context,
+      () => state.activateUser(userId, reason: reason),
+      success: 'Account activated.',
+    );
   }
 }
 

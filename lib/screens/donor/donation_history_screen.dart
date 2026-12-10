@@ -8,7 +8,7 @@ import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
 
-/// Donation history (SRS FR-11): created, request received,
+/// Donation history (SRS FR-19): created, request received,
 /// approved / rejected, collected, delivered, cancelled.
 ///
 /// Shows a short outcome summary and a timeline grouped by day. Only
@@ -220,6 +220,22 @@ class _Outcome extends StatelessWidget {
       return (Icons.edit_outlined, DonorColors.info);
     case 'donationRemoved':
       return (Icons.remove_circle_outline, DonorColors.neutral);
+    case 'pickupConfirmed':
+      return (Icons.event_available_rounded, DonorColors.primary);
+    case 'pickupUpdated':
+      return (Icons.edit_calendar_outlined, DonorColors.info);
+    case 'pickupCancelled':
+      return (Icons.event_busy_outlined, DonorColors.danger);
+    case 'donationExpired':
+      return (Icons.timer_off_outlined, DonorColors.danger);
+    case 'rescheduleProposed':
+      return (Icons.update_rounded, DonorColors.accentInk);
+    case 'rescheduleAccepted':
+      return (Icons.event_available_rounded, DonorColors.primary);
+    case 'rescheduleDeclined':
+      return (Icons.event_busy_outlined, DonorColors.neutral);
+    case 'noShowReported':
+      return (Icons.person_off_outlined, DonorColors.danger);
     default:
       return (Icons.history_rounded, DonorColors.neutral);
   }
@@ -302,11 +318,76 @@ class HistoryTimelineEntry extends StatelessWidget {
                   ],
                   const SizedBox(height: 2),
                   Text(entry.description, style: theme.bodySmall),
+                  // SRS FR-39: who made the change, the transition and why.
+                  if (entry.hasTransition || entry.actorName.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (entry.hasTransition)
+                            _TransitionPill(
+                              from: entry.fromStatus,
+                              to: entry.toStatus,
+                            ),
+                          if (entry.actorName.isNotEmpty)
+                            Text(
+                              'by ${entry.actorName}',
+                              style: theme.bodySmall?.copyWith(
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (entry.reason.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Reason: ${entry.reason}',
+                        style: theme.bodySmall?.copyWith(
+                          color: DonorColors.ink,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// "Available → Reserved" label for a history transition.
+class _TransitionPill extends StatelessWidget {
+  const _TransitionPill({required this.from, required this.to});
+
+  final String from;
+  final String to;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Status changed from $from to $to',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: DonorColors.surfaceAlt,
+          borderRadius: BorderRadius.circular(DonorRadius.pill),
+        ),
+        child: Text(
+          '$from → $to',
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: DonorColors.muted,
+          ),
+        ),
       ),
     );
   }

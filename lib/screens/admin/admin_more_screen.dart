@@ -1,18 +1,20 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/admin_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/admin/admin_widgets.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../admin_dashboard.dart';
+import 'admin_insight_screens.dart';
+import 'admin_issue_screens.dart';
 import 'admin_profile_screen.dart';
+import 'admin_verification_screens.dart';
 
-/// Admin "More" tab (tab 5): the signed-in administrator's profile,
-/// Create Admin Account, and log out.
-///
-/// Only existing functions are used here — the profile screen and the
-/// shared Create Admin Account dialog both already exist; nothing new
-/// is invented.
+/// Admin "More" tab (tab 5): oversight tools (NGO verification, issues,
+/// reports, audit log, notifications), the signed-in administrator's
+/// profile, Create Admin Account, and log out.
 class AdminMoreScreen extends StatelessWidget {
   const AdminMoreScreen({super.key, DonorState? state}) : _state = state;
 
@@ -115,6 +117,61 @@ class AdminMoreScreen extends StatelessWidget {
                         ],
                       ),
                     ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(title: 'Oversight'),
+                  DonorCard(
+                    padding: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        AdminLinkRow(
+                          icon: Icons.verified_user_outlined,
+                          title: AdminStrings.verificationQueue,
+                          subtitle: AdminStrings.verificationQueueSub,
+                          count: state.pendingVerificationCount,
+                          onTap: () => _open(
+                            context,
+                            AdminVerificationQueueScreen(state: state),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        AdminLinkRow(
+                          icon: Icons.flag_outlined,
+                          title: AdminStrings.issues,
+                          subtitle: AdminStrings.issuesSub,
+                          count: state.openIssueCount,
+                          onTap: () =>
+                              _open(context, AdminIssuesScreen(state: state)),
+                        ),
+                        const Divider(height: 1),
+                        AdminLinkRow(
+                          icon: Icons.notifications_none_rounded,
+                          title: AdminStrings.notifications,
+                          subtitle: AdminStrings.notificationsSub,
+                          count: state.unreadNotificationCount,
+                          onTap: () => _open(
+                            context,
+                            AdminNotificationsScreen(state: state),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        AdminLinkRow(
+                          icon: Icons.insights_outlined,
+                          title: AdminStrings.reports,
+                          subtitle: AdminStrings.reportsSub,
+                          onTap: () =>
+                              _open(context, AdminReportsScreen(state: state)),
+                        ),
+                        const Divider(height: 1),
+                        AdminLinkRow(
+                          icon: Icons.history_rounded,
+                          title: AdminStrings.auditLog,
+                          subtitle: AdminStrings.auditLogSub,
+                          onTap: () =>
+                              _open(context, AdminAuditLogScreen(state: state)),
+                        ),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: 'Management'),
                   DonorCard(

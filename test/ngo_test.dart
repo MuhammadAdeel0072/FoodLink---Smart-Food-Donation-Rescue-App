@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/models/donation_model.dart';
+import 'package:foodlink/models/food_info.dart';
 import 'package:foodlink/models/ngo_request_stage.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_role.dart';
@@ -13,6 +14,13 @@ import 'package:foodlink/screens/ngo/ngo_profile_screen.dart';
 import 'package:foodlink/screens/ngo/ngo_request_details_screen.dart';
 import 'package:foodlink/screens/ngo/ngo_request_pickup_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+/// Required food information for test listings (SRS FR-12).
+const testFoodInfo = FoodInfo(
+  foodTypeState: 'Cooked, still warm',
+  storageMethod: 'Room temperature',
+  packagingCondition: 'Sealed containers',
+);
 
 /// Seeded state (see DonorState._seedSampleData): don-1 Requested
 /// (req-1, req-2 pending from other NGOs), don-2 Available, don-3
@@ -141,7 +149,7 @@ void main() {
       final state = ngoState();
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleAdmin();
-      state.suspendUser('ngo-iqtedar');
+      state.suspendUser('ngo-iqtedar', reason: 'Policy check');
       state.auth.logout();
       expect(
         () => state.auth.login(
@@ -157,7 +165,7 @@ void main() {
         isA<StateError>().having((e) => e.message, 'message', contains('suspended')),
       );
       expect(() => state.requestPickup('don-1'), suspended);
-      expect(() => state.cancelPickupRequest(request.id), suspended);
+      expect(() => state.cancelPickupRequest(request.id, reason: 'No longer needed'), suspended);
       expect(
         () => state.updateNgoProfile(
           fullName: 'X',
@@ -174,11 +182,13 @@ void main() {
     });
   });
 
+  // SRS v2.0 FR-32 / BR-13: cancelling a pending request now needs a
+  // reason, so every call below passes one. The assertions are unchanged.
   group('Cancelling own requests (FR-15)', () {
     test('NGO cancels its pending request; donation returns to Available', () {
       final state = ngoState();
       final request = state.requestPickup('don-2');
-      state.cancelPickupRequest(request.id);
+      state.cancelPickupRequest(request.id, reason: 'No longer needed');
       expect(
         state.requestRepository.getById(request.id)!.status,
         PickupRequestStatus.cancelled,
@@ -197,7 +207,7 @@ void main() {
     test('donation stays Requested while other NGOs are pending', () {
       final state = ngoState();
       final request = state.requestPickup('don-1');
-      state.cancelPickupRequest(request.id);
+      state.cancelPickupRequest(request.id, reason: 'No longer needed');
       expect(
         state.donationRepository.getById('don-1')!.status,
         DonationStatus.requested,
@@ -206,14 +216,14 @@ void main() {
 
     test('cannot cancel another NGO\'s request or a non-pending one', () {
       final state = ngoState();
-      expect(() => state.cancelPickupRequest('req-1'), throwsStateError);
+      expect(() => state.cancelPickupRequest('req-1', reason: 'No longer needed'), throwsStateError);
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleDonor();
-      expect(() => state.cancelPickupRequest(request.id), throwsStateError);
+      expect(() => state.cancelPickupRequest(request.id, reason: 'No longer needed'), throwsStateError);
       state.approveRequest(request.id);
       state.auth.loginAsSampleNgo();
-      expect(() => state.cancelPickupRequest(request.id), throwsStateError);
-      expect(() => state.cancelPickupRequest('nope'), throwsStateError);
+      expect(() => state.cancelPickupRequest(request.id, reason: 'No longer needed'), throwsStateError);
+      expect(() => state.cancelPickupRequest('nope', reason: 'No longer needed'), throwsStateError);
     });
   });
 
@@ -232,6 +242,9 @@ void main() {
         pickupStart: now.add(const Duration(hours: 1)),
         pickupEnd: now.add(const Duration(hours: 4)),
         pickupArea: 'F-6, Islamabad',
+        divisible: false,
+        foodInfo: testFoodInfo,
+        declarationAccepted: true,
       );
 
       // 2. NGO browses and finds it.
@@ -412,7 +425,7 @@ void main() {
       final state = ngoState();
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleAdmin();
-      state.removeDonation('don-2');
+      state.removeDonation('don-2', reason: 'Policy check');
       state.auth.loginAsSampleNgo();
       expect(state.requestStage(state.myNgoRequests.single),
           NgoRequestStage.cancelled);
@@ -622,6 +635,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(state.ngoPendingCount, 1);
       await tester.tap(find.text('Cancel Request'));
+      await tester.pumpAndSettle();
+      // FR-32: a reason is required; confirming without one keeps the
+      // dialog open and the request pending.
+      await tester.tap(find.text('Cancel Request').last);
+      await tester.pumpAndSettle();
+      expect(state.ngoPendingCount, 1);
+      await tester.tap(find.text('No longer needed'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cancel Request').last);
       await tester.pumpAndSettle();

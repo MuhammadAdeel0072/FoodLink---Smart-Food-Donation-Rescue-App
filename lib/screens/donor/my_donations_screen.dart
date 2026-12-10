@@ -9,11 +9,11 @@ import '../../widgets/donor/donor_components.dart';
 import 'donation_details_screen.dart';
 import 'donor_actions.dart';
 
-/// My Donations (SRS FR-07, FR-08, FR-19, FR-20).
+/// My Donations (SRS FR-14, FR-15, FR-28, BR-02).
 ///
 /// Own donations only, earliest safe-use deadline first. Filter chips
 /// show all donations, only eligible ones (expired / cancelled excluded,
-/// FR-19), or a single status; each chip shows its count.
+/// BR-02), or a single status; each chip shows its count.
 class MyDonationsScreen extends StatefulWidget {
   const MyDonationsScreen({
     super.key,
@@ -184,7 +184,7 @@ class _MyDonationsScreenState extends State<MyDonationsScreen> {
                             itemCount: list.length,
                             itemBuilder: (context, index) {
                               final donation = list[index];
-                              final editable = donation.status.isEditable;
+                              final editable = state.canEditOrCancel(donation);
                               final pending = requests
                                   .where(
                                     (r) =>

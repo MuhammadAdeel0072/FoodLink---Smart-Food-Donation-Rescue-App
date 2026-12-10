@@ -18,14 +18,36 @@ import '../donor/donor_components.dart' hide DeadlinePill;
 /// it was referenced only from this file and the NGO screens, and
 /// every reference now uses [DonorColors].)
 class NgoPage extends StatelessWidget {
-  const NgoPage({super.key, required this.children, this.maxWidth = 640});
+  const NgoPage({
+    super.key,
+    required this.children,
+    this.maxWidth = 640,
+    this.onRefresh,
+  });
 
   final List<Widget> children;
   final double maxWidth;
 
+  /// When set, pull-to-refresh calls it (SRS FR-26 "refresh listings").
+  final Future<void> Function()? onRefresh;
+
   @override
   Widget build(BuildContext context) {
+    final refresh = onRefresh;
+    final view = _scroll(
+      refresh == null ? null : const AlwaysScrollableScrollPhysics(),
+    );
+    if (refresh == null) return view;
+    return RefreshIndicator(
+      color: DonorColors.primary,
+      onRefresh: refresh,
+      child: view,
+    );
+  }
+
+  Widget _scroll(ScrollPhysics? physics) {
     return SingleChildScrollView(
+      physics: physics,
       padding: const EdgeInsets.fromLTRB(
         DonorSpace.page,
         DonorSpace.sm,
@@ -66,7 +88,10 @@ class NgoStageChip extends StatelessWidget {
       case NgoRequestStage.rejected:
         return (DonorColors.danger, DonorColors.dangerSoft);
       case NgoRequestStage.cancelled:
+      case NgoRequestStage.expired:
         return (DonorColors.neutral, DonorColors.neutralSoft);
+      case NgoRequestStage.notCollected:
+        return (DonorColors.danger, DonorColors.dangerSoft);
     }
   }
 
@@ -355,10 +380,14 @@ class NgoDonationCard extends StatelessWidget {
     required this.alreadyRequested,
     this.onTap,
     this.onRequest,
+    this.available,
   });
 
   final DonationModel donation;
   final bool alreadyRequested;
+
+  /// Quantity still open to NGOs (SRS FR-34). Defaults to the total.
+  final double? available;
   final VoidCallback? onTap;
   final VoidCallback? onRequest;
 
@@ -398,7 +427,9 @@ class NgoDonationCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${DonorFormat.quantity(donation.quantity, donation.unit)} · ${info.leftText}',
+                      '${DonorFormat.quantity(available ?? donation.quantity, donation.unit)}'
+                      '${available != null && available! < donation.quantity ? ' left of ${DonorFormat.quantity(donation.quantity, donation.unit)}' : ''}'
+                      ' · ${info.leftText}',
                       style: theme.bodySmall?.copyWith(
                         color:
                             info.urgency == DeadlineUrgency.urgent ||
@@ -432,7 +463,24 @@ class NgoDonationCard extends StatelessWidget {
             text:
                 'Pickup ${DonorFormat.window(donation.pickupStart, donation.pickupEnd)}',
           ),
-          DonorMetaLine(icon: Icons.place_outlined, text: donation.pickupArea),
+          DonorMetaLine(
+            icon: Icons.place_outlined,
+            text: '${donation.pickupArea} (general area)',
+          ),
+          if (donation.foodInfo != null)
+            DonorMetaLine(
+              icon: Icons.kitchen_outlined,
+              text:
+                  '${donation.foodInfo!.foodTypeState} · ${donation.foodInfo!.storageMethod}',
+            ),
+          DonorMetaLine(
+            icon: donation.divisible
+                ? Icons.call_split_rounded
+                : Icons.inventory_2_outlined,
+            text: donation.divisible
+                ? 'Can be split — request part of it'
+                : 'Single lot — collected as a whole',
+          ),
           DonorMetaLine(
             icon: Icons.storefront_outlined,
             text: 'Donor: ${donation.donorName}',
@@ -524,17 +572,34 @@ class NgoRequestCard extends StatelessWidget {
         }
         return 'Waiting for the donor to approve or reject.';
       case NgoRequestStage.approved:
+        if (request.rescheduleProposal?.proposedByRole == 'Donor') {
+          return 'The donor proposed a new pickup time — open to reply.';
+        }
+        if (request.rescheduleProposal != null) {
+          return 'Your new pickup time is waiting for the donor.';
+        }
+        if (request.isPickupConfirmed) {
+          return 'Scheduled for ${DonorFormat.dateTime(request.confirmedPickupTime!)}. '
+              'Open for the private pickup details.';
+        }
         return d == null
-            ? 'Approved — collect the food during the pickup window.'
-            : 'Approved — collect from ${d.pickupArea} by ${DonorFormat.dateTime(d.pickupEnd)}.';
+            ? 'Approved — waiting for the donor to confirm pickup details.'
+            : 'Approved — collect in ${d.pickupArea} by ${DonorFormat.dateTime(d.pickupEnd)}. '
+                  'The donor will confirm the exact details.';
       case NgoRequestStage.collected:
-        return 'Collected — mark as delivered once the food reaches people in need.';
+        return 'Collected — record distribution once the food reaches people in need.';
       case NgoRequestStage.delivered:
         return 'Delivered. Thank you for rescuing this food.';
       case NgoRequestStage.rejected:
         return 'The donor rejected this request.';
       case NgoRequestStage.cancelled:
-        return 'This request was cancelled.';
+        return request.decisionReason.isEmpty
+            ? 'This request was cancelled.'
+            : 'Cancelled: ${request.decisionReason}';
+      case NgoRequestStage.expired:
+        return 'The donation passed its safe-use deadline before approval.';
+      case NgoRequestStage.notCollected:
+        return 'You did not accept this food at collection.';
     }
   }
 
@@ -553,9 +618,13 @@ class NgoRequestCard extends StatelessWidget {
       NgoRequestStage.collected => (DonorColors.violet, DonorColors.violetSoft),
       NgoRequestStage.delivered => (DonorColors.teal, DonorColors.tealSoft),
       NgoRequestStage.rejected => (DonorColors.danger, DonorColors.dangerSoft),
-      NgoRequestStage.cancelled => (
+      NgoRequestStage.cancelled || NgoRequestStage.expired => (
         DonorColors.neutral,
         DonorColors.neutralSoft,
+      ),
+      NgoRequestStage.notCollected => (
+        DonorColors.danger,
+        DonorColors.dangerSoft,
       ),
     };
     return DonorCard(
@@ -669,9 +738,10 @@ class NgoStageTimeline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (stage == NgoRequestStage.rejected ||
-        stage == NgoRequestStage.cancelled) {
-      final (fg, bg) = stage == NgoRequestStage.rejected
+    if (stage.isFinal && stage != NgoRequestStage.delivered) {
+      final (fg, bg) =
+          stage == NgoRequestStage.rejected ||
+              stage == NgoRequestStage.notCollected
           ? (DonorColors.danger, DonorColors.dangerSoft)
           : (DonorColors.neutral, DonorColors.neutralSoft);
       return Container(
@@ -686,9 +756,14 @@ class NgoStageTimeline extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                stage == NgoRequestStage.rejected
-                    ? 'Request rejected by the donor'
-                    : 'Request cancelled',
+                switch (stage) {
+                  NgoRequestStage.rejected => 'Request rejected by the donor',
+                  NgoRequestStage.expired =>
+                    'Request expired at the safe-use deadline',
+                  NgoRequestStage.notCollected =>
+                    'Food not accepted at collection',
+                  _ => 'Request cancelled',
+                },
                 style: TextStyle(color: fg, fontWeight: FontWeight.w600),
               ),
             ),

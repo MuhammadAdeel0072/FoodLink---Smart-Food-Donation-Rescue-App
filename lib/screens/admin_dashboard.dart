@@ -1,20 +1,25 @@
 import 'package:flutter/material.dart';
 
+import '../core/strings/admin_strings.dart';
 import '../core/theme/donor_theme.dart';
 import '../models/donation_model.dart';
 import '../models/pickup_request_model.dart';
 import '../models/user_model.dart';
 import '../state/donor_state.dart';
+import '../widgets/admin/admin_widgets.dart';
 import '../widgets/admin_stat_card.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/donor/donor_cards.dart';
 import '../widgets/donor/donor_components.dart';
 import 'admin/admin_donation_details_screen.dart';
 import 'admin/admin_donations_screen.dart';
+import 'admin/admin_insight_screens.dart';
+import 'admin/admin_issue_screens.dart';
 import 'admin/admin_profile_screen.dart';
 import 'admin/admin_request_details_screen.dart';
 import 'admin/admin_requests_screen.dart';
 import 'admin/admin_users_screen.dart';
+import 'admin/admin_verification_screens.dart';
 
 /// Administrator dashboard in the Donor "Warm Rescue" language.
 ///
@@ -58,6 +63,16 @@ class AdminDashboard extends StatelessWidget {
               title: const Text('FoodLink - Admin'),
               actions: [
                 IconButton(
+                  tooltip: AdminStrings.notifications,
+                  icon: Badge(
+                    isLabelVisible: state.unreadNotificationCount > 0,
+                    label: Text('${state.unreadNotificationCount}'),
+                    child: const Icon(Icons.notifications_none_rounded),
+                  ),
+                  onPressed: () =>
+                      _open(context, AdminNotificationsScreen(state: state)),
+                ),
+                IconButton(
                   tooltip: 'Profile',
                   icon: const Icon(Icons.person_outline),
                   onPressed: () =>
@@ -100,6 +115,102 @@ class AdminDashboard extends StatelessWidget {
                     admin: admin,
                     onViewProfile: () =>
                         _open(context, AdminProfileScreen(state: state)),
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Needs attention',
+                    subtitle: 'Decisions waiting for an administrator',
+                  ),
+                  DonorCard(
+                    padding: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        AdminLinkRow(
+                          icon: Icons.verified_user_outlined,
+                          title: AdminStrings.verificationQueue,
+                          subtitle: state.pendingVerificationCount == 0
+                              ? 'No verifications waiting'
+                              : '${state.pendingVerificationCount} waiting '
+                                    'for review',
+                          count: state.pendingVerificationCount,
+                          onTap: () => _open(
+                            context,
+                            AdminVerificationQueueScreen(state: state),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        AdminLinkRow(
+                          icon: Icons.flag_outlined,
+                          title: AdminStrings.issues,
+                          subtitle: state.openIssueCount == 0
+                              ? 'No open reports'
+                              : '${state.openIssueCount} open reports',
+                          count: state.openIssueCount,
+                          onTap: () =>
+                              _open(context, AdminIssuesScreen(state: state)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(
+                    title: 'Platform',
+                    subtitle: 'NGO verification, listings and outcomes',
+                  ),
+                  _StatsGrid(
+                    tiles: [
+                      AdminStatCard(
+                        icon: Icons.hourglass_top_rounded,
+                        value: '${state.pendingVerificationCount}',
+                        label: 'Pending verifications',
+                        color: DonorColors.warning,
+                        background: DonorColors.warningSoft,
+                        onTap: () => _open(
+                          context,
+                          AdminVerificationQueueScreen(state: state),
+                        ),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.verified_rounded,
+                        value: '${state.verifiedNgoCount}',
+                        label: 'Verified NGOs',
+                        onTap: () => _open(
+                          context,
+                          AdminVerificationQueueScreen(state: state),
+                        ),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.block_outlined,
+                        value: '${state.suspendedNgoCount}',
+                        label: 'Suspended NGOs',
+                        color: DonorColors.neutral,
+                        background: DonorColors.neutralSoft,
+                      ),
+                      AdminStatCard(
+                        icon: Icons.storefront_outlined,
+                        value: '${state.activeDonationCount}',
+                        label: 'Active listings',
+                        color: DonorColors.teal,
+                        background: DonorColors.tealSoft,
+                        onTap: () => _openDonations(context, state),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.task_alt_rounded,
+                        value: '${state.completedPickupCount}',
+                        label: 'Completed pickups',
+                        onTap: () =>
+                            _open(context, AdminReportsScreen(state: state)),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.flag_outlined,
+                        value: '${state.openIssueCount}',
+                        label: 'Open issues',
+                        color: DonorColors.danger,
+                        background: DonorColors.dangerSoft,
+                        onTap: () =>
+                            _open(context, AdminIssuesScreen(state: state)),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(
@@ -391,6 +502,35 @@ class AdminDashboard extends StatelessWidget {
                         ),
                       ),
                   const SizedBox(height: DonorSpace.xxl),
+                  DonorSectionHeader(
+                    title: 'Recent activity',
+                    subtitle: 'From the audit log',
+                    actionLabel: 'View all',
+                    onAction: () =>
+                        _open(context, AdminAuditLogScreen(state: state)),
+                  ),
+                  Builder(
+                    builder: (context) {
+                      final activity = state.recentPlatformActivity(limit: 4);
+                      if (activity.isEmpty) {
+                        return const DonorCard(
+                          child: DonorEmptyState(
+                            icon: Icons.history_rounded,
+                            title: 'No activity yet',
+                            message: 'Recorded actions will appear here.',
+                          ),
+                        );
+                      }
+                      return DonorCard(
+                        child: Column(
+                          children: [
+                            for (final e in activity) AuditEntryTile(entry: e),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: 'Management'),
                   DonorCard(
                     padding: EdgeInsets.zero,
@@ -412,6 +552,20 @@ class AdminDashboard extends StatelessWidget {
                           icon: Icons.pending_actions,
                           title: 'Manage Pickup Requests',
                           onTap: () => _openRequests(context, state),
+                        ),
+                        const Divider(height: 1),
+                        _ManagementRow(
+                          icon: Icons.insights_outlined,
+                          title: AdminStrings.reports,
+                          onTap: () =>
+                              _open(context, AdminReportsScreen(state: state)),
+                        ),
+                        const Divider(height: 1),
+                        _ManagementRow(
+                          icon: Icons.history_rounded,
+                          title: AdminStrings.auditLog,
+                          onTap: () =>
+                              _open(context, AdminAuditLogScreen(state: state)),
                         ),
                         const Divider(height: 1),
                         _ManagementRow(

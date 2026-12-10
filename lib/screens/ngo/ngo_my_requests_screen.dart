@@ -41,6 +41,8 @@ class _NgoMyRequestsScreenState extends State<NgoMyRequestsScreen> {
     NgoRequestStage.delivered,
     NgoRequestStage.rejected,
     NgoRequestStage.cancelled,
+    NgoRequestStage.expired,
+    NgoRequestStage.notCollected,
   ];
 
   @override
@@ -101,8 +103,9 @@ class _NgoMyRequestsScreenState extends State<NgoMyRequestsScreen> {
                     onFilter: (s) => setState(() => _previousFilter = s),
                     emptyTitle: 'No previous requests',
                     emptyMessage:
-                        'Delivered, rejected and cancelled requests are kept '
-                        'here with their final status.',
+                        'Delivered, rejected, cancelled, expired and '
+                        'not-collected requests are kept here with their '
+                        'final status.',
                   ),
                 ],
               ),

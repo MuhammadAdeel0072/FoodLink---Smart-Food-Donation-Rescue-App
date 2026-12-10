@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
 
+import '../core/strings/guest_strings.dart';
 import '../core/theme/donor_theme.dart';
 import 'auth_screen.dart';
+import 'guest/guest_home_screen.dart';
 import 'role_selection_screen.dart';
 
 /// Shared entry screen for every role. Styled with the FoodLink brand
-/// theme ([DonorTheme]); navigation is unchanged: Get Started opens role
-/// selection, Log In opens the shared login form.
+/// theme ([DonorTheme]): Get Started opens role selection, Log In opens
+/// the shared login form, and "Explore as guest" opens the Guest area
+/// (SRS FR-70 – FR-72).
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
 
@@ -50,7 +53,15 @@ class WelcomeScreen extends StatelessWidget {
                       ),
                       child: const Text('Log In'),
                     ),
-                    const SizedBox(height: DonorSpace.md),
+                    TextButton(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const GuestHomeScreen(),
+                        ),
+                      ),
+                      child: const Text(GuestStrings.exploreAsGuest),
+                    ),
                     const Text(
                       'Academic prototype · sample data only',
                       textAlign: TextAlign.center,

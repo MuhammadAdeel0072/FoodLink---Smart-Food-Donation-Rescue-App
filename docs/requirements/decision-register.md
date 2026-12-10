@@ -31,6 +31,42 @@ user records a decision here (with date and who decided).
 | DEC-17 | Theme consolidation: legacy `ThemeData` in `lib/app.dart` (`0xFF16845B`) and `lib/core/theme/app_colors.dart` vs the Warm Rescue `DonorTheme` (`0xFF176B45`) | Audit; §11.1 | Any global theming change | **PENDING USER DECISION** |
 | DEC-18 | Handling of prototype demo accounts and seed data after the Firebase migration (for example emulator-only fictional seed, labelled demo accounts in a dev project) | Audit; §2.4, §18 | Seed scripts, auth migration | **PENDING USER DECISION** |
 | DEC-19 | Allowed upload content types and maximum sizes for donation photos and verification documents; max photos per donation | Audit; FR-13, FR-21, §13.3 | Storage rules, upload UI | **PENDING USER DECISION** |
+| DEC-20 | Where Donor notifications live: bell with unread badge in the Donor dashboard app bar (current interim, no new tab) vs a bottom-bar destination | Donor implementation (2026-12-10); FR-57 | `donor_dashboard_screen.dart`, `role_nav_shell.dart` | **PENDING USER DECISION** |
+| DEC-21 | Guest scope beyond SRS §3: whether guests may see anonymised listing summaries (category, general area, deadline) or aggregate impact figures. The current Guest area shows neither and reads no shared data | All-roles implementation (2026-12-10); §3, FR-70 – FR-72 | `guest/guest_home_screen.dart`, future Firestore rules | **PENDING USER DECISION** |
+
+## Interim implementation while decisions are pending (2026-12-10)
+
+These are reversible prototype choices, not decisions. Each one is replaced
+once the matching decision is recorded.
+
+- **DEC-12:** the stored enums are unchanged. SRS §6.2/§6.3 states are shown or
+  recorded additively: "Partially reserved/collected" are derived from
+  allocations; "Scheduled" = donor-confirmed pickup; "Expired" requests are
+  stored as Cancelled with `expiredAt`; "No-show" is a report on the request.
+  "Disputed", "Draft", "Under Review" and "Completed" are not implemented.
+- **DEC-04:** pending requests hold no quantity (BR-09 MVP default). Expiry
+  closes pending requests at the safe-use deadline. Approved reservations
+  are kept for an outcome. No cancellation cut-off is applied.
+- **DEC-03:** no pickup code. Confirmation is the donor-confirmed pickup plus
+  the NGO-recorded collection (the FR-44 fallback).
+- **DEC-07:** the declaration text is interim (`DonorStrings.declarationText`).
+- **DEC-02:** the existing 8 categories; food details are free text with no
+  category-specific rules.
+- **DEC-19:** `DonationModel.photoRefs` exists; no picker, no validation and
+  no dependency added.
+- **DEC-12 (Admin/NGO, 2026-12-10):** "Under Review" is an additive
+  `DonationModel.underReview` flag (admin hide/restore, FR-62); the stored
+  status is unchanged and the listing is hidden from NGOs while flagged.
+  "Disputed" is derived from an open transaction issue report
+  (`isDisputed`), not stored.
+- **DEC-06:** any signed-in administrator may review NGO verifications and
+  create further admin accounts in this prototype. Public registration can
+  never create an Administrator. Real provisioning (custom claims, who may
+  approve NGOs) waits on DEC-06 and DEC-10.
+- **DEC-19 (verification):** NGOs select document names and types; nothing
+  is uploaded and the admin review screen says so.
+- **DEC-21:** the Guest area follows SRS §3 literally (welcome/about, how it
+  works, safety guidance, register/sign in).
 
 ## Decision log
 

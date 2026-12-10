@@ -3,27 +3,42 @@
 Requirements: SRS v2.0 §8 (stack, logical layers, architecture rules), §9 (data model),
 §10 (functions), §12 (access contract). Open decisions: `docs/requirements/decision-register.md`.
 
-## 1. Current architecture (Phase 1 prototype, audited 2026-12-10)
+## 1. Current architecture (Phase 1 prototype, updated 2026-12-10)
 
 ```
 main.dart -> FoodLinkApp (app.dart, MaterialApp, legacy ThemeData)
    '-> WelcomeScreen -> RoleSelectionScreen -> AuthScreen -> DashboardScreen(role)
-                                                          '-> RoleNavShell (5 tabs per role)
-Screens (lib/screens/{donor,ngo,admin}/...)  --use-->  DonorState (ChangeNotifier singleton)
-                                                          |-- LocalAuthRepository     (InMemory, sync)
-                                                          |-- DonationRepository      (InMemory, sync)
-                                                          |-- PickupRequestRepository (InMemory, sync)
-                                                          '-- history: List<DonationHistoryModel> (in-memory)
+   |                                                      '-> RoleNavShell (Donor/NGO/Admin tabs)
+   '-> GuestHomeScreen (Guest: Home, How it works, Food safety, Join; reads no shared data)
+Screens (lib/screens/{donor,ngo,admin,guest}/...)  --use-->  DonorState (ChangeNotifier singleton)
+   DonorState (library donor_state.dart)
+     |-- part ngo_workflow.dart   (extension NgoWorkflow: org profile, verification,
+     |                             refusal at collection, issue reports, NGO queries)
+     |-- part admin_workflow.dart (extension AdminWorkflow: audit log, verification queue,
+     |                             moderation, issue review, reports, admin alerts)
+     |-- LocalAuthRepository     (InMemory, sync)
+     |-- DonationRepository      (InMemory, sync)
+     |-- PickupRequestRepository (InMemory, sync)
+     '-- in-memory lists: history, notifications, verification records, issue reports,
+         audit log (append-only)
 ```
 
 Properties:
 - No persistence; data resets on restart. Seeded demo data and accounts.
-- All business rules for every role live client-side in `lib/state/donor_state.dart`.
+- All business rules for every role live client-side in one library
+  (`lib/state/donor_state.dart` plus its two `part` files). Every state method checks
+  the signed-in user's stored role, ownership and status, so hiding a button is never
+  the only guard. This is still **not** server-side authorization: the same checks
+  must move into Cloud Functions and Firestore/Storage rules (SRS §3.1, §8.3).
+- Audit: every history event and administrator action also appends an
+  `AuditLogEntry` (actor, role, action, target, from/to state, reason, time).
+  In-memory, not tamper-proof.
 - Repositories are abstract interfaces, which makes them a clean seam for Firebase.
   They are synchronous, though.
 - UI: "Warm Rescue" design tokens (`lib/core/theme/donor_theme.dart`), with role
-  component libraries under `lib/widgets/`.
-- Tests: 130 unit and widget tests against isolated `DonorState` instances.
+  component libraries under `lib/widgets/` (`donor/`, `ngo/`, `admin/`). User-facing
+  strings for new work live in `lib/core/strings/`.
+- Tests: 249 unit and widget tests against isolated `DonorState` instances.
 
 ## 2. Target architecture (SRS §8.2)
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
@@ -234,6 +235,7 @@ class DonorRequestCard extends StatelessWidget {
     this.onReject,
     this.blockedReason,
     this.showDonation = true,
+    this.verificationLabel,
   });
 
   final PickupRequestModel request;
@@ -242,6 +244,9 @@ class DonorRequestCard extends StatelessWidget {
   final VoidCallback? onReject;
   final String? blockedReason;
   final bool showDonation;
+
+  /// NGO verification status shown next to the name (SRS FR-16).
+  final String? verificationLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -269,7 +274,9 @@ class DonorRequestCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Sent ${DonorFormat.relative(request.createdAt)}',
+                      verificationLabel == null
+                          ? 'Sent ${DonorFormat.relative(request.createdAt)}'
+                          : '$verificationLabel · Sent ${DonorFormat.relative(request.createdAt)}',
                       style: theme.bodySmall,
                     ),
                   ],
@@ -315,8 +322,45 @@ class DonorRequestCard extends StatelessWidget {
                 DonorMetaLine(
                   icon: Icons.schedule_outlined,
                   text:
-                      'Pickup ${DonorFormat.dateTime(request.proposedPickupTime)}',
+                      'Pickup ${DonorFormat.dateTime(request.confirmedPickupTime ?? request.proposedPickupTime)}',
                 ),
+                if (request.status == PickupRequestStatus.approved)
+                  DonorMetaLine(
+                    icon: request.isPickupConfirmed
+                        ? Icons.event_available_rounded
+                        : Icons.pending_actions_rounded,
+                    text: request.isPickupConfirmed
+                        ? DonorStrings.pickupConfirmedLabel
+                        : DonorStrings.pickupAwaitingLabel,
+                    color: request.isPickupConfirmed
+                        ? DonorColors.primary
+                        : DonorColors.accentInk,
+                    bold: true,
+                  ),
+                if (request.isExpiredRequest)
+                  const DonorMetaLine(
+                    icon: Icons.timer_off_outlined,
+                    text: DonorStrings.expiredRequestLabel,
+                    bold: true,
+                  ),
+                if (request.rescheduleProposal?.proposedByRole == 'NGO' &&
+                    request.status == PickupRequestStatus.approved)
+                  DonorMetaLine(
+                    icon: Icons.update_rounded,
+                    text: DonorStrings.rescheduleFromNgo(
+                      request.ngoName,
+                      DonorFormat.dateTime(
+                        request.rescheduleProposal!.proposedTime,
+                      ),
+                    ),
+                    color: DonorColors.accentInk,
+                  ),
+                if (request.decisionReason.isNotEmpty)
+                  DonorMetaLine(
+                    icon: Icons.chat_outlined,
+                    text:
+                        '${DonorStrings.decisionReasonRow}: ${request.decisionReason}',
+                  ),
               ],
             ),
           ),
@@ -332,7 +376,7 @@ class DonorRequestCard extends StatelessWidget {
                   Expanded(
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(0, 46),
+                        minimumSize: const Size(0, 48),
                         foregroundColor: DonorColors.danger,
                       ),
                       onPressed: onReject,
@@ -345,7 +389,7 @@ class DonorRequestCard extends StatelessWidget {
                   Expanded(
                     child: FilledButton(
                       style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 46),
+                        minimumSize: const Size(0, 48),
                       ),
                       onPressed: blockedReason == null ? onApprove : null,
                       child: const Text('Approve'),

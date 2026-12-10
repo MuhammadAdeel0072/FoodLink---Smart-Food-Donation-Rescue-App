@@ -5,12 +5,14 @@ import '../../models/donation_model.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
+import '../ngo/ngo_issue_report_screen.dart';
 import 'donation_history_screen.dart';
 import 'donor_actions.dart';
 import 'edit_profile_screen.dart';
 
-/// Donor profile (SRS FR-04): view profile details and a short impact
-/// summary, edit the profile, open history, or log out.
+/// Donor profile (SRS FR-06): view profile details and a short impact
+/// summary, edit the profile, open history, report an issue and see
+/// the outcome of earlier reports (FR-60, FR-61), or log out.
 class DonorProfileScreen extends StatelessWidget {
   const DonorProfileScreen({super.key, DonorState? state}) : _state = state;
 
@@ -195,6 +197,26 @@ class DonorProfileScreen extends StatelessWidget {
                             MaterialPageRoute(
                               builder: (_) =>
                                   DonationHistoryScreen(state: state),
+                            ),
+                          ),
+                        ),
+                        const Divider(indent: 56),
+                        ListTile(
+                          minTileHeight: 56,
+                          leading: const Icon(Icons.flag_outlined),
+                          title: const Text('Issue reports'),
+                          subtitle: const Text(
+                            'Report a problem and follow its review',
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_right_rounded,
+                            color: DonorColors.subtle,
+                          ),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  NgoIssueReportsScreen(state: state),
                             ),
                           ),
                         ),

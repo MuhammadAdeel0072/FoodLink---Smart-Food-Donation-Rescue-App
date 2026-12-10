@@ -35,16 +35,23 @@ extension DeadlineFilterX on DeadlineFilter {
   }
 }
 
-/// Browse available donations (SRS FR-12, FR-19, FR-20): only eligible
+/// Explore available donations (SRS FR-26 – FR-28): only eligible
 /// donations from every donor, earliest safe-use deadline first, with
-/// search by food name and filters for category, deadline and
-/// location. Uses [DonorState.filterNgoDonations] so the screen and
+/// search by food name or description and filters for category,
+/// deadline, general area, available quantity and pickup availability;
+/// pull to refresh. Uses [DonorState.filterNgoDonations] so the screen and
 /// tests share one rule.
 class NgoBrowseDonationsScreen extends StatefulWidget {
-  const NgoBrowseDonationsScreen({super.key, DonorState? state})
-    : _state = state;
+  const NgoBrowseDonationsScreen({
+    super.key,
+    DonorState? state,
+    this.showBack = true,
+  }) : _state = state;
 
   final DonorState? _state;
+
+  /// False when the screen is the Explore tab.
+  final bool showBack;
 
   @override
   State<NgoBrowseDonationsScreen> createState() =>
@@ -57,6 +64,10 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
   String? _category;
   String? _area;
   DeadlineFilter _deadline = DeadlineFilter.any;
+  double? _minQuantity;
+  PickupAvailability _pickup = PickupAvailability.any;
+
+  static const _quantityOptions = <double?>[null, 5, 10, 25];
 
   DonorState get _state => widget._state ?? DonorState.instance;
 
@@ -64,7 +75,9 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
       _query.isNotEmpty ||
       _category != null ||
       _area != null ||
-      _deadline != DeadlineFilter.any;
+      _deadline != DeadlineFilter.any ||
+      _minQuantity != null ||
+      _pickup != PickupAvailability.any;
 
   @override
   void dispose() {
@@ -79,6 +92,8 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
       _category = null;
       _area = null;
       _deadline = DeadlineFilter.any;
+      _minQuantity = null;
+      _pickup = PickupAvailability.any;
     });
   }
 
@@ -100,11 +115,40 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
             category: _category,
             area: area,
             deadlineWithin: _deadline.window,
+            minQuantity: _minQuantity,
+            availableOf: state.remainingQuantity,
+            pickup: _pickup,
           );
+          final blocked = state.myNgoRequestBlockedReason;
           return Scaffold(
-            appBar: AppBar(title: const Text('Browse Donations')),
+            appBar: AppBar(
+              automaticallyImplyLeading: widget.showBack,
+              title: const Text('Explore Donations'),
+              actions: [
+                IconButton(
+                  tooltip: 'Refresh',
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: () {
+                    state.processExpiry();
+                    state.refresh();
+                  },
+                ),
+              ],
+            ),
             body: NgoPage(
+              onRefresh: () async {
+                state.processExpiry();
+                state.refresh();
+              },
               children: [
+                if (blocked != null) ...[
+                  DonorNotice(
+                    tone: DonorTone.warning,
+                    icon: Icons.verified_user_outlined,
+                    message: '$blocked You can still browse donations.',
+                  ),
+                  const SizedBox(height: DonorSpace.md),
+                ],
                 TextField(
                   controller: _searchController,
                   decoration: InputDecoration(
@@ -204,6 +248,50 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
                             onChanged: (v) => setState(() => _area = v),
                           ),
                         ),
+                        SizedBox(
+                          width: width,
+                          child: DropdownButtonFormField<double?>(
+                            key: ValueKey('qty-$_minQuantity'),
+                            initialValue: _minQuantity,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Available quantity',
+                            ),
+                            items: [
+                              for (final q in _quantityOptions)
+                                DropdownMenuItem<double?>(
+                                  value: q,
+                                  child: Text(
+                                    q == null
+                                        ? 'Any quantity'
+                                        : 'At least ${q.toInt()}',
+                                  ),
+                                ),
+                            ],
+                            onChanged: (v) => setState(() => _minQuantity = v),
+                          ),
+                        ),
+                        SizedBox(
+                          width: width,
+                          child: DropdownButtonFormField<PickupAvailability>(
+                            key: ValueKey('pickup-$_pickup'),
+                            initialValue: _pickup,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Pickup availability',
+                            ),
+                            items: [
+                              for (final p in PickupAvailability.values)
+                                DropdownMenuItem(
+                                  value: p,
+                                  child: Text(p.label),
+                                ),
+                            ],
+                            onChanged: (v) => setState(
+                              () => _pickup = v ?? PickupAvailability.any,
+                            ),
+                          ),
+                        ),
                       ],
                     );
                   },
@@ -245,6 +333,7 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
                       padding: const EdgeInsets.only(bottom: DonorSpace.md),
                       child: NgoDonationCard(
                         donation: donation,
+                        available: state.remainingQuantity(donation),
                         alreadyRequested:
                             state.myOpenRequestFor(donation.id) != null,
                         onTap: () => Navigator.push(
@@ -256,8 +345,10 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
                             ),
                           ),
                         ),
-                        onRequest: () =>
-                            startPickupRequest(context, state, donation),
+                        onRequest: blocked != null
+                            ? null
+                            : () =>
+                                  startPickupRequest(context, state, donation),
                       ),
                     ),
               ],

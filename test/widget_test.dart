@@ -84,9 +84,31 @@ void main() {
     );
     await tester.tap(find.text('Add Donation'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, 'Rice');
-    await tester.enterText(find.byType(TextField).at(1), '5');
-    await tester.enterText(find.byType(TextField).at(2), 'F-7, Islamabad');
+    // Fields are found by label: the form now also has the SRS FR-11
+    // divisibility choice, FR-12 food details and the safety declaration.
+    // Each one is scrolled into view before it is used.
+    Future<void> reveal(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> fill(String label, String text) async {
+      final field = find.widgetWithText(TextFormField, label);
+      await reveal(field);
+      await tester.enterText(field, text);
+    }
+
+    await fill('Food name', 'Rice');
+    await fill('Quantity', '5');
+    await reveal(find.text('One lot'));
+    await tester.tap(find.text('One lot'));
+    await fill('Food type and state', 'Cooked, warm');
+    await fill('Storage method', 'Room temperature');
+    await fill('Packaging condition', 'Sealed boxes');
+    await fill('General pickup area', 'F-7, Islamabad');
+    await reveal(find.byType(CheckboxListTile));
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
     // The form's ListView is the scrollable to drag: picking
     // `find.byType(Scrollable).last` selects a TextField's internal
     // scrollable (viewport 72, range 0..0), which can never reveal

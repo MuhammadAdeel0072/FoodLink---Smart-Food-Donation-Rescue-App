@@ -543,8 +543,8 @@ class DeadlineRing extends StatelessWidget {
         dimension: size,
         child: TweenAnimationBuilder<double>(
           tween: Tween(begin: 0, end: info.fraction),
-          duration: const Duration(milliseconds: 650),
-          curve: Curves.easeOutCubic,
+          duration: DonorMotion.duration(context, DonorMotion.progress),
+          curve: DonorMotion.standardCurve,
           builder: (context, value, child) => CustomPaint(
             painter: _RingPainter(
               fraction: value,
@@ -966,7 +966,7 @@ class DonorNotice extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(actionLabel!),
+                          Flexible(child: Text(actionLabel!)),
                           const SizedBox(width: 4),
                           const Icon(Icons.arrow_forward_rounded, size: 18),
                         ],
@@ -1046,8 +1046,8 @@ class DonorStatCard extends StatelessWidget {
             const SizedBox(height: 12),
             TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: value.toDouble()),
-              duration: const Duration(milliseconds: 500),
-              curve: Curves.easeOutCubic,
+              duration: DonorMotion.duration(context, DonorMotion.count),
+              curve: DonorMotion.standardCurve,
               builder: (context, v, _) => Text(
                 v.round().toString(),
                 style: const TextStyle(
@@ -1139,7 +1139,7 @@ class DonationProgress extends StatelessWidget {
             for (var i = 0; i < _flow.length; i++) ...[
               Expanded(
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 350),
+                  duration: DonorMotion.duration(context, DonorMotion.emphasis),
                   height: 6,
                   decoration: BoxDecoration(
                     color: i <= index
@@ -1322,4 +1322,267 @@ void showDonorSnack(
       ),
     ),
   );
+}
+
+// ---------------------------------------------------------------------
+// Reason capture (SRS BR-13, FR-17, FR-45)
+// ---------------------------------------------------------------------
+
+/// Asks for a decision with a reason. Returns the trimmed reason when the
+/// user confirms (possibly empty when [reasonRequired] is false), or null
+/// when they dismiss. Tapping a suggestion fills the field; the text can
+/// still be edited.
+Future<String?> showDonorReasonDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String confirmLabel,
+  required String cancelLabel,
+  required String fieldLabel,
+  required bool reasonRequired,
+  required String missingReasonText,
+  List<String> suggestions = const [],
+  String? hint,
+  bool destructive = true,
+  IconData? icon,
+  int maxLength = 300,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => _ReasonDialog(
+      title: title,
+      message: message,
+      confirmLabel: confirmLabel,
+      cancelLabel: cancelLabel,
+      fieldLabel: fieldLabel,
+      reasonRequired: reasonRequired,
+      missingReasonText: missingReasonText,
+      suggestions: suggestions,
+      hint: hint,
+      destructive: destructive,
+      icon: icon,
+      maxLength: maxLength,
+    ),
+  );
+}
+
+class _ReasonDialog extends StatefulWidget {
+  const _ReasonDialog({
+    required this.title,
+    required this.message,
+    required this.confirmLabel,
+    required this.cancelLabel,
+    required this.fieldLabel,
+    required this.reasonRequired,
+    required this.missingReasonText,
+    required this.suggestions,
+    required this.hint,
+    required this.destructive,
+    required this.icon,
+    required this.maxLength,
+  });
+
+  final String title;
+  final String message;
+  final String confirmLabel;
+  final String cancelLabel;
+  final String fieldLabel;
+  final bool reasonRequired;
+  final String missingReasonText;
+  final List<String> suggestions;
+  final String? hint;
+  final bool destructive;
+  final IconData? icon;
+  final int maxLength;
+
+  @override
+  State<_ReasonDialog> createState() => _ReasonDialogState();
+}
+
+class _ReasonDialogState extends State<_ReasonDialog> {
+  final _controller = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _confirm() {
+    final reason = _controller.text.trim();
+    if (widget.reasonRequired && reason.isEmpty) {
+      setState(() => _error = widget.missingReasonText);
+      return;
+    }
+    Navigator.pop(context, reason);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    final color = widget.destructive ? DonorColors.danger : DonorColors.primary;
+    final soft = widget.destructive
+        ? DonorColors.dangerSoft
+        : DonorColors.primarySoft;
+    // The content scrolls while the two actions stay pinned at the
+    // bottom, so they are reachable on short screens and with the
+    // keyboard open.
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: soft,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            widget.icon ?? Icons.warning_amber_rounded,
+                            color: color,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: DonorSpace.md),
+                        Expanded(
+                          child: Text(widget.title, style: theme.titleLarge),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: DonorSpace.md),
+                    Text(
+                      widget.message,
+                      style: theme.bodyMedium?.copyWith(
+                        color: DonorColors.muted,
+                      ),
+                    ),
+                    const SizedBox(height: DonorSpace.lg),
+                    if (widget.suggestions.isNotEmpty) ...[
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final s in widget.suggestions)
+                            ActionChip(
+                              label: Text(s),
+                              onPressed: () => setState(() {
+                                _controller.text = s;
+                                _controller.selection = TextSelection.collapsed(
+                                  offset: s.length,
+                                );
+                                _error = null;
+                              }),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: DonorSpace.md),
+                    ],
+                    TextField(
+                      controller: _controller,
+                      maxLines: 3,
+                      minLines: 1,
+                      maxLength: widget.maxLength,
+                      textCapitalization: TextCapitalization.sentences,
+                      onChanged: (_) {
+                        if (_error != null) setState(() => _error = null);
+                      },
+                      decoration: InputDecoration(
+                        labelText: widget.fieldLabel,
+                        hintText: widget.hint,
+                        errorText: _error,
+                        alignLabelWithHint: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, DonorSpace.sm, 24, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: DonorColors.muted,
+                        minimumSize: const Size(0, 48),
+                      ),
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(
+                        widget.cancelLabel,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: DonorSpace.sm),
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: color,
+                        minimumSize: const Size(0, 48),
+                      ),
+                      onPressed: _confirm,
+                      child: Text(
+                        widget.confirmLabel,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------
+// Page transition
+// ---------------------------------------------------------------------
+
+/// Donor page route: a short fade with a slight upward slide
+/// ([DonorMotion.standard]). Under reduced motion the page appears
+/// immediately.
+class DonorPageRoute<T> extends PageRouteBuilder<T> {
+  DonorPageRoute({required WidgetBuilder builder, super.settings})
+    : super(
+        transitionDuration: DonorMotion.standard,
+        reverseTransitionDuration: DonorMotion.fast,
+        pageBuilder: (context, _, _) => builder(context),
+        transitionsBuilder: (context, animation, _, child) {
+          if (DonorMotion.reduceMotion(context)) return child;
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: DonorMotion.standardCurve,
+            reverseCurve: Curves.easeIn,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.04),
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            ),
+          );
+        },
+      );
 }

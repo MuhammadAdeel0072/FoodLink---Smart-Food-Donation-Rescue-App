@@ -10,7 +10,21 @@ import 'package:flutter/material.dart';
 /// derived from its donation — see `DonorState.requestStage`. This
 /// keeps one source of truth and leaves the request enum (used by the
 /// Donor and Admin modules) unchanged.
-enum NgoRequestStage { pending, approved, collected, delivered, rejected, cancelled }
+enum NgoRequestStage {
+  pending,
+  approved,
+  collected,
+  delivered,
+  rejected,
+  cancelled,
+
+  /// The request lapsed at the donation's safe-use deadline (SRS FR-48).
+  /// Stored as a cancelled request with an expiry marker until DEC-12.
+  expired,
+
+  /// The NGO refused the food at collection (SRS FR-49).
+  notCollected,
+}
 
 extension NgoRequestStageX on NgoRequestStage {
   String get label {
@@ -27,6 +41,10 @@ extension NgoRequestStageX on NgoRequestStage {
         return 'Rejected';
       case NgoRequestStage.cancelled:
         return 'Cancelled';
+      case NgoRequestStage.expired:
+        return 'Expired';
+      case NgoRequestStage.notCollected:
+        return 'Not collected';
     }
   }
 
@@ -44,7 +62,10 @@ extension NgoRequestStageX on NgoRequestStage {
       case NgoRequestStage.rejected:
         return const Color(0xFFB91C1C);
       case NgoRequestStage.cancelled:
+      case NgoRequestStage.expired:
         return const Color(0xFF6B7280);
+      case NgoRequestStage.notCollected:
+        return const Color(0xFFB91C1C);
     }
   }
 
@@ -62,6 +83,10 @@ extension NgoRequestStageX on NgoRequestStage {
         return Icons.block;
       case NgoRequestStage.cancelled:
         return Icons.cancel_outlined;
+      case NgoRequestStage.expired:
+        return Icons.timer_off_outlined;
+      case NgoRequestStage.notCollected:
+        return Icons.report_gmailerrorred_outlined;
     }
   }
 
@@ -71,6 +96,6 @@ extension NgoRequestStageX on NgoRequestStage {
       this == NgoRequestStage.approved ||
       this == NgoRequestStage.collected;
 
-  /// Final: delivered, rejected or cancelled.
+  /// Final: delivered, rejected, cancelled, expired or not collected.
   bool get isFinal => !isActive;
 }

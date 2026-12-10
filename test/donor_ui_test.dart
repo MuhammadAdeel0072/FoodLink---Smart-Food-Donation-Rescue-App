@@ -10,7 +10,9 @@ import 'package:foodlink/screens/donor/donor_dashboard_screen.dart';
 import 'package:foodlink/screens/donor/donor_profile_screen.dart';
 import 'package:foodlink/screens/donor/edit_donation_screen.dart';
 import 'package:foodlink/screens/donor/edit_profile_screen.dart';
+import 'package:foodlink/screens/donor/donor_notifications_screen.dart';
 import 'package:foodlink/screens/donor/my_donations_screen.dart';
+import 'package:foodlink/screens/donor/pickup_coordination_screen.dart';
 import 'package:foodlink/screens/donor/pickup_requests_screen.dart';
 import 'package:foodlink/screens/donor/request_details_screen.dart';
 import 'package:foodlink/screens/role_selection_screen.dart';
@@ -72,6 +74,8 @@ void main() {
     DonationHistoryScreen(state: state),
     DonorProfileScreen(state: state),
     EditProfileScreen(state: state),
+    PickupCoordinationScreen(requestId: 'req-3', state: state),
+    DonorNotificationsScreen(state: state),
   ];
 
   group('Donor screens fit common Android sizes', () {
@@ -139,11 +143,25 @@ void main() {
       );
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
+      // SRS BR-13: a reason is required before the donation is cancelled.
+      await tester.tap(find.text('Cancel Donation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Please give a reason.'), findsOneWidget);
+      expect(
+        state.donationRepository.getById('don-2')!.status,
+        DonationStatus.available,
+      );
+      await tester.tap(find.text('Food no longer available'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Cancel Donation'));
       await tester.pumpAndSettle();
       expect(
         state.donationRepository.getById('don-2')!.status,
         DonationStatus.cancelled,
+      );
+      expect(
+        state.donationRepository.getById('don-2')!.cancellationReason,
+        'Food no longer available',
       );
       expect(find.text('“Fresh Bread” cancelled.'), findsOneWidget);
     });
@@ -263,7 +281,20 @@ void main() {
       state.auth.loginAsSampleDonor();
       await pump(tester, DonationHistoryScreen(state: state));
       expect(find.text('Profile updated'), findsNothing);
+      // The seeded "created" events are hours old; depending on the time
+      // of day they sit below the first screen of the lazy list, so
+      // scroll to them instead of assuming they are already built.
+      for (var i = 0;
+          i < 10 && find.text('Donation created').evaluate().isEmpty;
+          i++) {
+        await tester.drag(
+          find.byType(Scrollable).first,
+          const Offset(0, -300),
+        );
+        await tester.pumpAndSettle();
+      }
       expect(find.text('Donation created'), findsWidgets);
+      expect(find.text('Profile updated'), findsNothing);
     });
 
     testWidgets('profile log out asks first and signs out', (tester) async {
