@@ -5,6 +5,8 @@ import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../models/food_info.dart';
+import '../../models/local_attachment.dart';
+import '../../widgets/donor/attachment_widgets.dart';
 import '../../widgets/donor/donor_components.dart';
 
 /// Shared donation form used by Create (FR-10) and Edit (FR-15).
@@ -17,7 +19,10 @@ import '../../widgets/donor/donor_components.dart';
 /// (never the exact address — that is shared privately after approval,
 /// BR-15); notes; and the safety declaration (FR-12). Fields are grouped
 /// into short numbered sections so the form never feels long. Photos
-/// (FR-13) wait on decision DEC-19.
+/// (FR-13) are optional local files under decision DEC-19. With
+/// [allowDraft] the listing can be saved as a §6.3 Draft (not shown to
+/// NGOs); it is validated in full either way. Pops with `true` when
+/// published or saved, or `'draft'` when saved as a draft.
 ///
 /// Validation is done inline by the [Form] (and live for the time
 /// fields) and again by [DonorState]; [onSubmit] throws
@@ -30,11 +35,15 @@ class DonationForm extends StatefulWidget {
     required this.submitLabel,
     required this.onSubmit,
     this.initial,
+    this.allowDraft = false,
   });
 
   final String title;
   final String submitLabel;
   final DonationModel? initial;
+
+  /// Shows "Save as draft" next to the submit button (create only).
+  final bool allowDraft;
 
   /// Called only after form validation passes. May throw with a
   /// message that is shown to the user.
@@ -51,6 +60,8 @@ class DonationForm extends StatefulWidget {
     required bool divisible,
     required FoodInfo foodInfo,
     required bool declarationAccepted,
+    required List<LocalAttachment> photos,
+    required bool publish,
   })
   onSubmit;
 
@@ -84,11 +95,13 @@ class _DonationFormState extends State<DonationForm> {
   /// Time-field errors are shown after the first submit attempt (or
   /// once the donor changes a time), not before they have done anything.
   bool _showTimeErrors = false;
+  late List<LocalAttachment> _photos;
 
   @override
   void initState() {
     super.initState();
     final initial = widget.initial;
+    _photos = List<LocalAttachment>.of(initial?.photos ?? const []);
     final now = DateTime.now();
     _foodNameController = TextEditingController(text: initial?.foodName ?? '');
     _quantityController = TextEditingController(
@@ -122,10 +135,17 @@ class _DonationFormState extends State<DonationForm> {
     _deadline =
         initial?.safeUseDeadline ??
         DateTime(now.year, now.month, now.day + 1, 18);
+    // Default window today 17:00–19:00; once that has passed, the next
+    // two hours from now (BR-01: the window must end in the future).
+    final evening = DateTime(now.year, now.month, now.day, 19);
+    final late = !evening.isAfter(now);
+    final soon = DateTime(now.year, now.month, now.day, now.hour + 1);
     _pickupStart =
-        initial?.pickupStart ?? DateTime(now.year, now.month, now.day, 17);
+        initial?.pickupStart ??
+        (late ? soon : DateTime(now.year, now.month, now.day, 17));
     _pickupEnd =
-        initial?.pickupEnd ?? DateTime(now.year, now.month, now.day, 19);
+        initial?.pickupEnd ??
+        (late ? soon.add(const Duration(hours: 2)) : evening);
   }
 
   @override
@@ -227,7 +247,7 @@ class _DonationFormState extends State<DonationForm> {
     });
   }
 
-  void _submit() {
+  void _submit({bool publish = true}) {
     FocusScope.of(context).unfocus();
     final fieldsValid = _formKey.currentState!.validate();
     setState(() => _showTimeErrors = true);
@@ -279,6 +299,8 @@ class _DonationFormState extends State<DonationForm> {
           allergens: _allergensController.text,
         ),
         declarationAccepted: _declared,
+        photos: _photos,
+        publish: publish,
       );
     } on ArgumentError catch (e) {
       showDonorSnack(context, '${e.message}', error: true);
@@ -288,7 +310,7 @@ class _DonationFormState extends State<DonationForm> {
       return;
     }
     if (!mounted) return;
-    Navigator.pop(context, true);
+    Navigator.pop<Object>(context, publish ? true : 'draft');
   }
 
   @override
@@ -298,13 +320,31 @@ class _DonationFormState extends State<DonationForm> {
       child: Scaffold(
         appBar: AppBar(title: Text(widget.title)),
         bottomNavigationBar: DonorBottomBar(
-          child: SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed: _submit,
-              child: Text(widget.submitLabel),
-            ),
-          ),
+          child: widget.allowDraft
+              ? Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _submit(publish: false),
+                        child: const Text(DonorStrings.saveDraft),
+                      ),
+                    ),
+                    const SizedBox(width: DonorSpace.md),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _submit,
+                        child: Text(widget.submitLabel),
+                      ),
+                    ),
+                  ],
+                )
+              : SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: _submit,
+                    child: Text(widget.submitLabel),
+                  ),
+                ),
         ),
         body: Form(
           key: _formKey,
@@ -636,6 +676,19 @@ class _DonationFormState extends State<DonationForm> {
                             hintText: DonorStrings.notesHint,
                             alignLabelWithHint: true,
                           ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: DonorSpace.lg),
+                    _FormSection(
+                      step: 5,
+                      title: DonorStrings.photosSectionTitle,
+                      subtitle: DonorStrings.photosSectionSubtitle,
+                      children: [
+                        DonationPhotosField(
+                          photos: _photos,
+                          onChanged: (photos) =>
+                              setState(() => _photos = photos),
                         ),
                       ],
                     ),

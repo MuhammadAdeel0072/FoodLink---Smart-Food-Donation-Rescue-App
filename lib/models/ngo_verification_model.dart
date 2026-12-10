@@ -1,12 +1,15 @@
 /// NGO verification submission (SRS FR-21 – FR-25).
 ///
-/// Phase 1 prototype: documents are *selected* (name and type only) and
-/// are never uploaded anywhere. In the Firebase phase each document
-/// becomes a file in a private Storage path, readable only by the NGO
-/// and administrators (NFR-03, §13.3), and allowed types and sizes come
-/// from DEC-19. Nothing in this record may appear in notification text
-/// (FR-59).
+/// Documents are real files chosen with the device file picker and
+/// validated by content type and size (decision DEC-19: PDF, JPEG or PNG,
+/// at most 10 MB each, at most 5 per submission). Prototype: the files
+/// stay on the device; they are not uploaded anywhere. In the Firebase
+/// phase each document becomes a file in a private Storage path, readable
+/// only by the NGO and administrators (NFR-03, §13.3). Nothing in this
+/// record may appear in notification text (FR-59).
 library;
+
+import 'local_attachment.dart';
 
 /// Kinds of supporting document an NGO can attach.
 enum VerificationDocumentType {
@@ -31,20 +34,47 @@ extension VerificationDocumentTypeLabel on VerificationDocumentType {
   }
 }
 
-/// A selected (not uploaded) supporting document.
+/// A supporting document: a validated file on the device plus its kind.
 class VerificationDocument {
   const VerificationDocument({
     required this.fileName,
     required this.type,
     required this.selectedAt,
+    this.file,
   });
+
+  /// Builds a document from a validated file.
+  factory VerificationDocument.fromFile(
+    LocalAttachment file,
+    VerificationDocumentType type,
+  ) => VerificationDocument(
+    fileName: file.fileName,
+    type: type,
+    selectedAt: file.addedAt,
+    file: file,
+  );
 
   final String fileName;
   final VerificationDocumentType type;
   final DateTime selectedAt;
 
-  /// Always false in the prototype: there is no file storage yet.
+  /// The validated file. Null only for a name with no file (older
+  /// prototype data), which cannot be submitted.
+  final LocalAttachment? file;
+
+  /// A real, validated file is attached. A file name alone never counts.
+  bool get hasFile => file != null;
+
+  /// Always false: the prototype keeps files on the device only.
   bool get uploaded => false;
+
+  VerificationDocument withType(VerificationDocumentType newType) =>
+      VerificationDocument(
+        fileName: fileName,
+        type: newType,
+        selectedAt: selectedAt,
+        file: file,
+      );
 }
 
 /// The NGO's current verification information and the latest decision.

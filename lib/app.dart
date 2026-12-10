@@ -1,9 +1,42 @@
 import 'package:flutter/material.dart';
 
 import 'screens/welcome_screen.dart';
+import 'state/donor_state.dart';
 
-class FoodLinkApp extends StatelessWidget {
-  const FoodLinkApp({super.key});
+/// Root widget. Expiry (SRS FR-48, BR-14, decision DEC-04) is evaluated
+/// when the app starts and every time it returns to the foreground, in
+/// addition to the checks inside each workflow. In the Firebase phase
+/// this is the scheduled `expireDonations` function.
+class FoodLinkApp extends StatefulWidget {
+  const FoodLinkApp({super.key, this.state});
+
+  /// State to evaluate; defaults to [DonorState.instance].
+  final DonorState? state;
+
+  @override
+  State<FoodLinkApp> createState() => _FoodLinkAppState();
+}
+
+class _FoodLinkAppState extends State<FoodLinkApp> with WidgetsBindingObserver {
+  DonorState get _state => widget.state ?? DonorState.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _state.processExpiry();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (lifecycle == AppLifecycleState.resumed) _state.processExpiry();
+  }
 
   @override
   Widget build(BuildContext context) {

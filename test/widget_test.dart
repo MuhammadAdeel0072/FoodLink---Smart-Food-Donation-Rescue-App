@@ -19,12 +19,19 @@ void main() {
     expect(find.text('Choose Your Role'), findsOneWidget);
   });
 
-  testWidgets('welcome login opens the preview form', (tester) async {
+  // Phase C (Task 4): the login form is real login only. The old
+  // "View Demo" shortcut and the demo-credentials panel are gone; sample
+  // accounts are reached through the separate Demo preview.
+  testWidgets('welcome login opens the login form without demo shortcuts', (
+    tester,
+  ) async {
     await tester.pumpWidget(const FoodLinkApp());
     await tester.tap(find.text('Log In'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back'), findsOneWidget);
-    expect(find.text('View Demo'), findsOneWidget);
+    expect(find.text('View Demo'), findsNothing);
+    expect(find.text('Demo accounts'), findsNothing);
+    expect(find.textContaining('demo1234'), findsNothing);
   });
 
   for (final role in ['Donor', 'NGO', 'Admin']) {
@@ -45,11 +52,35 @@ void main() {
         find.text(role == 'Admin' ? 'Log In' : 'Sign Up'),
         role == 'Admin' ? findsWidgets : findsOneWidget,
       );
-      await tester.ensureVisible(find.text('View Demo'));
-      await tester.tap(find.text('View Demo'));
+      // Phase C: role selection leads to real sign-up / login only. The
+      // role's dashboard is reached through the labelled Demo preview on
+      // the welcome screen instead of a shortcut on the auth form.
+      expect(find.text('View Demo'), findsNothing);
+      await tester.pageBack();
       await tester.pumpAndSettle();
-      // NGO / Admin now sign in as their seeded demo accounts and open
-      // their real dashboards (no longer the legacy preview screen).
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Demo preview (sample data)'));
+      await tester.pumpAndSettle();
+      final tile = find.text(
+        role == 'Donor'
+            ? 'Preview as the sample donor'
+            : role == 'NGO'
+            ? 'Preview as the sample NGO'
+            : 'Preview as the sample administrator',
+      );
+      await tester.dragUntilVisible(
+        tile,
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Demo preview · sample data, not a real account'),
+        findsOneWidget,
+      );
       expect(
         find.text(
           role == 'Donor'
@@ -106,6 +137,11 @@ void main() {
     await fill('Storage method', 'Room temperature');
     await fill('Packaging condition', 'Sealed boxes');
     await fill('General pickup area', 'F-7, Islamabad');
+    // Close the keyboard like a user would: a focused field scrolls
+    // itself back into view, and the Photos section (FR-13, DEC-19) now
+    // sits between it and the declaration.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
     await reveal(find.byType(CheckboxListTile));
     await tester.tap(find.byType(CheckboxListTile));
     await tester.pumpAndSettle();

@@ -4,6 +4,7 @@ import '../../core/strings/admin_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/issue_report_model.dart';
+import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/admin/admin_widgets.dart';
 import '../../widgets/donor/donor_components.dart';
@@ -196,7 +197,9 @@ class AdminIssueDetailsScreen extends StatelessWidget {
                 const SizedBox(height: DonorSpace.md),
                 DonorMetaLine(
                   icon: Icons.schedule_rounded,
-                  text: 'Reported ${DonorFormat.dateTime(r.createdAt)}',
+                  text:
+                      '${r.reference} · Reported '
+                      '${DonorFormat.dateTime(r.createdAt)}',
                 ),
               ],
             ),
@@ -235,9 +238,7 @@ class AdminIssueDetailsScreen extends StatelessWidget {
                   AdminLinkRow(
                     icon: Icons.local_shipping_outlined,
                     title: 'Pickup request',
-                    subtitle:
-                        r.category == IssueCategory.transaction &&
-                            r.status.isOpen
+                    subtitle: r.opensDispute && r.status.isOpen
                         ? 'Related pickup · disputed until resolved'
                         : 'Related pickup',
                     onTap: () => _push(
@@ -319,12 +320,38 @@ class AdminIssueDetailsScreen extends StatelessWidget {
               onPressed: () => _note(context, s, r.id),
             ),
             const SizedBox(height: DonorSpace.md),
+            if (s.requestRepository.getById(r.relatedRequestId)?.status ==
+                PickupRequestStatus.disputed) ...[
+              // §6.2 Disputed: the administrator decides how it ends.
+              const DonorNotice(
+                tone: DonorTone.warning,
+                icon: Icons.report_gmailerrorred,
+                title: AdminStrings.disputeTitle,
+                message: AdminStrings.disputeMessage,
+              ),
+              const SizedBox(height: DonorSpace.md),
+            ],
             FilledButton.icon(
               icon: const Icon(Icons.task_alt_rounded),
               label: const Text('Resolve'),
               onPressed: () => _close(context, s, r.id, resolve: true),
             ),
             const SizedBox(height: DonorSpace.md),
+            // Only the transaction report behind the dispute can end it.
+            if (r.category == IssueCategory.transaction &&
+                s.requestRepository.getById(r.relatedRequestId)?.status ==
+                    PickupRequestStatus.disputed) ...[
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: DonorColors.danger,
+                ),
+                icon: const Icon(Icons.event_busy_outlined),
+                label: const Text(AdminStrings.resolveCancelPickup),
+                onPressed: () =>
+                    _close(context, s, r.id, resolve: true, cancel: true),
+              ),
+              const SizedBox(height: DonorSpace.md),
+            ],
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
                 foregroundColor: DonorColors.danger,
@@ -366,27 +393,42 @@ class AdminIssueDetailsScreen extends StatelessWidget {
     DonorState s,
     String id, {
     required bool resolve,
+    bool cancel = false,
   }) async {
     final text = await askAdminReason(
       context,
-      title: resolve ? 'Resolve report?' : 'Dismiss report?',
-      message: resolve
+      title: cancel
+          ? AdminStrings.resolveCancelTitle
+          : resolve
+          ? 'Resolve report?'
+          : 'Dismiss report?',
+      message: cancel
+          ? AdminStrings.resolveCancelMessage
+          : resolve
           ? 'Describe what was done. The reporter is told the report was '
                 'resolved.'
           : 'Explain why no action is needed. The reporter is told the '
                 'report was dismissed.',
-      confirmLabel: resolve ? 'Resolve' : 'Dismiss',
+      confirmLabel: cancel
+          ? AdminStrings.resolveCancelConfirm
+          : resolve
+          ? 'Resolve'
+          : 'Dismiss',
       fieldLabel: resolve ? 'Resolution' : 'Reason',
-      destructive: !resolve,
+      destructive: !resolve || cancel,
       icon: resolve ? Icons.task_alt_rounded : null,
     );
     if (text == null || !context.mounted) return;
     runAdminAction(
       context,
       () => resolve
-          ? s.resolveIssue(id, resolution: text)
+          ? s.resolveIssue(id, resolution: text, cancelPickup: cancel)
           : s.dismissIssue(id, reason: text),
-      success: resolve ? 'Report resolved.' : 'Report dismissed.',
+      success: cancel
+          ? AdminStrings.resolveCancelDone
+          : resolve
+          ? 'Report resolved.'
+          : 'Report dismissed.',
     );
   }
 }

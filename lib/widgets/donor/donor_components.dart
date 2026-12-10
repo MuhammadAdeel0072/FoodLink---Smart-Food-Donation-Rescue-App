@@ -230,6 +230,14 @@ class DonorStatusStyle {
 
   static DonorStatusStyle donation(DonationStatus status) {
     switch (status) {
+      case DonationStatus.draft:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.neutral,
+          background: DonorColors.neutralSoft,
+          icon: Icons.edit_note_outlined,
+          description: 'Saved but not published. NGOs cannot see it yet.',
+        );
       case DonationStatus.available:
         return DonorStatusStyle(
           label: status.label,
@@ -238,13 +246,21 @@ class DonorStatusStyle {
           icon: Icons.storefront_outlined,
           description: 'Listed and visible to NGOs.',
         );
-      case DonationStatus.requested:
+      case DonationStatus.partiallyReserved:
         return DonorStatusStyle(
           label: status.label,
-          foreground: DonorColors.accentInk,
-          background: DonorColors.accentSoft,
-          icon: Icons.mark_email_unread_outlined,
-          description: 'NGOs have asked for it. Approve one request.',
+          foreground: DonorColors.info,
+          background: DonorColors.infoSoft,
+          icon: Icons.bookmark_add_outlined,
+          description: 'Part is reserved; the rest is still open to NGOs.',
+        );
+      case DonationStatus.partiallyCollected:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.violet,
+          background: DonorColors.violetSoft,
+          icon: Icons.local_shipping_outlined,
+          description: 'Part has been collected; more pickups are open.',
         );
       case DonationStatus.reserved:
         return DonorStatusStyle(
@@ -262,13 +278,21 @@ class DonorStatusStyle {
           icon: Icons.local_shipping_outlined,
           description: 'The NGO has collected the food.',
         );
-      case DonationStatus.delivered:
+      case DonationStatus.completed:
         return DonorStatusStyle(
           label: status.label,
           foreground: DonorColors.teal,
           background: DonorColors.tealSoft,
           icon: Icons.volunteer_activism_outlined,
           description: 'Delivered to people in need.',
+        );
+      case DonationStatus.expired:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.warning,
+          background: DonorColors.warningSoft,
+          icon: Icons.timer_off_outlined,
+          description: 'Passed its safe-use deadline before collection.',
         );
       case DonationStatus.cancelled:
         return DonorStatusStyle(
@@ -278,13 +302,13 @@ class DonorStatusStyle {
           icon: Icons.block_outlined,
           description: 'You cancelled this donation.',
         );
-      case DonationStatus.removed:
+      case DonationStatus.underReview:
         return DonorStatusStyle(
           label: status.label,
-          foreground: DonorColors.neutral,
-          background: DonorColors.neutralSoft,
-          icon: Icons.remove_circle_outline,
-          description: 'Removed by a FoodLink admin.',
+          foreground: DonorColors.accentInk,
+          background: DonorColors.accentSoft,
+          icon: Icons.visibility_off_outlined,
+          description: 'Hidden from NGOs while an administrator reviews it.',
         );
     }
   }
@@ -305,7 +329,55 @@ class DonorStatusStyle {
           foreground: DonorColors.primary,
           background: DonorColors.primarySoft,
           icon: Icons.check_circle_outline,
-          description: 'You approved this NGO to collect.',
+          description: 'Approved. Confirm the pickup time and instructions.',
+        );
+      case PickupRequestStatus.scheduled:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.primary,
+          background: DonorColors.primarySoft,
+          icon: Icons.event_available_outlined,
+          description: 'Pickup confirmed. Share the pickup code at handover.',
+        );
+      case PickupRequestStatus.collected:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.violet,
+          background: DonorColors.violetSoft,
+          icon: Icons.local_shipping_outlined,
+          description: 'The NGO collected the food.',
+        );
+      case PickupRequestStatus.delivered:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.teal,
+          background: DonorColors.tealSoft,
+          icon: Icons.volunteer_activism_outlined,
+          description: 'The NGO recorded the distribution.',
+        );
+      case PickupRequestStatus.expired:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.warning,
+          background: DonorColors.warningSoft,
+          icon: Icons.timer_off_outlined,
+          description: 'Closed at the safe-use deadline.',
+        );
+      case PickupRequestStatus.noShow:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.warning,
+          background: DonorColors.warningSoft,
+          icon: Icons.event_busy_outlined,
+          description: 'The pickup was missed. Reschedule or cancel it.',
+        );
+      case PickupRequestStatus.disputed:
+        return DonorStatusStyle(
+          label: status.label,
+          foreground: DonorColors.warning,
+          background: DonorColors.warningSoft,
+          icon: Icons.report_gmailerrorred,
+          description: 'An issue was reported. An administrator will decide.',
         );
       case PickupRequestStatus.rejected:
         return DonorStatusStyle(
@@ -406,9 +478,10 @@ class DeadlineInfo {
     final current = now ?? DateTime.now();
     final closed =
         donation.status == DonationStatus.collected ||
-        donation.status == DonationStatus.delivered ||
+        donation.status == DonationStatus.completed ||
         donation.status == DonationStatus.cancelled ||
-        donation.status == DonationStatus.removed;
+        donation.status == DonationStatus.expired ||
+        donation.status == DonationStatus.draft;
     final remaining = donation.safeUseDeadline.difference(current);
     final total = donation.safeUseDeadline.difference(donation.createdAt);
     final fraction = total.inSeconds <= 0
@@ -513,7 +586,7 @@ class DeadlineRing extends StatelessWidget {
       case DeadlineUrgency.closed:
         centre = Icon(
           donation.status == DonationStatus.cancelled ||
-                  donation.status == DonationStatus.removed
+                  donation.status == DonationStatus.expired
               ? Icons.close_rounded
               : Icons.check_rounded,
           color: info.color,
@@ -1090,33 +1163,49 @@ class DonationProgress extends StatelessWidget {
 
   static const _flow = [
     DonationStatus.available,
-    DonationStatus.requested,
     DonationStatus.reserved,
     DonationStatus.collected,
-    DonationStatus.delivered,
+    DonationStatus.completed,
   ];
+
+  /// Step of a status in [_flow]; partial statuses share the step of
+  /// the full one. -1 when the status is off the normal flow.
+  static int _step(DonationStatus status) {
+    switch (status) {
+      case DonationStatus.partiallyReserved:
+        return 1;
+      case DonationStatus.partiallyCollected:
+        return 2;
+      default:
+        return _flow.indexOf(status);
+    }
+  }
 
   static String _next(DonationStatus status) {
     switch (status) {
       case DonationStatus.available:
-        return 'Next: an NGO requests a pickup.';
-      case DonationStatus.requested:
-        return 'Next: review the requests and approve one NGO.';
+        return 'Next: review NGO requests and approve one.';
+      case DonationStatus.partiallyReserved:
+        return 'Next: the approved NGOs collect; the rest stays open.';
       case DonationStatus.reserved:
         return 'Next: the approved NGO collects the food.';
+      case DonationStatus.partiallyCollected:
+        return 'Next: the remaining pickups are collected.';
       case DonationStatus.collected:
         return 'Next: the NGO confirms delivery.';
-      case DonationStatus.delivered:
+      case DonationStatus.completed:
         return 'Completed — thank you for donating!';
+      case DonationStatus.draft:
+      case DonationStatus.expired:
       case DonationStatus.cancelled:
-      case DonationStatus.removed:
+      case DonationStatus.underReview:
         return '';
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final index = _flow.indexOf(status);
+    final index = _step(status);
     final style = DonorStatusStyle.donation(status);
     final theme = Theme.of(context).textTheme;
     return Column(

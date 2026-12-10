@@ -17,6 +17,11 @@ import 'donor_actions.dart';
 /// reschedule proposal (accept / decline), a no-show report, and the
 /// collection / distribution figures once the NGO records them. Actions
 /// are offered only while the pickup can still be coordinated.
+///
+/// Once Scheduled, the donor sees the one-time pickup code to give the
+/// NGO at the handover, and a fallback to confirm the handover without
+/// it (FR-44, DEC-03). Cancelling is offered until the scheduled time
+/// (DEC-04).
 class ApprovedPickupCard extends StatelessWidget {
   const ApprovedPickupCard({
     super.key,
@@ -40,6 +45,11 @@ class ApprovedPickupCard extends StatelessWidget {
     final confirmed = request.isPickupConfirmed;
     final proposal = request.rescheduleProposal;
     final noShow = request.noShowReport;
+    final showCode =
+        request.status == PickupRequestStatus.scheduled &&
+        request.pickupCode.isNotEmpty &&
+        !collected;
+    final canCancel = state.canCancelApprovedPickup(request);
 
     final (String label, IconData icon, Color tone, Color soft) = delivered
         ? (
@@ -165,15 +175,50 @@ class ApprovedPickupCard extends StatelessWidget {
                 style: theme.bodyMedium,
               ),
             ),
+          if (showCode) ...[
+            _PickupCodePanel(code: request.pickupCode),
+            const SizedBox(height: DonorSpace.sm),
+            if (request.handover == null && request.isCodeLocked) ...[
+              const DonorNotice(
+                tone: DonorTone.warning,
+                icon: Icons.lock_outline,
+                message: DonorStrings.codeLockedDonor,
+              ),
+              const SizedBox(height: DonorSpace.sm),
+            ],
+            if (request.handover == null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
+                  onPressed: () =>
+                      confirmHandoverWithoutCode(context, state, request),
+                  icon: const Icon(Icons.how_to_reg_outlined),
+                  label: const Text(DonorStrings.handoverFallbackAction),
+                ),
+              ),
+          ],
+          if (request.handover != null)
+            DonorInfoRow(
+              icon: Icons.how_to_reg_outlined,
+              label: DonorStrings.handoverRow,
+              value: [
+                request.handover!.label,
+                DonorFormat.dateTime(request.handover!.confirmedAt),
+                if (request.handover!.reason.isNotEmpty)
+                  request.handover!.reason,
+              ].join(' · '),
+            ),
           if (collected)
             DonorInfoRow(
               icon: Icons.local_shipping_outlined,
               label: DonorStrings.collectedRow,
               value: [
-                DonorFormat.quantity(
-                  request.collectedQuantity ?? request.requestedQuantity,
-                  request.unit,
-                ),
+                // FR-34/FR-43: an unrecorded quantity is not the approved one.
+                if (request.collectedQuantity != null)
+                  DonorFormat.quantity(request.collectedQuantity!, request.unit)
+                else
+                  DonorStrings.quantityNotRecorded,
                 if (request.collectedAt != null)
                   DonorFormat.dateTime(request.collectedAt!),
               ].join(' · '),
@@ -231,8 +276,14 @@ class ApprovedPickupCard extends StatelessWidget {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: DonorColors.danger,
                     ),
-                    onPressed: () =>
-                        confirmCancelApprovedPickup(context, state, request),
+                    // DEC-04: no cancelling after the scheduled time.
+                    onPressed: canCancel
+                        ? () => confirmCancelApprovedPickup(
+                            context,
+                            state,
+                            request,
+                          )
+                        : null,
                     child: const Text(DonorStrings.pickupCancelAction),
                   ),
                 ),
@@ -250,6 +301,14 @@ class ApprovedPickupCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (!canCancel)
+              const Padding(
+                padding: EdgeInsets.only(top: DonorSpace.sm),
+                child: DonorMetaLine(
+                  icon: Icons.info_outline,
+                  text: DonorStrings.cancelCutoffPassed,
+                ),
+              ),
             if (state.canReportNoShow(request))
               Align(
                 alignment: Alignment.centerLeft,
@@ -347,6 +406,55 @@ class _RescheduleBanner extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The one-time 6-digit pickup code (SRS FR-44, DEC-03), shown only to
+/// the donor of a scheduled pickup. Large, spaced digits for reading it
+/// aloud; never put in notifications or history (FR-59).
+class _PickupCodePanel extends StatelessWidget {
+  const _PickupCodePanel({required this.code});
+
+  final String code;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.all(DonorSpace.lg),
+      decoration: BoxDecoration(
+        color: DonorColors.primarySoft,
+        borderRadius: BorderRadius.circular(DonorRadius.inner),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.pin_outlined, color: DonorColors.primary),
+              const SizedBox(width: DonorSpace.sm),
+              Text(DonorStrings.pickupCodeTitle, style: theme.titleSmall),
+            ],
+          ),
+          const SizedBox(height: DonorSpace.sm),
+          Semantics(
+            label: DonorStrings.pickupCodeSemantics(code),
+            excludeSemantics: true,
+            child: Text(
+              code,
+              key: const ValueKey('donor-pickup-code'),
+              style: theme.headlineMedium?.copyWith(
+                letterSpacing: 6,
+                fontWeight: FontWeight.w800,
+                color: DonorColors.primaryDark,
+              ),
+            ),
+          ),
+          const SizedBox(height: DonorSpace.xs),
+          Text(DonorStrings.pickupCodeHint, style: theme.bodySmall),
+        ],
       ),
     );
   }

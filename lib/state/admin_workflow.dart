@@ -31,21 +31,30 @@ extension AdminWorkflow on DonorState {
     String reason = '',
     DateTime? timestamp,
     String? actorName,
+    String? actorId,
   }) {
+    // The actor is identified by stable user ID, never by matching a
+    // display name (names are not unique and can change). Rules:
+    // - actorId given: that account (seeded or replayed events);
+    // - only actorName given: a system actor label such as "FoodLink";
+    // - neither: the signed-in user, or the system when signed out.
     final current = currentDonor;
-    var name = actorName ?? current?.name ?? 'FoodLink';
-    var id = current?.id ?? '';
-    var role = current?.role ?? 'System';
-    if (actorName != null && actorName != current?.name) {
-      final match = auth.users.where((u) => u.name == actorName);
-      if (match.isNotEmpty) {
-        id = match.first.id;
-        role = match.first.role;
-      } else {
-        id = '';
-        role = 'System';
-        name = actorName.isEmpty ? 'FoodLink' : actorName;
-      }
+    String id;
+    String name;
+    String role;
+    if (actorId != null) {
+      final user = auth.users.where((u) => u.id == actorId).firstOrNull;
+      id = actorId;
+      name = user?.name ?? actorName ?? 'Unknown account';
+      role = user?.role ?? 'System';
+    } else if (actorName != null) {
+      id = '';
+      name = actorName.isEmpty ? 'FoodLink' : actorName;
+      role = 'System';
+    } else {
+      id = current?.id ?? '';
+      name = current?.name ?? 'FoodLink';
+      role = current?.role ?? 'System';
     }
     _auditLog.add(
       AuditLogEntry(
@@ -213,6 +222,21 @@ extension AdminWorkflow on DonorState {
         .toList();
   }
 
+  /// Verification queue filtered by status and searched by NGO name
+  /// (SRS FR-64). Both filters apply together. Pending keeps the queue
+  /// order (oldest submission first). Administrators only.
+  List<UserModel> searchVerifications({
+    NgoVerificationStatus? status,
+    String query = '',
+  }) {
+    final base = status == NgoVerificationStatus.pending
+        ? verificationQueue
+        : ngosByVerification(status);
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return base;
+    return base.where((u) => u.name.toLowerCase().contains(q)).toList();
+  }
+
   int get pendingVerificationCount => auth.users
       .where(
         (u) =>
@@ -267,19 +291,20 @@ extension AdminWorkflow on DonorState {
     if (donation.underReview) {
       throw StateError('This listing is already under review.');
     }
-    if (donation.status != DonationStatus.available &&
-        donation.status != DonationStatus.requested) {
+    if (!donation.status.isOpen) {
       throw StateError(
         'Only an open listing can be hidden. This listing is '
         '${donation.status.label}.',
       );
     }
     final why = DonorState._requireReason(reason);
-    donationRepository.update(
-      donation.copyWith(
-        underReview: true,
+    // §6.3 Under Review; the status to return to is kept (DEC-12).
+    _setDonationStatus(
+      donation,
+      DonationStatus.underReview,
+      (d) => d.copyWith(
         moderationReason: why,
-        updatedAt: DateTime.now(),
+        statusBeforeReview: donation.status,
       ),
     );
     _addHistory(
@@ -288,7 +313,7 @@ extension AdminWorkflow on DonorState {
       eventType: 'donationHidden',
       description: 'Listing hidden for review by ${currentDonor!.name}.',
       fromStatus: donation.status.label,
-      toStatus: 'Under review',
+      toStatus: DonationStatus.underReview.label,
       reason: why,
     );
     _notify(
@@ -313,20 +338,23 @@ extension AdminWorkflow on DonorState {
       throw StateError('This listing is not under review.');
     }
     final why = DonorState._requireReason(reason);
-    donationRepository.update(
-      donation.copyWith(
-        underReview: false,
-        moderationReason: why,
-        updatedAt: DateTime.now(),
-      ),
+    // Back to the status it had, then recomputed from its allocations
+    // (a pickup may have been cancelled while it was hidden).
+    final back = donation.statusBeforeReview ?? DonationStatus.available;
+    _setDonationStatus(
+      donation,
+      back,
+      (d) => d.copyWith(moderationReason: why, clearStatusBeforeReview: true),
     );
+    _syncDonationStatus(donation.id);
+    final after = donationRepository.getById(donation.id)!;
     _addHistory(
       donationId: donation.id,
       donationName: donation.foodName,
       eventType: 'donationRestored',
       description: 'Listing restored by ${currentDonor!.name}.',
-      fromStatus: 'Under review',
-      toStatus: donation.status.label,
+      fromStatus: DonationStatus.underReview.label,
+      toStatus: after.status.label,
       reason: why,
     );
     _notify(
@@ -383,15 +411,152 @@ extension AdminWorkflow on DonorState {
 
   int get openIssueCount => _issueReports.where((r) => r.status.isOpen).length;
 
-  /// SRS §6.2 "Disputed": a participant has an open (unresolved)
-  /// transaction report about this request. Derived, not stored, while
-  /// DEC-12 is pending; the request keeps its real status.
-  bool isDisputed(PickupRequestModel request) => _issueReports.any(
-    (r) =>
-        r.relatedRequestId == request.id &&
-        r.category == IssueCategory.transaction &&
-        r.status.isOpen,
-  );
+  /// SRS §6.2 "Disputed", a stored request status (DEC-12). Reads the
+  /// current record, so a model held by a screen is never stale.
+  bool isDisputed(PickupRequestModel request) =>
+      (requestRepository.getById(request.id) ?? request).status ==
+      PickupRequestStatus.disputed;
+
+  /// Statuses a dispute may interrupt (§6.2 "Allowed next outcomes").
+  static const Set<PickupRequestStatus> _disputable = {
+    PickupRequestStatus.approved,
+    PickupRequestStatus.scheduled,
+    PickupRequestStatus.collected,
+    PickupRequestStatus.noShow,
+  };
+
+  /// Whether a transaction report about [requestId] would put the pickup
+  /// into (or join) the §6.2 "Disputed" status. The report form uses it
+  /// to tell the reporter before they send.
+  bool wouldOpenDispute(String requestId) {
+    final status = requestRepository.getById(requestId)?.status;
+    return status != null &&
+        (_disputable.contains(status) ||
+            status == PickupRequestStatus.disputed);
+  }
+
+  /// A transaction report by a participant moves an active pickup to
+  /// Disputed (§6.2, §6.4). Reports about pickups in other states are
+  /// kept as reports only. The donor, the NGO and administrators can see
+  /// the dispute until an administrator resolves it.
+  void _openDisputeFor(IssueReportModel report) {
+    if (report.category != IssueCategory.transaction) return;
+    final request = requestRepository.getById(report.relatedRequestId);
+    if (request == null || !_disputable.contains(request.status)) return;
+    final donation = donationRepository.getById(request.donationId);
+    _moveRequest(
+      request,
+      PickupRequestStatus.disputed,
+      (r) => r.copyWith(statusBeforeDispute: request.status),
+    );
+    _addHistory(
+      requestId: request.id,
+      donationId: request.donationId,
+      donationName: request.donationName,
+      eventType: 'disputeOpened',
+      description:
+          '${report.reporterName} reported a transaction issue; the pickup '
+          'is disputed until an administrator resolves it.',
+      fromStatus: donation?.status.label ?? '',
+      toStatus: donation?.status.label ?? '',
+      requestFrom: request.status,
+      requestTo: PickupRequestStatus.disputed,
+    );
+    final otherParty = report.reporterId == request.ngoId
+        ? donation?.donorId
+        : request.ngoId;
+    if (otherParty != null) {
+      _notify(
+        recipientId: otherParty,
+        type: 'disputeOpened',
+        title: 'Pickup disputed',
+        body:
+            'A transaction issue was reported for “${request.donationName}”. '
+            'An administrator will review it.',
+        donationId: request.donationId,
+        requestId: request.id,
+      );
+    }
+  }
+
+  /// After a transaction report closes, ends the dispute when no other
+  /// open transaction report remains: the request returns to the status
+  /// the dispute interrupted, or — when the administrator decided so — is
+  /// cancelled and its quantity released. The original events stay in
+  /// history; the decision is a new entry (§6.4).
+  void _closeDisputeFor(
+    IssueReportModel report,
+    String decision, {
+    required bool cancelPickup,
+  }) {
+    if (report.category != IssueCategory.transaction) return;
+    final request = requestRepository.getById(report.relatedRequestId);
+    if (request == null || request.status != PickupRequestStatus.disputed) {
+      if (cancelPickup) {
+        throw StateError(
+          'This pickup is not disputed, so it cannot be '
+          'cancelled from this report.',
+        );
+      }
+      return;
+    }
+    final stillOpen = _issueReports.any(
+      (r) =>
+          r.id != report.id &&
+          r.relatedRequestId == request.id &&
+          r.category == IssueCategory.transaction &&
+          r.status.isOpen,
+    );
+    if (stillOpen && !cancelPickup) return;
+    final donation = donationRepository.getById(request.donationId);
+    final to = cancelPickup
+        ? PickupRequestStatus.cancelled
+        : (request.statusBeforeDispute ?? PickupRequestStatus.approved);
+    _moveRequest(
+      request,
+      to,
+      (r) => r.copyWith(
+        clearStatusBeforeDispute: true,
+        decisionReason: cancelPickup
+            ? 'Cancelled by an administrator after a dispute: $decision'
+            : null,
+      ),
+    );
+    if (donation != null) _syncDonationStatus(donation.id);
+    final after = donation == null
+        ? null
+        : donationRepository.getById(donation.id);
+    _addHistory(
+      requestId: request.id,
+      donationId: request.donationId,
+      donationName: request.donationName,
+      eventType: 'disputeResolved',
+      description: cancelPickup
+          ? 'Dispute resolved by ${currentDonor!.name}: pickup cancelled.'
+          : 'Dispute resolved by ${currentDonor!.name}: pickup continues as '
+                '${to.label.toLowerCase()}.',
+      fromStatus: donation?.status.label ?? '',
+      toStatus: after?.status.label ?? '',
+      requestFrom: PickupRequestStatus.disputed,
+      requestTo: to,
+      reason: decision,
+    );
+    for (final id in [request.ngoId, ?donation?.donorId]) {
+      _notify(
+        recipientId: id,
+        type: 'disputeResolved',
+        title: 'Dispute resolved',
+        body: cancelPickup
+            ? 'The dispute about “${request.donationName}” was resolved and '
+                  'the pickup was cancelled.'
+            : 'The dispute about “${request.donationName}” was resolved.',
+        donationId: request.donationId,
+        requestId: request.id,
+      );
+    }
+    // A dispute may have outlived the safe-use deadline.
+    _expireDue();
+  }
 
   IssueReportModel _requireIssue(String issueId) {
     _requireAdmin();
@@ -456,17 +621,36 @@ extension AdminWorkflow on DonorState {
     _changed();
   }
 
-  /// Records the resolution and closes the report (FR-61).
-  void resolveIssue(String issueId, {required String resolution}) {
-    _closeIssue(issueId, IssueStatus.resolved, resolution, 'issueResolved');
+  /// Records the resolution and closes the report (FR-61). For a
+  /// disputed pickup the administrator either lets it continue (default)
+  /// or cancels it with [cancelPickup], releasing its quantity (§6.2).
+  void resolveIssue(
+    String issueId, {
+    required String resolution,
+    bool cancelPickup = false,
+  }) {
+    _closeIssue(
+      issueId,
+      IssueStatus.resolved,
+      resolution,
+      'issueResolved',
+      cancelPickup: cancelPickup,
+    );
   }
 
-  /// Dismisses the report with a reason (FR-61).
+  /// Dismisses the report with a reason (FR-61); a dispute it opened ends
+  /// and the pickup continues.
   void dismissIssue(String issueId, {required String reason}) {
     _closeIssue(issueId, IssueStatus.dismissed, reason, 'issueDismissed');
   }
 
-  void _closeIssue(String issueId, IssueStatus to, String text, String action) {
+  void _closeIssue(
+    String issueId,
+    IssueStatus to,
+    String text,
+    String action, {
+    bool cancelPickup = false,
+  }) {
     final report = _requireIssue(issueId);
     if (!report.status.isOpen) {
       throw StateError(
@@ -484,7 +668,20 @@ extension AdminWorkflow on DonorState {
     if (why.length > 500) {
       throw ArgumentError('The text must be 500 characters or fewer.');
     }
+    // Only the transaction report that opened (or joined) the dispute
+    // can end it. A donation or account report about the same pickup is
+    // a separate complaint and never cancels a pickup.
+    if (cancelPickup &&
+        (report.category != IssueCategory.transaction ||
+            requestRepository.getById(report.relatedRequestId)?.status !=
+                PickupRequestStatus.disputed)) {
+      throw StateError(
+        'This report is not about a disputed pickup, so no pickup can be '
+        'cancelled from it.',
+      );
+    }
     _changeIssue(report, to, why, action, closing: true);
+    _closeDisputeFor(report, why, cancelPickup: cancelPickup);
     _notify(
       recipientId: report.reporterId,
       type: 'issueUpdated',
@@ -554,7 +751,7 @@ extension AdminWorkflow on DonorState {
   int get completedPickupCount => requestRepository.getAll().where((r) {
     final d = donationRepository.getById(r.donationId);
     return d != null &&
-        r.status == PickupRequestStatus.approved &&
+        r.status == PickupRequestStatus.delivered &&
         isAllocationDelivered(r, d);
   }).length;
 
@@ -592,18 +789,18 @@ extension AdminWorkflow on DonorState {
       if (r.noShowReport != null) noShows++;
       if (r.isRefusedAtCollection) refused++;
       final d = donationRepository.getById(r.donationId);
-      if (d == null || r.status != PickupRequestStatus.approved) continue;
+      if (d == null || !r.status.holdsAllocation) continue;
       if (isAllocationCollected(r, d) && !r.isRefusedAtCollection) {
         collections++;
-        final q = r.collectedQuantity ?? r.requestedQuantity;
-        collected[r.unit] = (collected[r.unit] ?? 0) + q;
+        // Unrecorded (null) quantities are unknown, not "all of it".
+        final q = r.collectedQuantity;
+        if (q != null) collected[r.unit] = (collected[r.unit] ?? 0) + q;
       }
       if (isAllocationDelivered(r, d)) {
         distributions++;
         people += r.beneficiaryCount ?? 0;
-        final q =
-            r.distributedQuantity ?? r.collectedQuantity ?? r.requestedQuantity;
-        distributed[r.unit] = (distributed[r.unit] ?? 0) + q;
+        final q = r.distributedQuantity;
+        if (q != null) distributed[r.unit] = (distributed[r.unit] ?? 0) + q;
       }
     }
     final issues = _issueReports.where((i) => inRange(i.createdAt)).toList();
@@ -619,15 +816,14 @@ extension AdminWorkflow on DonorState {
       cancelledDonations: donations
           .where((d) => d.status == DonationStatus.cancelled)
           .length,
-      removedDonations: donations
-          .where((d) => d.status == DonationStatus.removed)
-          .length,
+      removedDonations: donations.where((d) => d.cancelledByAdmin).length,
       completedDonations: donations
-          .where((d) => d.status == DonationStatus.delivered)
+          .where((d) => d.status == DonationStatus.completed)
           .length,
       requestsMade: requests.length,
+      // Approved at some point: every status that holds an allocation.
       requestsApproved: requests
-          .where((r) => r.status == PickupRequestStatus.approved)
+          .where((r) => r.status.holdsAllocation || r.isRefusedAtCollection)
           .length,
       requestsRejected: requests
           .where((r) => r.status == PickupRequestStatus.rejected)

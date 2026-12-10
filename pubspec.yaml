@@ -34,6 +34,8 @@ dependencies:
   flutter_web_plugins:
     sdk: flutter
   cupertino_icons: ^1.0.8
+  image_picker: ^1.2.4
+  file_picker: ^13.6.1
 
 dev_dependencies:
   flutter_test:

@@ -18,6 +18,7 @@ import 'package:foodlink/screens/donor/request_details_screen.dart';
 import 'package:foodlink/screens/role_selection_screen.dart';
 import 'package:foodlink/screens/welcome_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+import 'package:foodlink/widgets/donor/donor_cards.dart';
 
 /// Donor UI/UX redesign checks: every Donor screen renders without
 /// layout errors on small, normal and large screens (and with larger
@@ -28,6 +29,24 @@ import 'package:foodlink/state/donor_state.dart';
 /// don-2 Fresh Bread (Available), don-3 Vegetable Biryani (Reserved,
 /// req-3 approved), don-4 Chicken Curry (Delivered), don-5 Seasonal
 /// Fruit Box (Cancelled).
+
+/// A button label inside the Fresh Bread (don-2) card. Since DEC-12 the
+/// "Available" filter also lists Cooked Rice (pending requests hold no
+/// quantity, BR-09), so actions are looked up within the right card.
+Finder inBreadCard(String label) => find.descendant(
+  of: find.ancestor(
+    of: find.text('Fresh Bread'),
+    matching: find.byType(DonorDonationCard),
+  ),
+  matching: find.text(label),
+);
+
+Future<void> tapInBreadCard(WidgetTester tester, String label) async {
+  await tester.ensureVisible(inBreadCard(label));
+  await tester.pumpAndSettle();
+  await tester.tap(inBreadCard(label));
+}
+
 void main() {
   Future<void> setSize(WidgetTester tester, Size size) async {
     tester.view.physicalSize = size;
@@ -131,7 +150,7 @@ void main() {
         MyDonationsScreen(state: state, initialFilter: 'Available'),
       );
       expect(find.text('Fresh Bread'), findsOneWidget);
-      await tester.tap(find.text('Cancel'));
+      await tapInBreadCard(tester, 'Cancel');
       await tester.pumpAndSettle();
       expect(find.text('Cancel this donation?'), findsOneWidget);
       // Dismissing keeps the donation.
@@ -141,7 +160,7 @@ void main() {
         state.donationRepository.getById('don-2')!.status,
         DonationStatus.available,
       );
-      await tester.tap(find.text('Cancel'));
+      await tapInBreadCard(tester, 'Cancel');
       await tester.pumpAndSettle();
       // SRS BR-13: a reason is required before the donation is cancelled.
       await tester.tap(find.text('Cancel Donation'));
@@ -172,7 +191,7 @@ void main() {
         tester,
         MyDonationsScreen(state: state, initialFilter: 'Available'),
       );
-      await tester.tap(find.text('Edit'));
+      await tapInBreadCard(tester, 'Edit');
       await tester.pumpAndSettle();
       expect(find.text('Edit Donation'), findsOneWidget);
       await tester.enterText(find.byType(TextField).first, 'Whole-wheat Bread');
@@ -284,13 +303,12 @@ void main() {
       // The seeded "created" events are hours old; depending on the time
       // of day they sit below the first screen of the lazy list, so
       // scroll to them instead of assuming they are already built.
-      for (var i = 0;
-          i < 10 && find.text('Donation created').evaluate().isEmpty;
-          i++) {
-        await tester.drag(
-          find.byType(Scrollable).first,
-          const Offset(0, -300),
-        );
+      for (
+        var i = 0;
+        i < 10 && find.text('Donation created').evaluate().isEmpty;
+        i++
+      ) {
+        await tester.drag(find.byType(Scrollable).first, const Offset(0, -300));
         await tester.pumpAndSettle();
       }
       expect(find.text('Donation created'), findsWidgets);

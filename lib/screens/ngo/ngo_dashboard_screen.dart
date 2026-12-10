@@ -56,6 +56,8 @@ class NgoDashboardScreen extends StatelessWidget {
               .where(
                 (r) =>
                     state.requestStage(r) == NgoRequestStage.approved ||
+                    state.requestStage(r) == NgoRequestStage.scheduled ||
+                    state.requestStage(r) == NgoRequestStage.noShow ||
                     state.requestStage(r) == NgoRequestStage.collected,
               )
               .toList();
@@ -127,12 +129,14 @@ class NgoDashboardScreen extends StatelessWidget {
                       verification != NgoVerificationStatus.verified) ...[
                     const SizedBox(height: DonorSpace.lg),
                     DonorNotice(
-                      tone: verification == NgoVerificationStatus.rejected ||
+                      tone:
+                          verification == NgoVerificationStatus.rejected ||
                               verification == NgoVerificationStatus.suspended
                           ? DonorTone.danger
                           : DonorTone.warning,
                       icon: Icons.verified_user_outlined,
-                      title: 'Verification ${verification?.label.toLowerCase() ?? ''}',
+                      title:
+                          'Verification ${verification?.label.toLowerCase() ?? ''}',
                       message: blocked,
                       actionLabel: NgoStrings.verificationTitle,
                       onAction: () =>
@@ -310,7 +314,8 @@ class NgoDashboardScreen extends StatelessWidget {
                       shadow: false,
                       child: DonorMetaLine(
                         icon: Icons.event_available_outlined,
-                        text: 'No upcoming pickups. Approved requests appear '
+                        text:
+                            'No upcoming pickups. Approved requests appear '
                             'here.',
                       ),
                     )
@@ -355,7 +360,8 @@ class NgoDashboardScreen extends StatelessWidget {
                     child: activity.isEmpty
                         ? const DonorMetaLine(
                             icon: Icons.history_rounded,
-                            text: 'No activity yet. Request a donation to '
+                            text:
+                                'No activity yet. Request a donation to '
                                 'get started.',
                           )
                         : Column(
@@ -393,7 +399,8 @@ class NgoDashboardScreen extends StatelessWidget {
                                   icon: n.isRead
                                       ? Icons.notifications_none_rounded
                                       : Icons.notifications_active_rounded,
-                                  text: '${n.title} · ${DonorFormat.relative(n.createdAt)}',
+                                  text:
+                                      '${n.title} · ${DonorFormat.relative(n.createdAt)}',
                                   bold: !n.isRead,
                                 ),
                             ],
@@ -427,7 +434,7 @@ class NgoDashboardScreen extends StatelessWidget {
                           icon: Icons.event_available_outlined,
                           title: 'Upcoming Pickups',
                           trailing: '${upcoming.length}',
-                          onTap: () => openRequests(NgoRequestStage.approved),
+                          onTap: () => openRequests(NgoRequestStage.scheduled),
                         ),
                         const Divider(height: 1),
                         _ActionTile(
@@ -440,7 +447,7 @@ class NgoDashboardScreen extends StatelessWidget {
                                   state,
                                   upcoming.first,
                                 )
-                              : openRequests(NgoRequestStage.approved),
+                              : openRequests(NgoRequestStage.scheduled),
                         ),
                         const Divider(height: 1),
                         _ActionTile(
@@ -641,9 +648,7 @@ class _HeroCard extends StatelessWidget {
                         ),
                         decoration: BoxDecoration(
                           color: Colors.white.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(
-                            DonorRadius.pill,
-                          ),
+                          borderRadius: BorderRadius.circular(DonorRadius.pill),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,

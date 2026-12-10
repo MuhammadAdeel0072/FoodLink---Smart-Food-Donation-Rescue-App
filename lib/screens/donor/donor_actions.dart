@@ -33,12 +33,28 @@ Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
 
 /// Opens the create-donation form and confirms success.
 Future<void> openAddDonation(BuildContext context, DonorState state) async {
-  final created = await Navigator.push<bool>(
+  final created = await Navigator.push<Object>(
     context,
     DonorPageRoute(builder: (_) => AddDonationScreen(state: state)),
   );
-  if (created == true && context.mounted) {
+  if (!context.mounted) return;
+  if (created == true) {
     showDonorSnack(context, DonorStrings.donationCreated);
+  } else if (created == 'draft') {
+    showDonorSnack(context, DonorStrings.draftSaved);
+  }
+}
+
+/// Publishes a draft (§6.3 Draft → Available) and reports the outcome.
+/// Only shows success after [DonorState.publishDonation] succeeds.
+void publishDraft(BuildContext context, DonorState state, String donationId) {
+  try {
+    state.publishDonation(donationId);
+    showDonorSnack(context, DonorStrings.draftPublished);
+  } on ArgumentError catch (e) {
+    showDonorSnack(context, '${e.message}', error: true);
+  } on StateError catch (e) {
+    showDonorSnack(context, e.message, error: true);
   }
 }
 
@@ -110,19 +126,11 @@ String? approvalBlockedReason(DonorState state, PickupRequestModel request) {
   if (!donation.divisible && active.isNotEmpty) {
     return DonorStrings.approvalBlockedAlreadyApproved;
   }
-  switch (donation.status) {
-    case DonationStatus.reserved:
-      return donation.divisible
-          ? DonorStrings.approvalBlockedFullyReserved
-          : DonorStrings.approvalBlockedStatus(donation.status.label);
-    case DonationStatus.collected:
-    case DonationStatus.delivered:
-    case DonationStatus.cancelled:
-    case DonationStatus.removed:
-      return DonorStrings.approvalBlockedStatus(donation.status.label);
-    case DonationStatus.available:
-    case DonationStatus.requested:
-      break;
+  if (donation.status == DonationStatus.reserved && donation.divisible) {
+    return DonorStrings.approvalBlockedFullyReserved;
+  }
+  if (!donation.status.isOpen) {
+    return DonorStrings.approvalBlockedStatus(donation.status.label);
   }
   if (donation.isExpired) {
     return DonorStrings.approvalBlockedExpired;
@@ -345,6 +353,39 @@ Future<void> confirmDeclineReschedule(
 }
 
 /// Reports a no-show after the scheduled pickup time (SRS FR-46).
+/// FR-44 fallback (DEC-03): the donor confirms the handover in the app,
+/// with a reason, when the NGO cannot use the pickup code.
+Future<void> confirmHandoverWithoutCode(
+  BuildContext context,
+  DonorState state,
+  PickupRequestModel request,
+) async {
+  final reason = await showDonorReasonDialog(
+    context,
+    title: DonorStrings.handoverFallbackTitle,
+    message: DonorStrings.handoverFallbackMessage,
+    confirmLabel: DonorStrings.handoverFallbackConfirm,
+    cancelLabel: DonorStrings.rescheduleKeep,
+    fieldLabel: DonorStrings.handoverFallbackLabel,
+    reasonRequired: true,
+    missingReasonText: DonorStrings.reasonMissing,
+    destructive: false,
+    icon: Icons.how_to_reg_outlined,
+  );
+  if (reason == null || !context.mounted) return;
+  try {
+    state.confirmHandoverWithoutCode(request.id, reason: reason);
+    if (!context.mounted) return;
+    showDonorSnack(context, DonorStrings.handoverConfirmed);
+  } on StateError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, e.message, error: true);
+  } on ArgumentError catch (e) {
+    if (!context.mounted) return;
+    showDonorSnack(context, '${e.message}', error: true);
+  }
+}
+
 Future<void> confirmReportNoShow(
   BuildContext context,
   DonorState state,

@@ -7,6 +7,8 @@ import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/screens/donor/donation_details_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
+import 'support/handover.dart';
+
 /// Divisible allocations (SRS FR-11, FR-14, FR-34 – FR-37, BR-05 – BR-07,
 /// BR-12), reschedule (FR-47), no-show (FR-46), expiry (FR-48, BR-14) and
 /// privacy of the related notifications (FR-59, BR-15).
@@ -75,7 +77,8 @@ void main() {
 
       s.approveRequest(a.id);
       expect(s.remainingQuantity(don(s, d.id)), 7);
-      expect(don(s, d.id).status, DonationStatus.requested);
+      // DEC-12: stored §6.3 status.
+      expect(don(s, d.id).status, DonationStatus.partiallyReserved);
       expect(s.partialStageLabel(don(s, d.id)), 'Partially reserved');
       // Still open to NGOs while quantity remains.
       expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isTrue);
@@ -149,8 +152,10 @@ void main() {
       s.approveRequest(a.id);
       s.rejectRequest(b.id, reason: 'Enough taken');
       expect(s.quantitiesFor(don(s, d.id)).reserved, 5);
-      expect(don(s, d.id).status, DonationStatus.available);
+      // DEC-12: 5 of 12 reserved is the stored §6.3 Partially Reserved.
+      expect(don(s, d.id).status, DonationStatus.partiallyReserved);
       s.cancelApprovedPickup(a.id, reason: 'Plans changed');
+      expect(don(s, d.id).status, DonationStatus.available);
       final q = s.quantitiesFor(don(s, d.id));
       expect(q.reserved, 0);
       expect(q.availableToNgos, 12);
@@ -185,7 +190,10 @@ void main() {
         throwsStateError,
       );
       s.auth.loginAsSampleAdmin();
-      expect(() => s.removeDonation(d.id, reason: 'Policy check'), throwsStateError);
+      expect(
+        () => s.removeDonation(d.id, reason: 'Policy check'),
+        throwsStateError,
+      );
     });
 
     test('non-divisible donations still take a single approval', () {
@@ -210,16 +218,24 @@ void main() {
       s.approveRequest(b.id);
       expect(don(s, d.id).status, DonationStatus.reserved);
 
+      // DEC-03: the donor confirms each pickup (Scheduled, code issued).
+      scheduleAsDonor(s, a.id);
+      scheduleAsDonor(s, b.id);
       asNgo(s, 'community');
       expect(
-        () => s.markRequestCollected(a.id, actualQuantity: 6),
+        () => s.markRequestCollected(
+          a.id,
+          actualQuantity: 6,
+          pickupCode: req(s, a.id).pickupCode,
+        ),
         throwsArgumentError,
       );
       expect(() => s.markRequestDelivered(a.id), throwsStateError);
-      s.markRequestCollected(a.id, actualQuantity: 4);
+      collectWithCode(s, a.id, actualQuantity: 4);
       expect(req(s, a.id).collectedQuantity, 4);
-      // b is still reserved, so the donation stays Reserved.
-      expect(don(s, d.id).status, DonationStatus.reserved);
+      // SRS §6.3 "Partially Collected: some allocated quantity has been
+      // collected" — b is still waiting (DEC-12 stored status).
+      expect(don(s, d.id).status, DonationStatus.partiallyCollected);
       expect(
         () => s.markRequestDelivered(a.id, distributedQuantity: 5),
         throwsArgumentError,
@@ -230,11 +246,10 @@ void main() {
         beneficiaryCount: 12,
       );
 
-      asNgo(s, 'hope');
-      s.markRequestCollected(b.id);
+      collectWithCode(s, b.id);
       expect(don(s, d.id).status, DonationStatus.collected);
       s.markRequestDelivered(b.id);
-      expect(don(s, d.id).status, DonationStatus.delivered);
+      expect(don(s, d.id).status, DonationStatus.completed);
 
       asDonor(s);
       final q = s.quantitiesFor(don(s, d.id));
@@ -248,9 +263,9 @@ void main() {
       final d = createListing(s);
       final a = ask(s, 'community', d.id, 5);
       s.approveRequest(a.id);
-      asNgo(s, 'community');
-      s.markRequestCollected(a.id);
+      collectWithCode(s, a.id);
       asDonor(s);
+      expect(don(s, d.id).status, DonationStatus.partiallyCollected);
       expect(s.partialStageLabel(don(s, d.id)), 'Partially collected');
       expect(s.quantitiesFor(don(s, d.id)).availableToNgos, 7);
       // A collected pickup can no longer be cancelled.
@@ -353,12 +368,15 @@ void main() {
       final r = req(s, 'req-3');
       expect(r.noShowReport!.reportedByRole, 'Donor');
       expect(r.noShowReport!.notes, 'Waited 40 minutes');
-      expect(r.status, PickupRequestStatus.approved);
+      // DEC-12: stored §6.2 No-show; the allocation is kept.
+      expect(r.status, PickupRequestStatus.noShow);
+      expect(r.status.holdsAllocation, isTrue);
       expect(() => s.reportNoShow('req-3'), throwsStateError);
       final note = s.notificationsFor('ngo-3').first;
       expect(note.type, 'noShowReported');
       expect(note.body, isNot(contains('community hall')));
-      expect(s.history.last.toStatus, 'No-show');
+      expect(s.history.last.requestFromStatus, 'Scheduled');
+      expect(s.history.last.requestToStatus, 'No-show');
     });
   });
 
@@ -377,7 +395,7 @@ void main() {
       expect(s.processExpiry(), 1);
       for (final id in ['req-1', 'req-2']) {
         final r = req(s, id);
-        expect(r.status, PickupRequestStatus.cancelled);
+        expect(r.status, PickupRequestStatus.expired);
         expect(r.isExpiredRequest, isTrue);
         expect(r.decisionReason, contains('safe-use deadline'));
       }
@@ -395,17 +413,27 @@ void main() {
       expect(() => s.requestPickup('don-1'), throwsStateError);
     });
 
-    test('approved allocations are kept for an outcome (DEC-04)', () {
+    test('approved but uncollected allocations close at the deadline '
+        '(DEC-04)', () {
       final s = DonorState();
       final d = createListing(s);
       final a = ask(s, 'community', d.id, 5);
       final b = ask(s, 'hope', d.id, 3);
       s.approveRequest(a.id);
+      expect(s.quantitiesFor(don(s, d.id)).reserved, 5);
       pastDeadline(s, d.id);
       s.processExpiry();
-      expect(req(s, a.id).status, PickupRequestStatus.approved);
+      final expired = req(s, a.id);
+      expect(expired.status, PickupRequestStatus.expired);
+      expect(expired.decisionReason, contains('safe-use deadline'));
+      expect(expired.expiredAt, isNotNull);
       expect(req(s, b.id).isExpiredRequest, isTrue);
+      // Quantity released; the listing itself is Expired.
+      expect(don(s, d.id).status, DonationStatus.expired);
+      expect(s.quantitiesFor(don(s, d.id)).reserved, 0);
       expect(s.quantitiesFor(don(s, d.id)).availableToNgos, 0);
+      expect(s.notificationsFor('ngo-1').first.type, 'pickupExpired');
+      expect(s.notificationsFor('admin-1').first.type, 'pickupExpired');
     });
   });
 

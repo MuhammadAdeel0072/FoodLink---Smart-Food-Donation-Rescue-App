@@ -15,6 +15,8 @@ import 'package:foodlink/screens/ngo/ngo_request_details_screen.dart';
 import 'package:foodlink/screens/ngo/ngo_request_pickup_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
+import 'support/handover.dart';
+
 /// Required food information for test listings (SRS FR-12).
 const testFoodInfo = FoodInfo(
   foodTypeState: 'Cooked, still warm',
@@ -75,10 +77,11 @@ void main() {
       expect(request.message, 'Our van arrives at 2pm.');
       expect(request.ngoContact, contains('iqtedarNGO@gmail.com'));
       expect(request.ngoContact, contains('+923001112223'));
-      // The Available donation is now Requested (status synchronised).
+      // BR-09 / DEC-12: a pending request holds no quantity, so the
+      // listing stays Available.
       expect(
         state.donationRepository.getById('don-2')!.status,
-        DonationStatus.requested,
+        DonationStatus.available,
       );
       expect(
         state.sortedHistory.first.description,
@@ -88,10 +91,17 @@ void main() {
 
     test('invalid quantity, time and message are rejected', () {
       final state = ngoState();
-      final deadline = state.donationRepository.getById('don-2')!
+      final deadline = state.donationRepository
+          .getById('don-2')!
           .safeUseDeadline;
-      expect(() => state.requestPickup('don-2', quantity: 0), throwsArgumentError);
-      expect(() => state.requestPickup('don-2', quantity: -1), throwsArgumentError);
+      expect(
+        () => state.requestPickup('don-2', quantity: 0),
+        throwsArgumentError,
+      );
+      expect(
+        () => state.requestPickup('don-2', quantity: -1),
+        throwsArgumentError,
+      );
       expect(
         () => state.requestPickup('don-2', quantity: 26),
         throwsArgumentError,
@@ -125,11 +135,13 @@ void main() {
     test('ineligible donations cannot receive new requests', () {
       final state = ngoState();
       for (final status in [
+        DonationStatus.draft,
         DonationStatus.cancelled,
-        DonationStatus.removed,
         DonationStatus.reserved,
         DonationStatus.collected,
-        DonationStatus.delivered,
+        DonationStatus.completed,
+        DonationStatus.expired,
+        DonationStatus.underReview,
       ]) {
         state.donationRepository.create(_donation('d-$status', status: status));
         expect(
@@ -162,10 +174,17 @@ void main() {
       // guards themselves must reject the in-flight session.
       state.auth.loginAsSampleNgo();
       final suspended = throwsA(
-        isA<StateError>().having((e) => e.message, 'message', contains('suspended')),
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('suspended'),
+        ),
       );
       expect(() => state.requestPickup('don-1'), suspended);
-      expect(() => state.cancelPickupRequest(request.id, reason: 'No longer needed'), suspended);
+      expect(
+        () => state.cancelPickupRequest(request.id, reason: 'No longer needed'),
+        suspended,
+      );
       expect(
         () => state.updateNgoProfile(
           fullName: 'X',
@@ -197,8 +216,10 @@ void main() {
         state.donationRepository.getById('don-2')!.status,
         DonationStatus.available,
       );
-      expect(state.requestStage(state.myNgoRequests.first),
-          NgoRequestStage.cancelled);
+      expect(
+        state.requestStage(state.myNgoRequests.first),
+        NgoRequestStage.cancelled,
+      );
       expect(state.sortedHistory.first.eventLabel, 'Request cancelled');
       // A cancelled request does not block a fresh request.
       expect(state.requestPickup('don-2').status, PickupRequestStatus.pending);
@@ -210,20 +231,32 @@ void main() {
       state.cancelPickupRequest(request.id, reason: 'No longer needed');
       expect(
         state.donationRepository.getById('don-1')!.status,
-        DonationStatus.requested,
+        DonationStatus.available,
       );
     });
 
     test('cannot cancel another NGO\'s request or a non-pending one', () {
       final state = ngoState();
-      expect(() => state.cancelPickupRequest('req-1', reason: 'No longer needed'), throwsStateError);
+      expect(
+        () => state.cancelPickupRequest('req-1', reason: 'No longer needed'),
+        throwsStateError,
+      );
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleDonor();
-      expect(() => state.cancelPickupRequest(request.id, reason: 'No longer needed'), throwsStateError);
+      expect(
+        () => state.cancelPickupRequest(request.id, reason: 'No longer needed'),
+        throwsStateError,
+      );
       state.approveRequest(request.id);
       state.auth.loginAsSampleNgo();
-      expect(() => state.cancelPickupRequest(request.id, reason: 'No longer needed'), throwsStateError);
-      expect(() => state.cancelPickupRequest('nope', reason: 'No longer needed'), throwsStateError);
+      expect(
+        () => state.cancelPickupRequest(request.id, reason: 'No longer needed'),
+        throwsStateError,
+      );
+      expect(
+        () => state.cancelPickupRequest('nope', reason: 'No longer needed'),
+        throwsStateError,
+      );
     });
   });
 
@@ -249,7 +282,10 @@ void main() {
 
       // 2. NGO browses and finds it.
       state.auth.loginAsSampleNgo();
-      expect(state.ngoAvailableDonations.any((d) => d.id == created.id), isTrue);
+      expect(
+        state.ngoAvailableDonations.any((d) => d.id == created.id),
+        isTrue,
+      );
       final found = DonorState.filterNgoDonations(
         state.ngoAvailableDonations,
         query: 'lentil',
@@ -299,16 +335,23 @@ void main() {
 
       // 5. NGO sees the approval; donation left the browse list.
       state.auth.loginAsSampleNgo();
-      expect(state.requestStage(state.myNgoRequests.first),
-          NgoRequestStage.approved);
+      expect(
+        state.requestStage(state.myNgoRequests.first),
+        NgoRequestStage.approved,
+      );
       expect(state.ngoApprovedCount, 1);
-      expect(state.ngoAvailableDonations.any((d) => d.id == created.id), isFalse);
+      expect(
+        state.ngoAvailableDonations.any((d) => d.id == created.id),
+        isFalse,
+      );
       // A third NGO cannot request a reserved donation.
       state.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
       expect(() => state.requestPickup(created.id), throwsStateError);
       // The rejected NGO sees Rejected as a final status.
       state.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
-      final hopeView = state.myNgoRequests.firstWhere((r) => r.id == competing.id);
+      final hopeView = state.myNgoRequests.firstWhere(
+        (r) => r.id == competing.id,
+      );
       expect(state.requestStage(hopeView), NgoRequestStage.rejected);
       expect(state.ngoPastRequests.any((r) => r.id == competing.id), isTrue);
       // Hope cannot collect someone else's approved request.
@@ -317,19 +360,24 @@ void main() {
       // 6. The requesting NGO collects, then delivers.
       state.auth.loginAsSampleNgo();
       expect(() => state.markRequestDelivered(request.id), throwsStateError);
-      state.markRequestCollected(request.id);
+      // DEC-03: approved is not enough; the donor schedules the pickup and
+      // the NGO enters the one-time code.
+      expect(() => state.markRequestCollected(request.id), throwsStateError);
+      collectWithCode(state, request.id);
       expect(
         state.donationRepository.getById(created.id)!.status,
         DonationStatus.collected,
       );
-      expect(state.requestStage(state.myNgoRequests.first),
-          NgoRequestStage.collected);
+      expect(
+        state.requestStage(state.myNgoRequests.first),
+        NgoRequestStage.collected,
+      );
       expect(state.ngoCollectedCount, 1);
       expect(() => state.markRequestCollected(request.id), throwsStateError);
       state.markRequestDelivered(request.id);
       expect(
         state.donationRepository.getById(created.id)!.status,
-        DonationStatus.delivered,
+        DonationStatus.completed,
       );
       expect(() => state.markRequestDelivered(request.id), throwsStateError);
       expect(state.ngoDeliveredCount, 1);
@@ -342,19 +390,22 @@ void main() {
           .where((h) => h.donationId == created.id)
           .map((h) => h.eventType)
           .toList();
-      expect(history, containsAll(<String>[
-        'created',
-        'requestReceived',
-        'requestApproved',
-        'requestRejected',
-        'donationCollected',
-        'donationDelivered',
-      ]));
+      expect(
+        history,
+        containsAll(<String>[
+          'created',
+          'requestReceived',
+          'requestApproved',
+          'requestRejected',
+          'donationCollected',
+          'donationDelivered',
+        ]),
+      );
       state.auth.loginAsSampleAdmin();
-      expect(state.donationCountByStatus(DonationStatus.delivered), 2);
+      expect(state.donationCountByStatus(DonationStatus.completed), 2);
       expect(
         state.allRequests.firstWhere((r) => r.id == request.id).status,
-        PickupRequestStatus.approved,
+        PickupRequestStatus.delivered,
       );
       expect(
         state.allRequests.firstWhere((r) => r.id == competing.id).status,
@@ -369,9 +420,9 @@ void main() {
       state.auth.loginAsSampleAdmin();
       expect(() => state.markRequestCollected('req-3'), throwsStateError);
       expect(() => state.markRequestDelivered('req-3'), throwsStateError);
-      // ngo-3 (City Food Bank) owns req-3 and can collect it.
-      state.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
-      state.markRequestCollected('req-3');
+      // ngo-3 (City Food Bank) owns req-3 and can collect it with the
+      // donor's pickup code.
+      collectWithCode(state, 'req-3');
       expect(
         state.donationRepository.getById('don-3')!.status,
         DonationStatus.collected,
@@ -384,7 +435,8 @@ void main() {
       expect(() => state.markRequestCollected(request.id), throwsStateError);
       state.auth.loginAsSampleDonor();
       state.approveRequest(request.id);
-      // Simulate the deadline passing after approval.
+      scheduleAsDonor(state, request.id);
+      // Simulate the deadline passing after the pickup was scheduled.
       final donation = state.donationRepository.getById('don-2')!;
       state.donationRepository.update(
         donation.copyWith(
@@ -393,7 +445,10 @@ void main() {
       );
       state.auth.loginAsSampleNgo();
       expect(
-        () => state.markRequestCollected(request.id),
+        () => state.markRequestCollected(
+          request.id,
+          pickupCode: state.requestRepository.getById(request.id)!.pickupCode,
+        ),
         throwsA(
           isA<StateError>().having(
             (e) => e.message,
@@ -416,7 +471,7 @@ void main() {
       );
       expect(() => state.approveRequest(request.id), throwsStateError);
       state.donationRepository.update(
-        donation.copyWith(status: DonationStatus.removed),
+        donation.copyWith(status: DonationStatus.cancelled),
       );
       expect(() => state.approveRequest(request.id), throwsStateError);
     });
@@ -427,10 +482,14 @@ void main() {
       state.auth.loginAsSampleAdmin();
       state.removeDonation('don-2', reason: 'Policy check');
       state.auth.loginAsSampleNgo();
-      expect(state.requestStage(state.myNgoRequests.single),
-          NgoRequestStage.cancelled);
-      expect(state.requestRepository.getById(request.id)!.status,
-          PickupRequestStatus.cancelled);
+      expect(
+        state.requestStage(state.myNgoRequests.single),
+        NgoRequestStage.cancelled,
+      );
+      expect(
+        state.requestRepository.getById(request.id)!.status,
+        PickupRequestStatus.cancelled,
+      );
     });
   });
 
@@ -438,7 +497,11 @@ void main() {
     test('filterNgoDonations: search, category, location, deadline', () {
       final now = DateTime.now();
       final list = <DonationModel>[
-        _donation('a', food: 'Fresh Bread', deadlineIn: const Duration(hours: 5)),
+        _donation(
+          'a',
+          food: 'Fresh Bread',
+          deadlineIn: const Duration(hours: 5),
+        ),
         _donation(
           'b',
           food: 'Chicken Rice',
@@ -457,10 +520,9 @@ void main() {
       expect(ids(DonorState.filterNgoDonations(list)), ['a', 'b', 'c']);
       expect(ids(DonorState.filterNgoDonations(list, query: 'RICE')), ['b']);
       expect(ids(DonorState.filterNgoDonations(list, query: 'f-7')), ['b']);
-      expect(
-        ids(DonorState.filterNgoDonations(list, category: 'Fruits')),
-        ['c'],
-      );
+      expect(ids(DonorState.filterNgoDonations(list, category: 'Fruits')), [
+        'c',
+      ]);
       expect(
         ids(DonorState.filterNgoDonations(list, area: 'G-9 Markaz, Islamabad')),
         ['a', 'c'],
@@ -555,8 +617,9 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
     }
 
-    testWidgets('dashboard shows live statistics and updates on approval',
-        (tester) async {
+    testWidgets('dashboard shows live statistics and updates on approval', (
+      tester,
+    ) async {
       tall(tester);
       final state = ngoState();
       final request = state.requestPickup('don-2');
@@ -567,6 +630,8 @@ void main() {
       expect(find.text('Needs your action'), findsNothing);
       state.auth.loginAsSampleDonor();
       state.approveRequest(request.id);
+      // DEC-03: collection opens once the donor schedules the pickup.
+      scheduleAsDonor(state, request.id);
       state.auth.loginAsSampleNgo();
       state.refresh();
       await tester.pumpAndSettle();
@@ -574,8 +639,9 @@ void main() {
       expect(find.text('Mark Collected'), findsOneWidget);
     });
 
-    testWidgets('browse search narrows results and shows empty state',
-        (tester) async {
+    testWidgets('browse search narrows results and shows empty state', (
+      tester,
+    ) async {
       tall(tester);
       final state = ngoState();
       await pump(tester, NgoBrowseDonationsScreen(state: state));
@@ -593,8 +659,9 @@ void main() {
       expect(find.text('Cooked Rice'), findsOneWidget);
     });
 
-    testWidgets('request form validates quantity and submits a request',
-        (tester) async {
+    testWidgets('request form validates quantity and submits a request', (
+      tester,
+    ) async {
       tall(tester);
       final state = ngoState();
       await pump(
@@ -615,14 +682,18 @@ void main() {
       await tester.enterText(quantity, '12');
       await tester.tap(find.text('Submit Request'));
       await tester.pumpAndSettle();
-      expect(find.text('Pickup request submitted successfully.'), findsOneWidget);
+      expect(
+        find.text('Pickup request submitted successfully.'),
+        findsOneWidget,
+      );
       expect(find.text('Request Submitted'), findsOneWidget);
       expect(find.text('You have requested this donation'), findsOneWidget);
       expect(state.myNgoRequests.single.requestedQuantity, 12);
     });
 
-    testWidgets('My Requests: cancel a pending request through the dialog',
-        (tester) async {
+    testWidgets('My Requests: cancel a pending request through the dialog', (
+      tester,
+    ) async {
       tall(tester);
       final state = ngoState();
       state.requestPickup('don-2');
@@ -651,13 +722,15 @@ void main() {
       expect(state.ngoCancelledCount, 1);
     });
 
-    testWidgets('request details: collect then deliver with confirmation',
-        (tester) async {
+    testWidgets('request details: collect then deliver with confirmation', (
+      tester,
+    ) async {
       tall(tester);
       final state = ngoState();
       final request = state.requestPickup('don-2');
       state.auth.loginAsSampleDonor();
       state.approveRequest(request.id);
+      final code = scheduleAsDonor(state, request.id).pickupCode;
       state.auth.loginAsSampleNgo();
       await pump(
         tester,
@@ -667,6 +740,14 @@ void main() {
       expect(find.text('Donor phone'), findsOneWidget);
       await tester.tap(find.text('Mark Collected'));
       await tester.pumpAndSettle();
+      // Without the code the form refuses (DEC-03).
+      await tester.tap(find.text('Mark Collected').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter the 6-digit pickup code.'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('pickup-code-field')),
+        code,
+      );
       await tester.tap(find.text('Mark Collected').last);
       await tester.pumpAndSettle();
       expect(find.text('Donation marked as collected.'), findsOneWidget);
@@ -676,7 +757,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         state.donationRepository.getById('don-2')!.status,
-        DonationStatus.delivered,
+        DonationStatus.completed,
       );
       expect(find.text('Mark Delivered'), findsNothing);
       expect(find.text('Delivered'), findsWidgets);
@@ -699,8 +780,9 @@ void main() {
       );
     });
 
-    testWidgets('profile edit validates and saves contact details',
-        (tester) async {
+    testWidgets('profile edit validates and saves contact details', (
+      tester,
+    ) async {
       tall(tester);
       final state = ngoState();
       await pump(tester, NgoProfileScreen(state: state));
@@ -721,8 +803,9 @@ void main() {
     });
 
     for (final width in [320.0, 800.0]) {
-      testWidgets('all NGO screens render at ${width}px without overflow',
-          (tester) async {
+      testWidgets('all NGO screens render at ${width}px without overflow', (
+        tester,
+      ) async {
         tester.view.physicalSize = Size(width, 780);
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.resetPhysicalSize);

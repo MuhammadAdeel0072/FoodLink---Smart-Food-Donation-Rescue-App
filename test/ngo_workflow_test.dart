@@ -3,11 +3,14 @@ import 'package:foodlink/models/donation_model.dart';
 import 'package:foodlink/models/food_info.dart';
 import 'package:foodlink/models/issue_report_model.dart';
 import 'package:foodlink/models/ngo_request_stage.dart';
-import 'package:foodlink/models/ngo_verification_model.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+import 'support/handover.dart';
+
+import 'support/attachments.dart';
 
 /// NGO workflows added in the SRS v2.0 NGO module: organisation profile
 /// (FR-20), verification (FR-21 – FR-25, BR-04, TC-02, TC-03, TC-19),
@@ -21,11 +24,8 @@ const _food = FoodInfo(
   packagingCondition: 'Sealed containers',
 );
 
-final _registrationCertificate = VerificationDocument(
-  fileName: 'registration.pdf',
-  type: VerificationDocumentType.registrationCertificate,
-  selectedAt: DateTime(2026, 12, 1),
-);
+// DEC-19: a document is a validated local file, never just a name.
+final _registrationCertificate = verificationDoc('registration.pdf');
 
 /// Registers and signs in a new NGO with a complete organisation profile.
 UserModel registerNgo(DonorState s, {String email = 'new.ngo@foodlink.test'}) {
@@ -92,6 +92,16 @@ PickupRequestModel approvedRequest(
   s.approveRequest(r.id);
   s.auth.loginAsSampleNgo();
   return s.requestRepository.getById(r.id)!;
+}
+
+/// Approved, then scheduled by the donor (DEC-03): code issued.
+PickupRequestModel scheduledRequest(
+  DonorState s,
+  String donationId, {
+  double quantity = 4,
+}) {
+  final r = approvedRequest(s, donationId, quantity: quantity);
+  return scheduleAsDonor(s, r.id);
 }
 
 void main() {
@@ -324,12 +334,16 @@ void main() {
     test('collected quantity cannot exceed the approved quantity (TC-14)', () {
       final s = DonorState();
       final id = createListing(s);
-      final r = approvedRequest(s, id, quantity: 4);
+      final r = scheduledRequest(s, id, quantity: 4);
       expect(
-        () => s.markRequestCollected(r.id, actualQuantity: 5),
+        () => s.markRequestCollected(
+          r.id,
+          actualQuantity: 5,
+          pickupCode: r.pickupCode,
+        ),
         throwsArgumentError,
       );
-      s.markRequestCollected(r.id, actualQuantity: 3);
+      s.markRequestCollected(r.id, actualQuantity: 3, pickupCode: r.pickupCode);
       final after = s.requestRepository.getById(r.id)!;
       expect(after.collectedQuantity, 3);
       expect(s.requestStage(after), NgoRequestStage.collected);
@@ -340,8 +354,8 @@ void main() {
     test('distribution validates distributed + remaining (FR-51, TC-15)', () {
       final s = DonorState();
       final id = createListing(s);
-      final r = approvedRequest(s, id, quantity: 4);
-      s.markRequestCollected(r.id, actualQuantity: 4);
+      final r = scheduledRequest(s, id, quantity: 4);
+      collectWithCode(s, r.id, actualQuantity: 4);
       expect(
         () => s.markRequestDelivered(r.id, distributedQuantity: 5),
         throwsArgumentError,
@@ -383,7 +397,7 @@ void main() {
       () {
         final s = DonorState();
         final id = createListing(s);
-        final r = approvedRequest(s, id);
+        final r = scheduledRequest(s, id);
         expect(
           () => s.refuseAtCollection(
             r.id,
@@ -514,7 +528,7 @@ void main() {
       final s = DonorState();
       final id = createListing(s);
       final r = approvedRequest(s, id);
-      s.markRequestCollected(r.id);
+      collectWithCode(s, r.id);
       s.markRequestDelivered(r.id);
       final history = s.ngoHistory(stage: NgoRequestStage.delivered);
       expect(history.map((h) => h.id), contains(r.id));
@@ -530,7 +544,9 @@ void main() {
       // Divisible listing of 10: 4 went to this NGO, 6 stay open.
       final d = s.donationRepository.getById(id)!;
       expect(s.remainingQuantity(d), 6);
-      expect(d.status, DonationStatus.available);
+      // SRS §6.3: some allocated quantity collected, the rest still open.
+      expect(d.status, DonationStatus.partiallyCollected);
+      expect(d.isEligible, isTrue);
     });
   });
 }

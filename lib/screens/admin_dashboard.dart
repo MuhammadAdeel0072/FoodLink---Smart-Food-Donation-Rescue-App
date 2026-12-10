@@ -296,14 +296,14 @@ class AdminDashboard extends StatelessWidget {
                       AdminStatCard(
                         icon: Icons.pending_actions,
                         value:
-                            '${state.donationCountByStatus(DonationStatus.requested)}',
-                        label: 'Requested',
+                            '${state.donationCountByStatus(DonationStatus.partiallyReserved)}',
+                        label: 'Partially reserved',
                         color: DonorColors.accentInk,
                         background: DonorColors.accentSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
-                          statusFilter: DonationStatus.requested,
+                          statusFilter: DonationStatus.partiallyReserved,
                         ),
                       ),
                       AdminStatCard(
@@ -335,14 +335,14 @@ class AdminDashboard extends StatelessWidget {
                       AdminStatCard(
                         icon: Icons.local_shipping_outlined,
                         value:
-                            '${state.donationCountByStatus(DonationStatus.delivered)}',
-                        label: 'Delivered',
+                            '${state.donationCountByStatus(DonationStatus.completed)}',
+                        label: 'Completed',
                         color: DonorColors.teal,
                         background: DonorColors.tealSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
-                          statusFilter: DonationStatus.delivered,
+                          statusFilter: DonationStatus.completed,
                         ),
                       ),
                       AdminStatCard(
@@ -360,15 +360,27 @@ class AdminDashboard extends StatelessWidget {
                       ),
                       AdminStatCard(
                         icon: Icons.delete_outline,
-                        value:
-                            '${state.donationCountByStatus(DonationStatus.removed)}',
+                        value: '${state.removedDonationCount}',
                         label: 'Removed',
                         color: DonorColors.neutral,
                         background: DonorColors.neutralSoft,
                         onTap: () => _openDonations(
                           context,
                           state,
-                          statusFilter: DonationStatus.removed,
+                          statusFilter: DonationStatus.cancelled,
+                        ),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.timer_off_outlined,
+                        value:
+                            '${state.donationCountByStatus(DonationStatus.expired)}',
+                        label: 'Expired',
+                        color: DonorColors.warning,
+                        background: DonorColors.warningSoft,
+                        onTap: () => _openDonations(
+                          context,
+                          state,
+                          statusFilter: DonationStatus.expired,
                         ),
                       ),
                     ],
@@ -435,6 +447,32 @@ class AdminDashboard extends StatelessWidget {
                           context,
                           state,
                           statusFilter: PickupRequestStatus.cancelled,
+                        ),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.event_available_outlined,
+                        value:
+                            '${state.requestCountByStatus(PickupRequestStatus.scheduled)}',
+                        label: 'Scheduled',
+                        color: DonorColors.primary,
+                        background: DonorColors.primarySoft,
+                        onTap: () => _openRequests(
+                          context,
+                          state,
+                          statusFilter: PickupRequestStatus.scheduled,
+                        ),
+                      ),
+                      AdminStatCard(
+                        icon: Icons.report_gmailerrorred,
+                        value:
+                            '${state.requestCountByStatus(PickupRequestStatus.disputed)}',
+                        label: 'Disputed',
+                        color: DonorColors.warning,
+                        background: DonorColors.warningSoft,
+                        onTap: () => _openRequests(
+                          context,
+                          state,
+                          statusFilter: PickupRequestStatus.disputed,
                         ),
                       ),
                     ],

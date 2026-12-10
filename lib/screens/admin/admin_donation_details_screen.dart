@@ -31,21 +31,26 @@ class AdminDonationDetailsScreen extends StatelessWidget {
 
   String _removalNote(DonationModel donation) {
     switch (donation.status) {
+      case DonationStatus.partiallyReserved:
       case DonationStatus.reserved:
+      case DonationStatus.partiallyCollected:
       case DonationStatus.collected:
-      case DonationStatus.delivered:
+      case DonationStatus.completed:
+      case DonationStatus.expired:
+      case DonationStatus.draft:
         final note =
             'This listing cannot be removed because it is ${donation.status.label}.';
-        if (donation.status == DonationStatus.reserved) {
+        if (donation.status == DonationStatus.reserved ||
+            donation.status == DonationStatus.partiallyReserved) {
           return '$note It has an approved pickup request in progress.';
         }
         return note;
       case DonationStatus.cancelled:
-        return 'This listing was already cancelled by the donor.';
-      case DonationStatus.removed:
-        return 'This listing was already removed by an administrator.';
+        return donation.cancelledByAdmin
+            ? 'This listing was already removed by an administrator.'
+            : 'This listing was already cancelled by the donor.';
       case DonationStatus.available:
-      case DonationStatus.requested:
+      case DonationStatus.underReview:
         return '';
     }
   }
@@ -135,7 +140,7 @@ class AdminDonationDetailsScreen extends StatelessWidget {
           final requests = state.requestsFor(donation.id);
           final removable =
               donation.status == DonationStatus.available ||
-              donation.status == DonationStatus.requested;
+              donation.status == DonationStatus.underReview;
           final theme = Theme.of(context).textTheme;
           return Scaffold(
             appBar: AppBar(title: const Text('Donation Details')),
@@ -175,23 +180,12 @@ class AdminDonationDetailsScreen extends StatelessWidget {
                                       spacing: 6,
                                       runSpacing: 6,
                                       children: [
+                                        // DEC-12: Under Review is the
+                                        // stored status, shown by this chip.
                                         DonorStatusChip.donation(
                                           donation.status,
                                           dense: true,
                                         ),
-                                        if (donation.underReview)
-                                          const DonorStatusChip(
-                                            dense: true,
-                                            style: DonorStatusStyle(
-                                              label: 'Under review',
-                                              foreground: DonorColors.warning,
-                                              background:
-                                                  DonorColors.warningSoft,
-                                              icon:
-                                                  Icons.visibility_off_outlined,
-                                              description: '',
-                                            ),
-                                          ),
                                       ],
                                     ),
                                   ],
@@ -223,7 +217,10 @@ class AdminDonationDetailsScreen extends StatelessWidget {
                               final q = state.quantitiesFor(donation);
                               String f(double v) =>
                                   DonorFormat.quantity(v, donation.unit);
-                              return '${f(q.reserved)} / ${f(q.collected)} / '
+                              final collected = q.collectedUnknown
+                                  ? 'not recorded'
+                                  : f(q.collected);
+                              return '${f(q.reserved)} / $collected / '
                                   '${f(q.availableToNgos)}';
                             }(),
                           ),

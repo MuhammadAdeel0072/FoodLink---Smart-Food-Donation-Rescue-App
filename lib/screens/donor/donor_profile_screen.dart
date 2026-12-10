@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../models/donation_model.dart';
 import '../../models/user_model.dart';
+import '../../core/strings/issue_strings.dart';
+import '../issues/issue_report_screens.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
-import '../ngo/ngo_issue_report_screen.dart';
 import 'donation_history_screen.dart';
 import 'donor_actions.dart';
 import 'edit_profile_screen.dart';
@@ -53,10 +54,7 @@ class DonorProfileScreen extends StatelessWidget {
           final theme = Theme.of(context).textTheme;
           final active = state.myDonations
               .where(
-                (d) =>
-                    d.status == DonationStatus.available ||
-                    d.status == DonationStatus.requested ||
-                    d.status == DonationStatus.reserved,
+                (d) => d.status.isOpen || d.status == DonationStatus.reserved,
               )
               .length;
           final suspended = donor.status == AccountStatus.suspended;
@@ -204,7 +202,7 @@ class DonorProfileScreen extends StatelessWidget {
                         ListTile(
                           minTileHeight: 56,
                           leading: const Icon(Icons.flag_outlined),
-                          title: const Text('Issue reports'),
+                          title: const Text(IssueStrings.myReports),
                           subtitle: const Text(
                             'Report a problem and follow its review',
                           ),
@@ -215,8 +213,7 @@ class DonorProfileScreen extends StatelessWidget {
                           onTap: () => Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (_) =>
-                                  NgoIssueReportsScreen(state: state),
+                              builder: (_) => MyReportsScreen(state: state),
                             ),
                           ),
                         ),

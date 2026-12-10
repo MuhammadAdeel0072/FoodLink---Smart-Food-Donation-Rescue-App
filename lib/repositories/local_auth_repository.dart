@@ -1,5 +1,21 @@
+import '../core/utils/validators.dart';
 import '../models/user_model.dart';
 import '../models/user_role.dart';
+
+/// The registration or profile field an error belongs to, so a form can
+/// show the message beside that field (SRS FR-09).
+enum AccountField { name, email, phone, password }
+
+/// A validation error for one account field. It is an [ArgumentError],
+/// so callers that only catch [ArgumentError] keep working.
+class AccountFieldError extends ArgumentError {
+  AccountFieldError(this.field, String message) : super(message);
+
+  final AccountField field;
+
+  @override
+  String get message => super.message as String;
+}
 
 /// Abstract contract for prototype authentication.
 ///
@@ -24,14 +40,15 @@ abstract class LocalAuthRepository {
 
   UserModel login({required String email, required String password});
 
-  /// Demo-only login for the seeded sample donor. Used by the
-  /// "View Demo" button so the old preview flow keeps working.
+  /// Demo-only sign-in as the seeded sample donor. Reached only from the
+  /// separate "Demo preview" entry (and tests), never from the login
+  /// form.
   UserModel loginAsSampleDonor();
 
-  /// Demo-only login for the seeded sample NGO (iqtedarNGO).
+  /// Demo-only sign-in as the seeded sample NGO (Iqtedar NGO).
   UserModel loginAsSampleNgo();
 
-  /// Demo-only login for the seeded sample Admin.
+  /// Demo-only sign-in as the seeded sample Admin.
   UserModel loginAsSampleAdmin();
 
   void logout();
@@ -71,6 +88,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         phone: '0300-1234567',
         role: 'Donor',
         password: 'demo1234',
+        isSampleAccount: true,
       ),
       UserModel(
         id: 'ngo-1',
@@ -80,6 +98,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         phone: '0301-1111111',
         role: 'NGO',
         password: 'demo1234',
+        isSampleAccount: true,
         // Demo only (DEC-18): "verified" is sample data, not a real
         // administrator review, and is labelled "(demo)" in the app.
         verificationStatus: NgoVerificationStatus.verified,
@@ -97,6 +116,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         phone: '0302-2222222',
         role: 'NGO',
         password: 'demo1234',
+        isSampleAccount: true,
         // Demo only (DEC-18): "verified" is sample data, not a real
         // administrator review, and is labelled "(demo)" in the app.
         verificationStatus: NgoVerificationStatus.verified,
@@ -114,6 +134,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         phone: '0303-3333333',
         role: 'NGO',
         password: 'demo1234',
+        isSampleAccount: true,
         // Demo only (DEC-18): "verified" is sample data, not a real
         // administrator review, and is labelled "(demo)" in the app.
         verificationStatus: NgoVerificationStatus.verified,
@@ -133,6 +154,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         phone: '+923001112223',
         role: 'NGO',
         password: 'Pass1234',
+        isSampleAccount: true,
         ngoDescription: 'Supporting local communities through food rescue.',
         workingArea: 'Islamabad',
         communitiesServed: 'Families in need',
@@ -153,6 +175,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
         phone: '',
         role: 'Admin',
         password: 'Admin@12345',
+        isSampleAccount: true,
       ),
     ];
   }
@@ -165,6 +188,14 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
 
   @override
   List<UserModel> get users => List<UserModel>.unmodifiable(_users);
+
+  /// Shown when a registration email is already taken. It does not say
+  /// whose account it is or anything about it (FR-09).
+  static const String duplicateEmailMessage =
+      'This email cannot be used for a new account. If you already have '
+      'a FoodLink account, log in instead.';
+
+  int _idSeq = 0;
 
   static bool isValidEmail(String email) {
     return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email.trim());
@@ -182,23 +213,47 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     if (role == UserRole.admin) {
       throw ArgumentError('Only Donor and NGO accounts can register publicly.');
     }
+    // SRS FR-01 / FR-09: every field is checked here, not only in the
+    // form, and each error names the field it belongs to. Nothing is
+    // stored unless every check passes.
+    final ngo = role == UserRole.ngo;
+    void check(AccountField field, String? error) {
+      if (error != null) throw AccountFieldError(field, error);
+    }
+
+    check(
+      AccountField.name,
+      Validators.validateAccountName(
+        name,
+        label: ngo ? 'organisation name' : 'full name',
+      ),
+    );
     final cleanEmail = email.trim().toLowerCase();
-    if (name.trim().isEmpty) {
-      throw ArgumentError('Please enter your full name.');
-    }
-    if (!isValidEmail(cleanEmail)) {
-      throw ArgumentError('Please enter a valid email address.');
-    }
-    final minPassword = role == UserRole.ngo ? 8 : 6;
-    if (password.length < minPassword) {
-      throw ArgumentError('Password must be at least $minPassword characters.');
-    }
+    check(AccountField.email, Validators.validateEmail(cleanEmail));
+    // An NGO needs a contact phone for pickup coordination; for a donor
+    // it is optional but must be valid when given.
+    check(
+      AccountField.phone,
+      ngo
+          ? Validators.validatePhoneNumber(phone)
+          : Validators.validateOptionalPhone(phone),
+    );
+    check(
+      AccountField.password,
+      Validators.validateNewPassword(
+        password,
+        ngo ? Validators.ngoMinPassword : Validators.donorMinPassword,
+      ),
+    );
     if (_users.any((u) => u.email.toLowerCase() == cleanEmail)) {
-      throw ArgumentError('An account with this email already exists.');
+      throw AccountFieldError(AccountField.email, duplicateEmailMessage);
     }
-    final prefix = role == UserRole.ngo ? 'ngo' : 'donor';
+    final prefix = ngo ? 'ngo' : 'donor';
+    // A sequence number keeps IDs unique even for two registrations in
+    // the same millisecond.
+    _idSeq++;
     final user = UserModel(
-      id: '$prefix-${DateTime.now().millisecondsSinceEpoch}',
+      id: '$prefix-${DateTime.now().millisecondsSinceEpoch}-$_idSeq',
       name: name.trim(),
       email: cleanEmail,
       phone: phone.trim(),
@@ -214,9 +269,7 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
   @override
   UserModel login({required String email, required String password}) {
     final cleanEmail = email.trim().toLowerCase();
-    final user = _users.where(
-      (u) => u.email.toLowerCase() == cleanEmail,
-    );
+    final user = _users.where((u) => u.email.toLowerCase() == cleanEmail);
     if (user.isEmpty || user.first.password != password) {
       throw ArgumentError('Incorrect email or password.');
     }
@@ -227,26 +280,31 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     return user.first;
   }
 
-  @override
-  UserModel loginAsSampleDonor() {
-    final user = _users.firstWhere((u) => u.id == 'donor-1');
+  UserModel _loginAsSample(String id) {
+    // Looked up by the seeded ID. The user-facing Demo preview
+    // (DonorState.startDemoPreview) additionally refuses any account that
+    // is not flagged as a sample account, so it can never open a
+    // registered account.
+    final user = _users.firstWhere(
+      (u) => u.id == id,
+      orElse: () => throw StateError('The demo preview is not available.'),
+    );
+    // No suspension check here on purpose: tests use these to put a
+    // suspended session in place and prove the state guards reject it.
+    // The user-facing Demo preview checks suspension itself
+    // (DonorState.startDemoPreview).
     _currentUser = user;
     return user;
   }
 
   @override
-  UserModel loginAsSampleNgo() {
-    final user = _users.firstWhere((u) => u.id == 'ngo-iqtedar');
-    _currentUser = user;
-    return user;
-  }
+  UserModel loginAsSampleDonor() => _loginAsSample('donor-1');
 
   @override
-  UserModel loginAsSampleAdmin() {
-    final user = _users.firstWhere((u) => u.id == 'admin-1');
-    _currentUser = user;
-    return user;
-  }
+  UserModel loginAsSampleNgo() => _loginAsSample('ngo-iqtedar');
+
+  @override
+  UserModel loginAsSampleAdmin() => _loginAsSample('admin-1');
 
   @override
   void addUser(UserModel user) {
@@ -267,8 +325,13 @@ class InMemoryLocalAuthRepository implements LocalAuthRepository {
     if (user == null) {
       throw StateError('No user is signed in.');
     }
-    if (name.trim().isEmpty) {
-      throw ArgumentError('Please enter your full name.');
+    final nameError = Validators.validateAccountName(name, label: 'full name');
+    if (nameError != null) {
+      throw AccountFieldError(AccountField.name, nameError);
+    }
+    final phoneError = Validators.validateOptionalPhone(phone);
+    if (phoneError != null) {
+      throw AccountFieldError(AccountField.phone, phoneError);
     }
     final updated = user.copyWith(name: name.trim(), phone: phone.trim());
     final index = _users.indexWhere((u) => u.id == user.id);

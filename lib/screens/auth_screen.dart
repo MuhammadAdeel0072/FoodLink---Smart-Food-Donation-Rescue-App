@@ -1,30 +1,40 @@
 import 'package:flutter/material.dart';
 
+import '../core/strings/account_strings.dart';
 import '../core/theme/donor_theme.dart';
 import '../core/utils/validators.dart';
 import '../models/user_role.dart';
+import '../repositories/local_auth_repository.dart';
 import '../state/donor_state.dart';
 import 'dashboard_screen.dart';
 import 'role_selection_screen.dart';
 
 /// Authentication screen (shared entry point, SRS FR-01 / FR-02).
 ///
-/// Real LOCAL prototype authentication via [LocalAuthRepository] for
-/// all three roles — Donor, NGO and Admin register / log in against
-/// the in-memory sample users, with validation and error feedback.
-/// This is clearly separated from future Firebase Authentication; no
-/// Firebase code is used here.
+/// LOCAL prototype authentication via [LocalAuthRepository]: Donors and
+/// NGOs register; every role logs in. Validation runs in the form (for
+/// messages beside each field) and again in the repository, whose
+/// field errors are shown beside the same field (FR-09). This is not
+/// secure authentication: accounts live in memory, passwords are not
+/// hashed, and there is no email verification or password reset until
+/// Firebase Authentication replaces it.
 ///
-/// Demo accounts (local prototype only, plain-text passwords in
-/// memory — NEVER do this in production):
-///   Donor  adeel@foodlink.demo   / demo1234
-///   NGO    iqtedarNGO@gmail.com  / Pass1234
-///   Admin  admin@gmail.com       / Admin@12345
+/// There is no demo shortcut here (Phase C): the sample accounts are
+/// reached only through the separate, labelled Demo preview on the
+/// welcome screen.
 class AuthScreen extends StatefulWidget {
-  const AuthScreen({super.key, this.role = 'Donor', this.isSignup = false});
+  const AuthScreen({
+    super.key,
+    this.role = 'Donor',
+    this.isSignup = false,
+    this.state,
+  });
 
   final String role;
   final bool isSignup;
+
+  /// Injected in tests; the app uses [DonorState.instance].
+  final DonorState? state;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -39,21 +49,16 @@ class _AuthScreenState extends State<AuthScreen> {
   late final TextEditingController _passwordController;
   late final TextEditingController _confirmPasswordController;
 
-  // Donor types from the original signup screen (Phase 1 lists are
-  // canonical for food categories/units; donor types were not part
-  // of Phase 1 and are restored here as a small constant).
-  static const List<String> donorTypes = <String>[
-    'Household',
-    'Restaurant',
-    'Bakery',
-    'Supermarket',
-  ];
+  static const List<String> donorTypes = AccountWorkflow.donorTypes;
   String _donorType = 'Household';
+
+  /// A registration error from the repository, shown beside its field.
+  AccountFieldError? _serverError;
   bool _agreed = false;
   bool _showPassword = false;
   bool _showConfirm = false;
 
-  DonorState get _state => DonorState.instance;
+  DonorState get _state => widget.state ?? DonorState.instance;
 
   @override
   void initState() {
@@ -105,15 +110,22 @@ class _AuthScreenState extends State<AuthScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _fillDemo(String email, String password, String role) {
-    setState(() {
-      _emailController.text = email;
-      _passwordController.text = password;
-      selectedRole = role;
-    });
+  String? _serverErrorFor(AccountField field) =>
+      _serverError?.field == field ? _serverError!.message : null;
+
+  void _clearServerError(AccountField field) {
+    if (_serverError?.field == field) setState(() => _serverError = null);
   }
 
+  bool get _isNgoSignup => widget.isSignup && widget.role == 'NGO';
+
+  int get _minPassword => _formUserRole == UserRole.ngo
+      ? Validators.ngoMinPassword
+      : Validators.donorMinPassword;
+
   void _submit() {
+    FocusScope.of(context).unfocus();
+    setState(() => _serverError = null);
     if (!_formKey.currentState!.validate()) return;
     if (widget.isSignup && !_agreed) {
       _showError(
@@ -139,26 +151,20 @@ class _AuthScreenState extends State<AuthScreen> {
         );
         _goToDashboard(user.role);
       }
+    } on AccountFieldError catch (e) {
+      // Shown beside the field; every entered value is kept.
+      setState(() => _serverError = e);
     } on ArgumentError catch (e) {
-      _showError(e.message);
-      return;
+      _showError('${e.message}');
     } on StateError catch (e) {
       _showError(e.message);
-      return;
+    } catch (_) {
+      _showError(
+        widget.isSignup
+            ? AccountStrings.registrationFailed
+            : AccountStrings.loginFailed,
+      );
     }
-  }
-
-  void _viewDemo() {
-    switch (_formRole) {
-      case 'NGO':
-        _state.auth.loginAsSampleNgo();
-      case 'Admin':
-        _state.auth.loginAsSampleAdmin();
-      case 'Donor':
-      default:
-        _state.auth.loginAsSampleDonor();
-    }
-    _goToDashboard(_formRole);
   }
 
   static IconData _roleIcon(String role) {
@@ -231,8 +237,8 @@ class _AuthScreenState extends State<AuthScreen> {
                       Text(
                         signup
                             ? 'Join FoodLink as a ${widget.role}.'
-                            : 'Log in to manage your donations and pickup '
-                                  'requests.',
+                            : 'Log in with the email you registered. You will '
+                                  'go to the dashboard for your account type.',
                         style: theme.bodyLarge?.copyWith(
                           color: DonorColors.muted,
                         ),
@@ -243,7 +249,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            if (signup)
+                            if (signup) ...[
                               Container(
                                 padding: const EdgeInsets.all(14),
                                 decoration: BoxDecoration(
@@ -278,58 +284,63 @@ class _AuthScreenState extends State<AuthScreen> {
                                     ),
                                   ],
                                 ),
-                              )
-                            else ...[
-                              const _Label('I am a'),
-                              SegmentedButton<String>(
-                                showSelectedIcon: false,
-                                segments: const [
-                                  ButtonSegment(
-                                    value: 'Donor',
-                                    label: Text('Donor'),
-                                  ),
-                                  ButtonSegment(
-                                    value: 'NGO',
-                                    label: Text('NGO'),
-                                  ),
-                                  ButtonSegment(
-                                    value: 'Admin',
-                                    label: Text('Admin'),
-                                  ),
-                                ],
-                                selected: {selectedRole},
-                                onSelectionChanged: (value) =>
-                                    setState(() => selectedRole = value.first),
                               ),
                             ],
                             const SizedBox(height: DonorSpace.lg),
                             if (signup) ...[
                               TextFormField(
+                                key: const ValueKey('signup-name-field'),
                                 controller: _nameController,
                                 textCapitalization: TextCapitalization.words,
                                 textInputAction: TextInputAction.next,
                                 autofillHints: const [AutofillHints.name],
-                                decoration: const InputDecoration(
-                                  labelText: 'Full name or organisation',
-                                  prefixIcon: Icon(Icons.person_outline),
+                                maxLength: Validators.maxNameLength,
+                                forceErrorText: _serverErrorFor(
+                                  AccountField.name,
+                                ),
+                                onChanged: (_) =>
+                                    _clearServerError(AccountField.name),
+                                decoration: InputDecoration(
+                                  labelText: _isNgoSignup
+                                      ? 'Organisation name'
+                                      : 'Full name or organisation',
+                                  prefixIcon: const Icon(Icons.person_outline),
+                                  counterText: '',
                                 ),
                                 validator: (value) =>
-                                    (value == null || value.trim().isEmpty)
-                                    ? 'Please enter your full name.'
-                                    : null,
+                                    Validators.validateAccountName(
+                                      value,
+                                      label: _isNgoSignup
+                                          ? 'organisation name'
+                                          : 'full name',
+                                    ),
                               ),
                               const SizedBox(height: DonorSpace.lg),
                               TextFormField(
+                                key: const ValueKey('signup-phone-field'),
                                 controller: _phoneController,
                                 keyboardType: TextInputType.phone,
                                 textInputAction: TextInputAction.next,
                                 autofillHints: const [
                                   AutofillHints.telephoneNumber,
                                 ],
-                                decoration: const InputDecoration(
-                                  labelText: 'Phone (optional)',
-                                  prefixIcon: Icon(Icons.phone_outlined),
+                                forceErrorText: _serverErrorFor(
+                                  AccountField.phone,
                                 ),
+                                onChanged: (_) =>
+                                    _clearServerError(AccountField.phone),
+                                decoration: InputDecoration(
+                                  // An NGO needs a contact phone for
+                                  // pickup coordination (FR-01, FR-20).
+                                  labelText: _isNgoSignup
+                                      ? 'Organisation phone'
+                                      : 'Phone (optional)',
+                                  hintText: 'e.g. 0300-1234567',
+                                  prefixIcon: const Icon(Icons.phone_outlined),
+                                ),
+                                validator: _isNgoSignup
+                                    ? Validators.validatePhoneNumber
+                                    : Validators.validateOptionalPhone,
                               ),
                               const SizedBox(height: DonorSpace.lg),
                               if (widget.role == 'Donor') ...[
@@ -362,10 +373,16 @@ class _AuthScreenState extends State<AuthScreen> {
                               ],
                             ],
                             TextFormField(
+                              key: const ValueKey('auth-email-field'),
                               controller: _emailController,
                               keyboardType: TextInputType.emailAddress,
                               textInputAction: TextInputAction.next,
                               autofillHints: const [AutofillHints.email],
+                              forceErrorText: _serverErrorFor(
+                                AccountField.email,
+                              ),
+                              onChanged: (_) =>
+                                  _clearServerError(AccountField.email),
                               decoration: const InputDecoration(
                                 labelText: 'Email',
                                 prefixIcon: Icon(Icons.email_outlined),
@@ -374,8 +391,14 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                             const SizedBox(height: DonorSpace.lg),
                             TextFormField(
+                              key: const ValueKey('auth-password-field'),
                               controller: _passwordController,
                               obscureText: !_showPassword,
+                              forceErrorText: _serverErrorFor(
+                                AccountField.password,
+                              ),
+                              onChanged: (_) =>
+                                  _clearServerError(AccountField.password),
                               textInputAction: signup
                                   ? TextInputAction.next
                                   : TextInputAction.done,
@@ -390,9 +413,8 @@ class _AuthScreenState extends State<AuthScreen> {
                               decoration: InputDecoration(
                                 labelText: 'Password',
                                 helperText: signup
-                                    ? 'At least '
-                                          '${_formUserRole == UserRole.donor ? 6 : 8}'
-                                          ' characters.'
+                                    ? 'At least $_minPassword characters, '
+                                          'with a letter and a number.'
                                     : null,
                                 prefixIcon: const Icon(Icons.lock_outline),
                                 suffixIcon: _passwordToggle(
@@ -407,9 +429,9 @@ class _AuthScreenState extends State<AuthScreen> {
                                   return 'Please enter your password.';
                                 }
                                 if (signup) {
-                                  return Validators.validatePasswordMin(
+                                  return Validators.validateNewPassword(
                                     value,
-                                    _formUserRole == UserRole.donor ? 6 : 8,
+                                    _minPassword,
                                   );
                                 }
                                 return null;
@@ -418,6 +440,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             if (signup) ...[
                               const SizedBox(height: DonorSpace.lg),
                               TextFormField(
+                                key: const ValueKey('signup-confirm-field'),
                                 controller: _confirmPasswordController,
                                 obscureText: !_showConfirm,
                                 textInputAction: TextInputAction.done,
@@ -469,12 +492,6 @@ class _AuthScreenState extends State<AuthScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: DonorSpace.md),
-                      OutlinedButton.icon(
-                        onPressed: _viewDemo,
-                        icon: const Icon(Icons.play_circle_outline_rounded),
-                        label: const Text('View Demo'),
-                      ),
                       const SizedBox(height: DonorSpace.lg),
                       if (!signup)
                         Wrap(
@@ -496,80 +513,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                           ],
                         ),
-                      const SizedBox(height: DonorSpace.sm),
-                      // Demo accounts (local prototype only). Tap one to
-                      // fill the form with its credentials.
-                      Container(
-                        decoration: BoxDecoration(
-                          color: DonorColors.surface,
-                          borderRadius: BorderRadius.circular(
-                            DonorRadius.inner,
-                          ),
-                          border: Border.all(color: DonorColors.line),
-                        ),
-                        child: Theme(
-                          data: DonorTheme.data.copyWith(
-                            dividerColor: Colors.transparent,
-                          ),
-                          child: ExpansionTile(
-                            shape: const Border(),
-                            leading: const Icon(
-                              Icons.key_outlined,
-                              color: DonorColors.primary,
-                            ),
-                            title: const Text(
-                              'Demo accounts',
-                              style: TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 14.5,
-                              ),
-                            ),
-                            subtitle: const Text(
-                              'Tap one to fill the form',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: DonorColors.muted,
-                              ),
-                            ),
-                            childrenPadding: const EdgeInsets.only(bottom: 8),
-                            children: [
-                              _DemoAccount(
-                                role: 'Donor',
-                                email: 'adeel@foodlink.demo',
-                                password: 'demo1234',
-                                onTap: () => _fillDemo(
-                                  'adeel@foodlink.demo',
-                                  'demo1234',
-                                  'Donor',
-                                ),
-                              ),
-                              _DemoAccount(
-                                role: 'NGO',
-                                email: 'iqtedarNGO@gmail.com',
-                                password: 'Pass1234',
-                                onTap: () => _fillDemo(
-                                  'iqtedarNGO@gmail.com',
-                                  'Pass1234',
-                                  'NGO',
-                                ),
-                              ),
-                              _DemoAccount(
-                                role: 'Admin',
-                                email: 'admin@gmail.com',
-                                password: 'Admin@12345',
-                                onTap: () => _fillDemo(
-                                  'admin@gmail.com',
-                                  'Admin@12345',
-                                  'Admin',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
                       const SizedBox(height: DonorSpace.lg),
                       const Text(
-                        'Local prototype only. No data leaves the device.',
+                        AccountStrings.prototypeAuthNote,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: DonorColors.muted,
@@ -604,41 +550,6 @@ class _Label extends StatelessWidget {
           fontWeight: FontWeight.w600,
           color: DonorColors.muted,
         ),
-      ),
-    );
-  }
-}
-
-class _DemoAccount extends StatelessWidget {
-  const _DemoAccount({
-    required this.role,
-    required this.email,
-    required this.password,
-    required this.onTap,
-  });
-
-  final String role;
-  final String email;
-  final String password;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      dense: true,
-      onTap: onTap,
-      title: Text(
-        '$role demo',
-        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-      ),
-      subtitle: Text(
-        '$email · $password',
-        style: const TextStyle(fontSize: 12.5, color: DonorColors.muted),
-      ),
-      trailing: const Icon(
-        Icons.north_west_rounded,
-        size: 18,
-        color: DonorColors.subtle,
       ),
     );
   }

@@ -24,15 +24,15 @@ status changes: give the file or test as evidence, and the date.
 
 | ID | Pri | Requirement (short) | Status | Evidence / notes |
 |---|---|---|---|---|
-| FR-01 | Must | Register donors/NGO reps via Firebase Auth | 🟡 | `lib/screens/auth_screen.dart`, `LocalAuthRepository.register` (in-memory; no Firebase) |
-| FR-02 | Must | Sign in / sign out securely | 🟡 | `LocalAuthRepository.login/logout`; plain-text demo passwords |
+| FR-01 | Must | Register donors/NGO reps via Firebase Auth | 🟡 | Local only: `auth_screen.dart` + `InMemoryLocalAuthRepository.register`. Phase C: shared field rules in `Validators` (name 2–80, email, phone optional for donors / required for NGOs, password ≥ 6/8 with a letter and a number), `AccountFieldError` shown beside the field, input kept, nothing stored on failure, unique IDs. **No Firebase Auth; not secure** (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
+| FR-02 | Must | Sign in / sign out securely | 🟡 | `LocalAuthRepository.login/logout`; plain-text sample passwords in memory. Phase C: the login form is login only (no demo shortcut, no credential list, no misleading role selector). **Not secure authentication** (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
 | FR-03 | Must | Email verification + password reset | ❌ | No flows |
-| FR-04 | Must | Role assigned/enforced by trusted server data; no self-assign Admin | 🟡 | `register()` refuses Admin; Guest Join screen states admins are provisioned; every admin operation checks the stored role in state (`_requireAdmin`), test `admin_workflow_test.dart` "Admin-only operations are refused". No server/custom claims yet (DEC-06, DEC-10) |
+| FR-04 | Must | Role assigned/enforced by trusted server data; no self-assign Admin | 🟡 | `register()` refuses Admin; admin operations check the stored role (`_requireAdmin`). Phase C: profile edits cannot change role, status, verification or the sample flag (`copyWith` has no sample parameter); demo sessions keep every role check. Client-side only, no custom claims (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
 | FR-05 | Must | Role-specific navigation and dashboards | 🟡 | `dashboard_screen.dart`, `role_nav_shell.dart` (Donor/NGO/Admin) + `guest/guest_home_screen.dart` (Guest). Enforcement client-only |
-| FR-06 | Should | View/update permitted profile details | 🟡 | `donor/edit_profile_screen.dart`, `ngo/ngo_profile_screen.dart`, `admin/admin_profile_screen.dart` |
+| FR-06 | Should | View/update permitted profile details | 🟡 | Phase C: donor `updateDonorProfile` (name, phone, donor type; validated in state; history + audit without the phone value), NGO `updateNgoOrganizationProfile` (changed-field history; admins alerted when a pending/verified NGO changes name, official email or address; verification unchanged), admin name/phone validated. Email and account type read-only; unsaved-changes prompt; errors beside fields with input kept (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
 | FR-07 | Must | Admin suspends/deactivates account **with recorded reason** | 🟡 | `suspendUser/activateUser(reason:)` require a reason; audit entry + user notification; reason dialog in `admin_user_details_screen.dart` (2026-12-10, `admin_workflow_test.dart`). In-memory only |
 | FR-08 | Must | Suspended/disabled/unverified accounts blocked from restricted actions | 🟡 | `_requireNotSuspended`, login gate, `ngoRequestBlockedReason` (unverified/suspended NGOs cannot request; donors cannot approve them). Client/in-memory only |
-| FR-09 | Must | Clear errors without revealing account existence | 🟡 | Needs review once Firebase Auth error mapping exists |
+| FR-09 | Must | Clear errors without revealing account existence | 🟡 | Phase C: field-level registration errors; the duplicate-email message names no account and points to log in; login says "Incorrect email or password." for both unknown email and wrong password; unexpected failures show a generic message. Real Firebase Auth error mapping still to do (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
 
 ### §5.2 Donor profile and donation management
 
@@ -41,7 +41,7 @@ status changes: give the file or test as evidence, and the date.
 | FR-10 | Must | Create listing: name, category, qty, unit, deadline, pickup availability, general area, notes | 🟡 | `donor/donation_form.dart`, `DonorState.createDonation`/`_validateListing` (field lengths, unit, window must end in future); area relabelled "General pickup area" — exact address only after approval. Client/in-memory only (2026-12-10, `test/donor_workflow_test.dart`) |
 | FR-11 | Must | Divisible vs single-lot flag | 🟡 | `DonationModel.divisible` (explicit choice in the form) now drives allocation: several approvals for divisible donations, one for single-lot (2026-12-10, `test/donor_allocation_test.dart`) |
 | FR-12 | Must | Food info: type/state, prep/packaging time, storage, ingredients/allergens, packaging condition, safety declaration | 🟡 | `models/food_info.dart`, `DonationModel.foodInfo/declarationAccepted`, form "Food details" section + declaration checkbox. Free-text values; category-specific fields wait on DEC-02; declaration wording interim pending DEC-07 (2026-12-10, `test/donor_workflow_test.dart`) |
-| FR-13 | Should | Upload photos with type/size validation | ❌ | `DonationModel.photoRefs` ready in the model; picker/camera UI and validation blocked by DEC-19 (types, sizes, count, `image_picker` dependency) |
+| FR-13 | Should | Upload photos with type/size validation | 🟡 | DEC-19: `image_picker` (gallery/camera), JPEG/PNG sniffed from bytes, ≤ 5 MB, ≤ 5 per donation (`local_attachment.dart`, `services/attachment_picker.dart`); `DonationPhotosField` in the form, `DonationPhotoStrip` on donor + NGO details, first photo on NGO browse cards; missing file → "Photo unavailable". **Files stay on the device; no Storage upload** (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
 | FR-14 | Must | Donor views own listings, quantities, requests, statuses | 🟡 | Details: total / open / reserved / collected / requested quantities, every approved pickup, partial-stage chip (2026-12-10, `test/donor_allocation_test.dart`) |
 | FR-15 | Must | Edit/cancel only when status and reservation permit | 🟡 | `DonorState.canEditOrCancel`: owner only, Available/Requested, and no approved allocation; quantity not below a pending request (2026-12-10, `test/donor_allocation_test.dart`) |
 | FR-16 | Must | See requests incl. NGO identity/**verification status**, qty, proposed time | 🟡 | `UserModel.verificationStatus` + `ngoVerificationLabel` shown on request cards/details; every NGO is "Not verified" until FR-20–FR-25 exist |
@@ -53,12 +53,12 @@ status changes: give the file or test as evidence, and the date.
 
 | ID | Pri | Requirement (short) | Status | Evidence / notes |
 |---|---|---|---|---|
-| FR-20 | Must | Org profile: name, contact person, official contacts, address/area, service area, description | 🟡 | `NgoWorkflow.updateNgoOrganizationProfile` (all fields required + validated), `ngo_profile_screen.dart` edit form, completeness checklist (2026-12-10, `ngo_workflow_test.dart`) |
-| FR-21 | Must | Submit verification info/documents | 🟡 | `ngo_verification_screen.dart`, `submitVerification` / `saveVerificationDraft`; documents are **selected names only, not uploaded** (needs Storage + DEC-19) (2026-12-10, `ngo_workflow_test.dart`) |
+| FR-20 | Must | Org profile: name, contact person, official contacts, address/area, service area, description | 🟡 | `NgoWorkflow.updateNgoOrganizationProfile` (all fields required + validated), `ngo_profile_screen.dart` edit form (Phase C: read-only sign-in email and verification status, discard prompt), completeness checklist (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
+| FR-21 | Must | Submit verification info/documents | 🟡 | `ngo_verification_screen.dart` uses `file_picker`; PDF/JPEG/PNG sniffed, ≤ 10 MB, ≤ 5 files; a document without a selected file is refused (`VerificationDocument.hasFile`). **Kept on the device, not uploaded to private Storage** (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
 | FR-22 | Must | States Draft / Pending Review / Verified / Rejected / Suspended | 🟡 | `NgoVerificationStatus` on the user record; transitions validated in `submitVerification` / `reviewNgoVerification` |
-| FR-23 | Must | Admin approve/reject with reason, reviewer, timestamp | 🟡 | `reviewNgoVerification` records reviewer, time, reason; `admin/admin_verification_screens.dart` queue + review (2026-12-10, `ngo_workflow_test.dart`, `guest_admin_ui_test.dart`). Who may approve: DEC-06 pending (any admin in prototype) |
+| FR-23 | Must | Admin approve/reject with reason, reviewer, timestamp | 🟡 | `reviewNgoVerification` records reviewer, time, reason; `admin/admin_verification_screens.dart` shows each file (name, type, size, date), image preview dialog, "no in-app PDF viewer" note, missing-file notice (`ngo_workflow_test.dart`, `guest_admin_ui_test.dart`, `test/phase_b_test.dart`) |
 | FR-24 | Must | Live requests restricted to verified active NGOs | 🟡 | `requestPickup` → `ngoRequestBlockedReason`; `approveRequest` re-checks the requester (TC-03 equivalent in `ngo_workflow_test.dart`). Not server-enforced |
-| FR-25 | Should | NGO sees status/rejection reason; resubmit | 🟡 | `NgoVerificationStatusCard`, resubmission increments `submissionCount`; decision notification (2026-12-10, `ngo_workflow_test.dart`) |
+| FR-25 | Should | NGO sees status/rejection reason; resubmit | 🟡 | `NgoVerificationStatusCard`; resubmission with new files increments `submissionCount`; decision notification (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
 
 ### §5.4 NGO discovery and pickup requests
 
@@ -77,12 +77,12 @@ status changes: give the file or test as evidence, and the date.
 
 | ID | Pri | Requirement (short) | Status | Evidence / notes |
 |---|---|---|---|---|
-| FR-34 | Must | Track total, reserved, collected, remaining quantities | 🟡 | `quantitiesFor` / `remainingQuantity` from per-request allocations and recorded collected quantities (2026-12-10, `test/donor_allocation_test.dart`) |
+| FR-34 | Must | Track total, reserved, collected, remaining quantities | 🟡 | `quantitiesFor` / `remainingQuantity` from per-request allocations and recorded collected quantities. Phase A: an unrecorded (null) collected quantity is never counted as the approved amount; `unrecordedCollections` / `collectedUnknown`, shown as "Not recorded" (incl. Delivered listings with no pickup request) (2026-12-10, `test/donor_allocation_test.dart`, `test/phase_a_test.dart`) |
 | FR-35 | Must | Atomic backend allocation limits | 🟡 | Checks + update in one synchronous `approveRequest` step; conflicting-approval test. Real atomicity needs a Functions transaction |
 | FR-36 | Must | Divisible: multiple approvals within quantity | 🟡 | `approveRequest` allows several allocations while they fit; same NGO cannot hold two (2026-12-10, `test/donor_allocation_test.dart`) |
 | FR-37 | Must | Non-divisible: max one active approval | 🟡 | Enforced for single-lot donations only (2026-12-10, `test/donor_allocation_test.dart`) |
-| FR-38 | Must | Separate donation and request statuses; validate transitions | ⚠️ | Separate enums exist, but neither matches §6.2/§6.3 (see §4) |
-| FR-39 | Must | Record actor, timestamp, prev/new state, reason | 🟡 | `DonationHistoryModel.actorName/fromStatus/toStatus/reason` written for donor, NGO and admin transitions; not immutable/server (2026-12-10, `test/donor_workflow_test.dart`) |
+| FR-38 | Must | Separate donation and request statuses; validate transitions | 🟡 | DEC-12: stored §6.2/§6.3 enums, `donationTransitions` / `requestTransitions` checked by `_setDonationStatus` / `_moveRequest`; legacy values migrated in `fromMap`. Client-side only (no Cloud Functions yet) (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
+| FR-39 | Must | Record actor, timestamp, prev/new state, reason | 🟡 | `DonationHistoryModel.actorName/fromStatus/toStatus/reason` plus `requestFromStatus/requestToStatus` for every request transition (Phase B); field-level previous → new for `donationUpdated` (Phase A); history is append-only in memory, not immutable/server (`test/donor_workflow_test.dart`, `test/phase_a_test.dart`, `test/phase_b_test.dart`) |
 | FR-40 | Must | No Delivered before Collected | 🟡 | `markRequestDelivered` checks client-side |
 | FR-41 | Must | No success shown until backend confirms | 🟡 | Synchronous in-memory calls; will need async handling |
 
@@ -91,13 +91,13 @@ status changes: give the file or test as evidence, and the date.
 | ID | Pri | Requirement (short) | Status | Evidence / notes |
 |---|---|---|---|---|
 | FR-42 | Must | Show confirmed window + authorized pickup details to both parties | 🟡 | Donor `ApprovedPickupCard`; NGO `_PickupCoordinationCard` in `ngo_request_details_screen.dart` (only after donor confirmation). Admin request view deliberately omits instructions (BR-15) |
-| FR-43 | Must | NGO records collection, time, **actual quantity** | 🟡 | `ngo_collection_screen.dart` → `markRequestCollected(actualQuantity:, collectedAt:)`; over-collection refused (TC-14 equivalent, `ngo_workflow_test.dart`) |
-| FR-44 | Should | One-time pickup code (DEC-03) | ❌ | Blocked by DEC-03. Interim confirmation process: donor-confirmed pickup (FR-18) + NGO-recorded collection |
-| FR-45 | Must | Cancel approved pickup with reason; notify; release per rules | 🟡 | `cancelApprovedPickup` from donor and NGO screens (`ngo_actions.dart`); reason required, other party notified, allocation released. Cut-off rules blocked by DEC-04 |
-| FR-46 | Should | No-show reporting | 🟡 | `reportNoShow` (either participant, after the scheduled time, neutral, once); Donor UI button + notice. Stored as a report on the request; a No-show *status* waits on DEC-12 (2026-12-10, `test/donor_allocation_test.dart`) |
-| FR-47 | Should | Rescheduling accepted by other party | 🟡 | `proposeReschedule` / `respondToReschedule` in both Donor and NGO UIs |
-| FR-48 | Must | Automatic expiry of donations/requests; release reservations | 🟡 | `processExpiry` (runs before every state operation): pending requests lapse with an expiry marker, donor + NGOs notified, listing closed. Approved reservations kept for an outcome (cut-off policy DEC-04); no scheduled job until Cloud Functions (2026-12-10, `test/donor_allocation_test.dart`) |
-| FR-49 | Should | Record food rejected at collection with reason | 🟡 | `refuseAtCollection` + `ngo_collection_screen.dart`; donor and admins notified (2026-12-10, `ngo_workflow_test.dart`) |
+| FR-43 | Must | NGO records collection, time, **actual quantity** | 🟡 | `ngo_collection_screen.dart` → `markRequestCollected(actualQuantity:, collectedAt:, pickupCode:)`; only from Scheduled, only by the approved NGO, once; over-collection refused (TC-14 equivalent) (`ngo_workflow_test.dart`, `test/phase_b_test.dart`) |
+| FR-44 | Should | One-time pickup code (DEC-03) | 🟡 | DEC-03: 6-digit code from `Random.secure` when the pickup is scheduled, shown to the donor only, entered by the NGO; 5 wrong attempts lock it; fallback `confirmHandoverWithoutCode` (donor, reason, once). Code kept out of notifications, history and `toMap` (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
+| FR-45 | Must | Cancel approved pickup with reason; notify; release per rules | 🟡 | `cancelApprovedPickup` from donor and NGO screens; reason required, other party notified, allocation released. DEC-04 cut-off: not after the scheduled pickup time (unless No-show); button disabled with an explanation (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
+| FR-46 | Should | No-show reporting | 🟡 | `reportNoShow`: Scheduled → stored **No-show** status (DEC-12); accepting a reschedule returns it to Scheduled (`test/donor_allocation_test.dart`) |
+| FR-47 | Should | Rescheduling accepted by other party | 🟡 | `proposeReschedule` / `respondToReschedule` in both Donor and NGO UIs. Phase A: declining keeps the previous confirmed time; `confirmPickup` cannot change the time while a proposal is open (`test/phase_a_test.dart`) |
+| FR-48 | Must | Automatic expiry of donations/requests; release reservations | 🟡 | `processExpiry` runs on app start, on resume (`FoodLinkApp` lifecycle observer) and before every state operation. DEC-04: pending → Expired; Approved/Scheduled/No-show uncollected → Expired with a reason, quantity released, NGO + admins notified; collected allocations and disputes untouched; history kept. Client-evaluated, no scheduled job (Phase B, 2026-12-10, `test/phase_b_test.dart`) |
+| FR-49 | Should | Record food rejected at collection with reason | 🟡 | `refuseAtCollection` (Scheduled → Cancelled with `collectionRejection`); listing closes as Cancelled if every allocation was refused; donor and admins notified (`ngo_workflow_test.dart`, `test/phase_b_test.dart`) |
 
 ### §5.7 Distribution and impact records
 
@@ -123,8 +123,8 @@ status changes: give the file or test as evidence, and the date.
 
 | ID | Pri | Requirement (short) | Status | Evidence / notes |
 |---|---|---|---|---|
-| FR-60 | Should | Report donation/account/transaction issue | 🟡 | `submitIssueReport` (participation checked); shared report screens reachable from NGO profile/dashboard/request and Donor profile (2026-12-10, `ngo_workflow_test.dart`) |
-| FR-61 | Should | Admin reviews reports, records resolution | 🟡 | `startIssueReview`, `addIssueNote`, `resolveIssue`, `dismissIssue`; `admin/admin_issue_screens.dart`; reporter notified and sees the outcome (2026-12-10, `admin_workflow_test.dart`, `guest_admin_ui_test.dart`) |
+| FR-60 | Should | Report donation/account/transaction issue | 🟡 | Phase C: shared `screens/issues/issue_report_screens.dart` (form with donation and pickup pickers, confirmation with reference `RPT-nnnn`, My reports, report details with status history and outcome). Donor entry points: flag action on donation and request details, Profile → My reports. State checks participation and donation ownership, drops related IDs for account reports, refuses identical resends; reports visible only to the reporter and admins (Phase C, 2026-12-10, `test/phase_c_test.dart`) |
+| FR-61 | Should | Admin reviews reports, records resolution | 🟡 | `startIssueReview`, `addIssueNote`, `resolveIssue(cancelPickup:)`, `dismissIssue`. Complaint vs dispute kept separate: only a transaction report about an active pickup disputes it (`opensDispute`) and only that report can cancel the pickup (Phase C bug fix: a donation report could show "Resolve and cancel pickup" and silently do nothing). Reporter sees status changes, not internal notes (`admin_workflow_test.dart`, `guest_admin_ui_test.dart`, `test/phase_b_test.dart`, `test/phase_c_test.dart`) |
 | FR-62 | Must | Admin hides/removes listings with reason + action history | 🟡 | `hideDonation`/`restoreDonation` ("Under review" flag, DEC-12 interim) and `removeDonation(reason:)`; audit + donor notification (2026-12-10, `admin_workflow_test.dart`) |
 | FR-63 | Could | Ratings/reviews after completed transaction | ❌ | — |
 
@@ -132,11 +132,11 @@ status changes: give the file or test as evidence, and the date.
 
 | ID | Pri | Requirement (short) | Status | Evidence / notes |
 |---|---|---|---|---|
-| FR-64 | Must | View/search users, verifications, donations, requests, complaints | 🟡 | Users/Donations/Requests tabs + verification queue + issue queue, each with search/filters |
+| FR-64 | Must | View/search users, verifications, donations, requests, complaints | 🟡 | Users/Donations/Requests tabs + verification queue (name search combined with status filter, Phase A) + issue queue, each with search/filters (`test/phase_a_test.dart`) |
 | FR-65 | Must | Approve/reject/suspend NGO verification with reason + audit | 🟡 | `reviewNgoVerification` (reason required for reject/suspend) + audit entry + verification history on the review screen |
 | FR-66 | Must | Suspend/reactivate accounts with reason | 🟡 | Reason required for both; audited; user notified |
 | FR-67 | Should | Moderate reported listings and complaints | 🟡 | Donation details list related reports with hide/remove actions; issue review flow |
-| FR-68 | Must | Audit log of sensitive admin actions and important transaction changes | 🟡 | `models/audit_log_model.dart`, append-only `_auditLog` fed by every history event and admin action; admin-only `auditLog()` + `AdminAuditLogScreen`. **In-memory, not tamper-proof, not server-written** |
+| FR-68 | Must | Audit log of sensitive admin actions and important transaction changes | 🟡 | `models/audit_log_model.dart`, append-only `_auditLog` fed by every history event and admin action; admin-only `auditLog()` + `AdminAuditLogScreen`. Phase A: admin account creation and admin profile updates audited (no credentials/phone values); actors identified by stable user ID (`test/phase_a_test.dart`). **In-memory, not tamper-proof, not server-written** |
 | FR-69 | Should | Operational dashboard + impact summary | 🟡 | `admin_dashboard.dart`: needs-attention, platform tiles (verifications, NGOs, active listings, completed pickups, open issues), recent activity; Reports screen |
 
 ### §5.11 Guest and general information
@@ -162,7 +162,7 @@ status changes: give the file or test as evidence, and the date.
 | NFR-09 Validation | Client **and** backend validation | 🟡 | `core/utils/validators.dart` + state checks; no backend |
 | NFR-10 Auditability | Actor, timestamp, action, record ref | 🟡 | `AuditLogEntry` (actor id/name/role, action, target, from/to, reason, time) for every history event and admin action; in-memory only |
 | NFR-11 Accessibility | Contrast, targets, scalable text, labels | 🟡 | Tokens documented as WCAG AA; Donor motion honours the platform reduced-motion setting (`DonorMotion`, `test/donor_motion_test.dart`, 2026-12-10); no formal review |
-| NFR-12 Localization readiness | Centralized strings | 🟡 | `lib/core/strings/` (`donor_strings`, `ngo_strings`, `admin_strings`, `guest_strings`); older screens and `DonorState` messages still inline |
+| NFR-12 Localization readiness | Centralized strings | 🟡 | `lib/core/strings/` (`donor_strings`, `ngo_strings`, `admin_strings`, `guest_strings`, Phase C `account_strings`, `issue_strings`); older screens and `DonorState` messages still inline |
 | NFR-13 Backup/recovery | Documented Firebase export/restore | ❌ | Depends on DEC-05 |
 | NFR-14 Data retention | Retention/deletion rules | ❌ | Not defined (DEC-15) |
 | NFR-15 Documentation | Setup, Firebase config, data model, rules, deploy, tests | 🟡 | `docs/` structure created 2026-12-10; `README.md` outdated |
@@ -179,47 +179,48 @@ status changes: give the file or test as evidence, and the date.
 | BR-06 | 🟡 | Several approvals for divisible donations within the quantity (2026-12-10, `test/donor_allocation_test.dart`) |
 | BR-07 | 🟡 | One approval for non-divisible donations |
 | BR-08 | 🟡 | Single synchronous in-memory step; needs Cloud Functions transactions |
-| BR-09 | 🟡 | Pending does not reserve (matches MVP default; DEC-04 to confirm) |
-| BR-10 | ❌ | No scheduling or final-outcome enforcement |
+| BR-09 | 🟡 | Pending does not reserve (DEC-04 confirmed); `requestPickup` no longer changes the donation status |
+| BR-10 | 🟡 | Phase B: approved pickups are scheduled with a code, and every approved request ends in a recorded outcome (Collected/Delivered, Cancelled with reason, Expired at the deadline, No-show, Disputed). Client-side only |
 | BR-11 | 🟡 | `markRequestDelivered` refuses an uncollected allocation (client/in-memory) |
 | BR-12 | 🟡 | Collected ≤ approved and distributed ≤ collected enforced per allocation; admin correction not built |
 | BR-13 | 🟡 | Reasons required for donor/NGO cancellations, admin suspension/reactivation, removal, hiding and verification rejection/suspension |
-| BR-14 | 🟡 | `processExpiry` at the safe-use deadline; pickup cut-off policy waits on DEC-04 |
+| BR-14 | 🟡 | `processExpiry` at the safe-use deadline (DEC-04 auto-close, cut-off at scheduled time); client-evaluated |
 | BR-15 | 🟡 | Private pickup details only on the approved request, shown to donor (and later NGO); listings show the general area only |
 | BR-16 | 🟡 | Append-only in-memory audit log; issue and verification histories kept. Not immutable/server-written |
 | BR-17 | ❌ | No reviews |
 | BR-18 | 🟡 | `beneficiaryCount` is an aggregate integer only; no identities stored |
 
-TC-01…TC-24 (SRS §14) have **no automated coverage against Firebase yet**. The 249
-in-memory prototype tests (`test/*.dart`, 2026-12-10) exercise client-side equivalents
+TC-01…TC-24 (SRS §14) have **no automated coverage against Firebase yet**. The 350
+in-memory prototype tests (`test/*.dart`, Phase C 2026-12-10) exercise client-side equivalents
 of TC-02 (NGO cannot self-verify), TC-03, TC-04, TC-05, TC-06 (guest/other-party privacy),
 TC-07, TC-08, TC-09/TC-10 (sequential, not concurrent), TC-11, TC-13, TC-14, TC-15,
 TC-17, TC-19, TC-20, TC-22 and TC-23. None of these is a security-rules or emulator test:
 TC-01, TC-16, TC-18, TC-21 and real concurrency (TC-09) need Firebase. New suites:
-`ngo_workflow_test.dart`, `admin_workflow_test.dart`, `guest_admin_ui_test.dart`.
+`ngo_workflow_test.dart`, `admin_workflow_test.dart`, `guest_admin_ui_test.dart`,
+`phase_a_test.dart`, `phase_b_test.dart` (photos, documents, pickup code, expiry,
+statuses, disputes; TC-12/TC-13/TC-14 equivalents), `phase_c_test.dart` (issue
+reporting, profiles, registration errors, demo preview; TC-02/TC-20/TC-21
+equivalents).
 
-## 4. Status model gap (FR-38, SRS §6.2/§6.3)
+## 4. Status model (FR-38, SRS §6.2/§6.3) — DEC-12 implemented (Phase B)
 
-| SRS v2.0 donation status | Current `DonationStatus` |
+Both enums now store exactly the SRS states. Transitions are checked against
+`donationTransitions` (`lib/models/donation_model.dart`) and `requestTransitions`
+(`lib/models/pickup_request_model.dart`); every change is written to history.
+
+| Old prototype value | Migrated to (`fromMap`) |
 |---|---|
-| Draft | — (none) |
-| Available | `available` |
-| Partially Reserved | — |
-| Reserved | `reserved` |
-| Partially Collected | — |
-| Collected | `collected` |
-| Completed | ~ `delivered` (name differs) |
-| Expired | computed `isExpired` (not a stored status) |
-| Cancelled | `cancelled` |
-| Under Review | interim `DonationModel.underReview` flag next to the stored status (FR-62 hide/restore); DEC-12 pending |
-| (not in SRS) | `requested`: UI state "has pending requests" |
+| donation `requested` | Available (pending requests hold nothing, BR-09) |
+| donation `delivered` | Completed |
+| donation `removed` | Cancelled (`cancelledByAdmin`) |
+| donation `underReview` flag | Under Review (`statusBeforeReview`) |
+| request `approved` + `deliveredAt` / `collectedAt` / confirmed time + instructions | Delivered / Collected / Scheduled |
+| request `cancelled` + `expiredAt` | Expired |
 
-| SRS v2.0 request status | Current |
-|---|---|
-| Pending / Approved / Rejected / Cancelled | `PickupRequestStatus` ✔ |
-| Scheduled, Collected, Delivered, Expired, No-show, Disputed | not stored: Scheduled = donor-confirmed pickup, Collected/Delivered from allocation outcomes (`NgoRequestStage`), Expired = Cancelled + `expiredAt`, No-show = report on the request, Disputed = open transaction issue report (`isDisputed`). DEC-12 pending |
-
-How to migrate these is a pending decision (DEC-12).
+Donation status is recomputed from its allocations (Partially Reserved, Reserved,
+Partially Collected, Collected, Completed); Draft, Under Review, Cancelled and
+Expired are set by explicit actions. Remaining gap: the checks run on the client,
+not in trusted Cloud Functions (P4).
 
 ## 5. v1.0 → v2.0 ID mapping for existing code comments (inferred)
 

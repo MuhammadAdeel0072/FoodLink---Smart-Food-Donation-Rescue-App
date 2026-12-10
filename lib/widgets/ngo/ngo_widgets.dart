@@ -6,6 +6,7 @@ import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../models/ngo_request_stage.dart';
 import '../../models/pickup_request_model.dart';
+import '../donor/attachment_widgets.dart';
 import '../donor/donor_components.dart' hide DeadlinePill;
 
 /// Shared visual building blocks for the NGO module, restyled to the
@@ -80,7 +81,11 @@ class NgoStageChip extends StatelessWidget {
       case NgoRequestStage.pending:
         return (DonorColors.accentInk, DonorColors.accentSoft);
       case NgoRequestStage.approved:
+      case NgoRequestStage.scheduled:
         return (DonorColors.primary, DonorColors.primarySoft);
+      case NgoRequestStage.noShow:
+      case NgoRequestStage.disputed:
+        return (DonorColors.warning, DonorColors.warningSoft);
       case NgoRequestStage.collected:
         return (DonorColors.violet, DonorColors.violetSoft);
       case NgoRequestStage.delivered:
@@ -403,7 +408,15 @@ class NgoDonationCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CategoryAvatar(category: donation.category, size: 48),
+              // First photo in the avatar's place, same size (FR-13).
+              if (donation.photos.isNotEmpty)
+                LocalPhoto(
+                  attachment: donation.photos.first,
+                  size: 48,
+                  radius: 48 * 0.32,
+                )
+              else
+                CategoryAvatar(category: donation.category, size: 48),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -571,7 +584,12 @@ class NgoRequestCard extends StatelessWidget {
           return 'This donation is no longer available.';
         }
         return 'Waiting for the donor to approve or reject.';
+      case NgoRequestStage.noShow:
+        return 'A no-show was reported. Agree a new time or cancel.';
+      case NgoRequestStage.disputed:
+        return 'An issue was reported. An administrator will decide.';
       case NgoRequestStage.approved:
+      case NgoRequestStage.scheduled:
         if (request.rescheduleProposal?.proposedByRole == 'Donor') {
           return 'The donor proposed a new pickup time — open to reply.';
         }
@@ -597,7 +615,9 @@ class NgoRequestCard extends StatelessWidget {
             ? 'This request was cancelled.'
             : 'Cancelled: ${request.decisionReason}';
       case NgoRequestStage.expired:
-        return 'The donation passed its safe-use deadline before approval.';
+        return request.decisionReason.isEmpty
+            ? 'Closed at the safe-use deadline.'
+            : 'Expired: ${request.decisionReason}';
       case NgoRequestStage.notCollected:
         return 'You did not accept this food at collection.';
     }
@@ -611,17 +631,19 @@ class NgoRequestCard extends StatelessWidget {
         DonorColors.accentInk,
         DonorColors.accentSoft,
       ),
-      NgoRequestStage.approved => (
+      NgoRequestStage.approved || NgoRequestStage.scheduled => (
         DonorColors.primary,
         DonorColors.primarySoft,
+      ),
+      NgoRequestStage.noShow || NgoRequestStage.disputed => (
+        DonorColors.warning,
+        DonorColors.warningSoft,
       ),
       NgoRequestStage.collected => (DonorColors.violet, DonorColors.violetSoft),
       NgoRequestStage.delivered => (DonorColors.teal, DonorColors.tealSoft),
       NgoRequestStage.rejected => (DonorColors.danger, DonorColors.dangerSoft),
-      NgoRequestStage.cancelled || NgoRequestStage.expired => (
-        DonorColors.neutral,
-        DonorColors.neutralSoft,
-      ),
+      NgoRequestStage.cancelled ||
+      NgoRequestStage.expired => (DonorColors.neutral, DonorColors.neutralSoft),
       NgoRequestStage.notCollected => (
         DonorColors.danger,
         DonorColors.dangerSoft,
@@ -755,17 +777,14 @@ class NgoStageTimeline extends StatelessWidget {
             Icon(stage.icon, color: fg),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                switch (stage) {
-                  NgoRequestStage.rejected => 'Request rejected by the donor',
-                  NgoRequestStage.expired =>
-                    'Request expired at the safe-use deadline',
-                  NgoRequestStage.notCollected =>
-                    'Food not accepted at collection',
-                  _ => 'Request cancelled',
-                },
-                style: TextStyle(color: fg, fontWeight: FontWeight.w600),
-              ),
+              child: Text(switch (stage) {
+                NgoRequestStage.rejected => 'Request rejected by the donor',
+                NgoRequestStage.expired =>
+                  'Request expired at the safe-use deadline',
+                NgoRequestStage.notCollected =>
+                  'Food not accepted at collection',
+                _ => 'Request cancelled',
+              }, style: TextStyle(color: fg, fontWeight: FontWeight.w600)),
             ),
           ],
         ),
@@ -778,7 +797,13 @@ class NgoStageTimeline extends StatelessWidget {
       NgoRequestStage.delivered,
     ];
     const labels = <String>['Requested', 'Approved', 'Collected', 'Delivered'];
-    final current = steps.indexOf(stage);
+    // Scheduled / no-show / disputed sit between Approved and Collected.
+    final current = switch (stage) {
+      NgoRequestStage.scheduled ||
+      NgoRequestStage.noShow ||
+      NgoRequestStage.disputed => 1,
+      _ => steps.indexOf(stage),
+    };
     return Row(
       children: [
         for (var i = 0; i < steps.length; i++) ...[

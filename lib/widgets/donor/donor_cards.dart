@@ -324,7 +324,7 @@ class DonorRequestCard extends StatelessWidget {
                   text:
                       'Pickup ${DonorFormat.dateTime(request.confirmedPickupTime ?? request.proposedPickupTime)}',
                 ),
-                if (request.status == PickupRequestStatus.approved)
+                if (request.status.isCoordinatable)
                   DonorMetaLine(
                     icon: request.isPickupConfirmed
                         ? Icons.event_available_rounded
@@ -344,7 +344,7 @@ class DonorRequestCard extends StatelessWidget {
                     bold: true,
                   ),
                 if (request.rescheduleProposal?.proposedByRole == 'NGO' &&
-                    request.status == PickupRequestStatus.approved)
+                    request.status.isCoordinatable)
                   DonorMetaLine(
                     icon: Icons.update_rounded,
                     text: DonorStrings.rescheduleFromNgo(

@@ -5,20 +5,24 @@ import '../models/pickup_request_model.dart';
 
 Color _donationColor(DonationStatus status) {
   switch (status) {
+    case DonationStatus.draft:
+      return const Color(0xFF6B7280);
     case DonationStatus.available:
       return const Color(0xFF16845B);
-    case DonationStatus.requested:
-      return const Color(0xFF8A6D00);
+    case DonationStatus.partiallyReserved:
     case DonationStatus.reserved:
       return const Color(0xFF1D4ED8);
+    case DonationStatus.partiallyCollected:
     case DonationStatus.collected:
       return const Color(0xFF6D28D9);
-    case DonationStatus.delivered:
+    case DonationStatus.completed:
       return const Color(0xFF047857);
+    case DonationStatus.expired:
+      return const Color(0xFFB45309);
     case DonationStatus.cancelled:
       return const Color(0xFFB91C1C);
-    case DonationStatus.removed:
-      return const Color(0xFF6B7280);
+    case DonationStatus.underReview:
+      return const Color(0xFF8A6D00);
   }
 }
 
@@ -27,11 +31,20 @@ Color _requestColor(PickupRequestStatus status) {
     case PickupRequestStatus.pending:
       return const Color(0xFF8A6D00);
     case PickupRequestStatus.approved:
+    case PickupRequestStatus.scheduled:
       return const Color(0xFF16845B);
+    case PickupRequestStatus.collected:
+      return const Color(0xFF6D28D9);
+    case PickupRequestStatus.delivered:
+      return const Color(0xFF047857);
     case PickupRequestStatus.rejected:
       return const Color(0xFFB91C1C);
     case PickupRequestStatus.cancelled:
       return const Color(0xFF6B7280);
+    case PickupRequestStatus.expired:
+    case PickupRequestStatus.noShow:
+    case PickupRequestStatus.disputed:
+      return const Color(0xFFB45309);
   }
 }
 

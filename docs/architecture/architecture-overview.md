@@ -38,7 +38,22 @@ Properties:
 - UI: "Warm Rescue" design tokens (`lib/core/theme/donor_theme.dart`), with role
   component libraries under `lib/widgets/` (`donor/`, `ngo/`, `admin/`). User-facing
   strings for new work live in `lib/core/strings/`.
-- Tests: 249 unit and widget tests against isolated `DonorState` instances.
+- Statuses (Phase B, DEC-12): donation and request statuses are stored as the SRS
+  §6.3/§6.2 values and changed only through transition tables in `DonorState`
+  (`_setDonationStatus`, `_moveRequest`), each change recorded in history.
+- Local files (Phase B, DEC-19): donation photos and verification documents are
+  picked through `services/attachment_picker.dart` (`image_picker`, `file_picker`),
+  validated by content sniffing and size in `models/local_attachment.dart`, and
+  kept as device paths. Firebase Storage replaces this later.
+- Expiry: `processExpiry()` runs on app start, on resume (lifecycle observer in
+  `lib/app.dart`) and before workflow operations; the `expireDonations`
+  scheduled function replaces it later.
+- Accounts (Phase C): `lib/state/account_workflow.dart` (part of `DonorState`) holds
+  donor profile editing and the Demo preview; account field rules live in
+  `core/utils/validators.dart` and are shared by forms and the auth repository,
+  which raises `AccountFieldError` so forms show errors beside the field. Issue
+  reporting UI is shared by donors and NGOs in `screens/issues/`.
+- Tests: 350 unit and widget tests against isolated `DonorState` instances.
 
 ## 2. Target architecture (SRS §8.2)
 

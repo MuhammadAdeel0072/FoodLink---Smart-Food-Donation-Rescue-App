@@ -5,6 +5,7 @@ import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/donor/attachment_widgets.dart';
 import '../../widgets/donor/donor_components.dart' hide DeadlinePill;
 import '../../widgets/ngo/ngo_widgets.dart';
 import 'ngo_actions.dart';
@@ -222,16 +223,10 @@ class NgoDonationDetailsScreen extends StatelessWidget {
                         ),
                 ),
                 const SizedBox(height: DonorSpace.lg),
+                // FR-13: photos are part of the public listing (DEC-19).
                 DonorCard(
                   shadow: false,
-                  child: DonorMetaLine(
-                    icon: Icons.photo_library_outlined,
-                    text: donation.photoRefs.isEmpty
-                        ? 'No photographs provided.'
-                        : '${donation.photoRefs.length} photograph(s) — '
-                              'viewing photos arrives with photo upload '
-                              '(DEC-19).',
-                  ),
+                  child: DonationPhotoStrip(photos: donation.photos),
                 ),
                 const SizedBox(height: DonorSpace.lg),
                 if (blocked != null && openRequest == null) ...[

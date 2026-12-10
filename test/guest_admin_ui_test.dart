@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/app.dart';
+import 'package:foodlink/core/strings/admin_strings.dart';
 import 'package:foodlink/models/food_info.dart';
 import 'package:foodlink/models/issue_report_model.dart';
-import 'package:foodlink/models/ngo_verification_model.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/models/user_role.dart';
@@ -18,6 +18,8 @@ import 'package:foodlink/screens/guest/guest_home_screen.dart';
 import 'package:foodlink/screens/ngo/ngo_issue_report_screen.dart';
 import 'package:foodlink/screens/ngo/ngo_request_details_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+import 'support/attachments.dart';
 
 /// Guest experience (SRS FR-70 – FR-72, TC-06), Admin screens (FR-23,
 /// FR-61, FR-62, FR-64 – FR-69) and one end-to-end cross-role workflow.
@@ -51,13 +53,7 @@ UserModel pendingNgo(DonorState s) {
   s.submitVerification(
     registrationNumber: 'REG-778',
     registeringAuthority: 'SECP',
-    documents: [
-      VerificationDocument(
-        fileName: 'cert.pdf',
-        type: VerificationDocumentType.registrationCertificate,
-        selectedAt: DateTime(2026, 12, 1),
-      ),
-    ],
+    documents: [verificationDoc('cert.pdf')],
   );
   return ngo;
 }
@@ -195,7 +191,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('REG-778'), findsOneWidget);
       expect(find.text('Hina Shah'), findsOneWidget);
-      expect(find.textContaining('not uploaded'), findsOneWidget);
+      // DEC-19: the reviewer sees the real file's name, type and size;
+      // a PDF has no in-app viewer, and the screen says so.
+      expect(
+        find.textContaining('cert.pdf · PDF document · 200 KB'),
+        findsOneWidget,
+      );
+      expect(find.text(AdminStrings.pdfNoPreview), findsOneWidget);
       await tester.ensureVisible(find.text('Approve verification'));
       await tester.tap(find.text('Approve verification'));
       await tester.pumpAndSettle();
@@ -300,7 +302,7 @@ void main() {
     ) async {
       final s = DonorState()..auth.loginAsSampleAdmin();
       final req = s.requestRepository.getById('req-3')!;
-      expect(req.status, PickupRequestStatus.approved);
+      expect(req.status, PickupRequestStatus.scheduled);
       await pumpScreen(
         tester,
         AdminRequestDetailsScreen(requestId: 'req-3', state: s),
@@ -403,13 +405,16 @@ void main() {
         tester,
         RequestDetailsScreen(requestId: 'req-3', state: s),
       );
+      // DEC-12: stored Disputed status chip plus the explanatory notice.
       expect(find.text('Disputed'), findsOneWidget);
+      expect(find.text('Pickup disputed'), findsOneWidget);
       s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
       await pumpScreen(
         tester,
         NgoRequestDetailsScreen(requestId: 'req-3', state: s),
       );
       expect(find.text('Disputed'), findsOneWidget);
+      expect(find.text('Pickup disputed'), findsOneWidget);
       s.auth.loginAsSampleAdmin();
       s.resolveIssue(report.id, resolution: 'Quantities confirmed by both.');
       s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
@@ -418,6 +423,12 @@ void main() {
         NgoRequestDetailsScreen(requestId: 'req-3', state: s),
       );
       expect(find.text('Disputed'), findsNothing);
+      expect(find.text('Pickup disputed'), findsNothing);
+      // The pickup continues where the dispute interrupted it.
+      expect(
+        s.requestRepository.getById('req-3')!.status,
+        PickupRequestStatus.scheduled,
+      );
     });
   });
 
@@ -500,7 +511,14 @@ void main() {
 
       // Workflows 4 – 5: collection and distribution.
       s.auth.login(email: 'bright@foodlink.test', password: 'password123');
-      s.markRequestCollected(request.id, actualQuantity: 12);
+      final atHandover = s.requestRepository.getById(request.id)!;
+      expect(atHandover.status, PickupRequestStatus.scheduled);
+      // DEC-03: the NGO enters the donor's one-time pickup code.
+      s.markRequestCollected(
+        request.id,
+        actualQuantity: 12,
+        pickupCode: atHandover.pickupCode,
+      );
       s.markRequestDelivered(
         request.id,
         distributedQuantity: 10,

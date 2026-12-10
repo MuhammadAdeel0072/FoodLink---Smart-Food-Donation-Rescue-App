@@ -249,6 +249,9 @@ class AuditEntryTile extends StatelessWidget {
         ? ''
         : entry.fromState.isEmpty
         ? '→ ${entry.toState}'
+        : entry.fromState == entry.toState
+        // Same state before and after: an outcome, not a transition.
+        ? '${entry.toState} (unchanged)'
         : '${entry.fromState} → ${entry.toState}';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: DonorSpace.sm),

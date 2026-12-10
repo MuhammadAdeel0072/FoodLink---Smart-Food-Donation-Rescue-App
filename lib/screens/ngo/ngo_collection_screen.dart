@@ -12,18 +12,16 @@ import 'ngo_actions.dart';
 /// Records collection of one approved pickup (SRS FR-43, BR-12), or that
 /// the food was not accepted at collection (FR-49).
 ///
-/// Confirmation follows the FR-44 fallback (DEC-03 pending, no pickup
-/// code): the donor confirms the pickup, the NGO records the collection
-/// here, and the donor sees it at once. Every rule is enforced again by
+/// Handover confirmation follows decision DEC-03 (FR-44): the NGO enters
+/// the donor's one-time 6-digit pickup code, or — when the donor has
+/// confirmed the handover in the app (fallback) — no code is needed.
+/// Wrong codes are counted and lock after five attempts. Every rule is
+/// enforced again by
 /// [DonorState.markRequestCollected] / `refuseAtCollection`; this screen
 /// only collects input and shows a review of it. Pops with the success
 /// message.
 class NgoCollectionScreen extends StatefulWidget {
-  const NgoCollectionScreen({
-    super.key,
-    required this.requestId,
-    this.state,
-  });
+  const NgoCollectionScreen({super.key, required this.requestId, this.state});
 
   final String requestId;
   final DonorState? state;
@@ -35,6 +33,7 @@ class NgoCollectionScreen extends StatefulWidget {
 class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _quantity;
+  final _code = TextEditingController();
   DateTime _collectedAt = DateTime.now();
   bool _submitting = false;
 
@@ -55,6 +54,7 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
   @override
   void dispose() {
     _quantity.dispose();
+    _code.dispose();
     super.dispose();
   }
 
@@ -96,9 +96,11 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
         request.id,
         actualQuantity: double.parse(_quantity.text.trim()),
         collectedAt: _collectedAt,
+        pickupCode: request.handover == null ? _code.text.trim() : null,
       );
       Navigator.pop(context, 'Donation marked as collected.');
     } catch (e) {
+      // Input is kept so the NGO can correct it (SRS §11.1).
       setState(() => _submitting = false);
       showNgoMessage(context, ngoErrorText(e));
     }
@@ -111,11 +113,7 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
     );
     if (result == null || !mounted) return;
     try {
-      _state.refuseAtCollection(
-        request.id,
-        reason: result.$1,
-        note: result.$2,
-      );
+      _state.refuseAtCollection(request.id, reason: result.$1, note: result.$2);
       Navigator.pop(context, NgoStrings.refused);
     } catch (e) {
       showNgoMessage(context, ngoErrorText(e));
@@ -128,9 +126,24 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
     final donation = request == null
         ? null
         : _state.donationRepository.getById(request.donationId);
-    final open = request != null &&
+    final open =
+        request != null &&
         donation != null &&
         _state.canCoordinatePickup(request);
+    if (open && request.status != PickupRequestStatus.scheduled) {
+      return DonorTheme(
+        child: Scaffold(
+          appBar: AppBar(title: const Text(NgoStrings.collectionTitle)),
+          body: const Center(
+            child: DonorEmptyState(
+              icon: Icons.event_note_outlined,
+              title: NgoStrings.notScheduledTitle,
+              message: NgoStrings.notScheduledMessage,
+            ),
+          ),
+        ),
+      );
+    }
     if (!open) {
       return DonorTheme(
         child: Scaffold(
@@ -149,6 +162,8 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
     }
     final theme = Theme.of(context).textTheme;
     final typed = double.tryParse(_quantity.text.trim());
+    final donorConfirmed = request.handover != null;
+    final locked = !donorConfirmed && request.isCodeLocked;
     return DonorTheme(
       child: Scaffold(
         appBar: AppBar(title: const Text(NgoStrings.collectionTitle)),
@@ -197,12 +212,43 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
                 ),
               ),
               const SizedBox(height: DonorSpace.lg),
-              const DonorNotice(
-                tone: DonorTone.info,
-                icon: Icons.verified_user_outlined,
-                message: NgoStrings.collectionConfirmNote,
-              ),
+              if (donorConfirmed)
+                const DonorNotice(
+                  tone: DonorTone.success,
+                  icon: Icons.how_to_reg_outlined,
+                  message: NgoStrings.handoverConfirmedNote,
+                )
+              else if (locked)
+                const DonorNotice(
+                  tone: DonorTone.warning,
+                  icon: Icons.lock_outline,
+                  message: NgoStrings.codeLockedNote,
+                )
+              else
+                const DonorNotice(
+                  tone: DonorTone.info,
+                  icon: Icons.verified_user_outlined,
+                  message: NgoStrings.collectionConfirmNote,
+                ),
               const SizedBox(height: DonorSpace.xl),
+              if (!donorConfirmed && !locked) ...[
+                TextFormField(
+                  key: const ValueKey('pickup-code-field'),
+                  controller: _code,
+                  keyboardType: TextInputType.number,
+                  maxLength: 6,
+                  decoration: const InputDecoration(
+                    labelText: NgoStrings.pickupCodeLabel,
+                    helperText: NgoStrings.pickupCodeHelper,
+                    prefixIcon: Icon(Icons.pin_outlined),
+                  ),
+                  validator: (value) =>
+                      RegExp(r'^\d{6}$').hasMatch((value ?? '').trim())
+                      ? null
+                      : NgoStrings.pickupCodeMissing,
+                ),
+                const SizedBox(height: DonorSpace.lg),
+              ],
               TextFormField(
                 controller: _quantity,
                 keyboardType: const TextInputType.numberWithOptions(
@@ -260,7 +306,9 @@ class _NgoCollectionScreenState extends State<NgoCollectionScreen> {
                 child: FilledButton.icon(
                   icon: const Icon(Icons.inventory_outlined),
                   label: const Text('Mark Collected'),
-                  onPressed: _submitting ? null : () => _submit(request),
+                  onPressed: _submitting || locked
+                      ? null
+                      : () => _submit(request),
                 ),
               ),
               const SizedBox(height: DonorSpace.md),
@@ -349,10 +397,7 @@ class _RefusalDialogState extends State<_RefusalDialog> {
               ),
             ),
             if (_error != null)
-              Text(
-                _error!,
-                style: const TextStyle(color: DonorColors.danger),
-              ),
+              Text(_error!, style: const TextStyle(color: DonorColors.danger)),
           ],
         ),
       ),

@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import '../../core/strings/admin_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
+import '../../models/local_attachment.dart';
 import '../../models/ngo_verification_model.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/admin/admin_widgets.dart';
+import '../../widgets/donor/attachment_widgets.dart';
 import '../../widgets/donor/donor_components.dart';
 
 /// NGO verification queue (SRS FR-23, FR-64, FR-65, §11.4). Pending
@@ -24,6 +26,7 @@ class AdminVerificationQueueScreen extends StatefulWidget {
 class _AdminVerificationQueueScreenState
     extends State<AdminVerificationQueueScreen> {
   NgoVerificationStatus? _filter = NgoVerificationStatus.pending;
+  String _query = '';
 
   DonorState get _state => widget.state ?? DonorState.instance;
 
@@ -34,10 +37,18 @@ class _AdminVerificationQueueScreenState
       state: s,
       title: AdminStrings.verificationQueue,
       builder: (context) {
-        final list = _filter == NgoVerificationStatus.pending
-            ? s.verificationQueue
-            : s.ngosByVerification(_filter);
+        // FR-64: name search and status filter apply together.
+        final list = s.searchVerifications(status: _filter, query: _query);
+        final searching = _query.trim().isNotEmpty;
         return [
+          TextField(
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search_rounded),
+              hintText: AdminStrings.verificationSearchHint,
+            ),
+            onChanged: (v) => setState(() => _query = v),
+          ),
+          const SizedBox(height: DonorSpace.md),
           AdminFilterChips<NgoVerificationStatus?>(
             options: const [
               NgoVerificationStatus.pending,
@@ -56,7 +67,13 @@ class _AdminVerificationQueueScreenState
             onSelected: (v) => setState(() => _filter = v),
           ),
           const SizedBox(height: DonorSpace.lg),
-          if (list.isEmpty)
+          if (list.isEmpty && searching)
+            const DonorEmptyState(
+              icon: Icons.search_off_rounded,
+              title: AdminStrings.verificationNoMatchTitle,
+              message: AdminStrings.verificationNoMatchBody,
+            )
+          else if (list.isEmpty)
             DonorEmptyState(
               icon: Icons.verified_user_outlined,
               title: _filter == NgoVerificationStatus.pending
@@ -450,16 +467,68 @@ class _DocumentRow extends StatelessWidget {
 
   final VerificationDocument document;
 
+  void _view(BuildContext context) {
+    final file = document.file!;
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => Dialog(
+        insetPadding: const EdgeInsets.all(DonorSpace.lg),
+        child: Padding(
+          padding: const EdgeInsets.all(DonorSpace.md),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                document.fileName,
+                style: Theme.of(dialog).textTheme.titleMedium,
+              ),
+              const SizedBox(height: DonorSpace.sm),
+              LayoutBuilder(
+                builder: (_, box) =>
+                    LocalPhoto(attachment: file, size: box.maxWidth),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: const Text('Close'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final file = document.file;
+    final theme = Theme.of(context).textTheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(
-            Icons.insert_drive_file_outlined,
-            color: DonorColors.muted,
-          ),
+          if (file != null && file.type.isImage)
+            // FR-23: the reviewer inspects image documents in place.
+            Semantics(
+              button: true,
+              label: AdminStrings.viewDocument(document.fileName),
+              excludeSemantics: true,
+              child: InkWell(
+                onTap: () => _view(context),
+                child: LocalPhoto(attachment: file, size: 56),
+              ),
+            )
+          else
+            Icon(
+              file == null
+                  ? Icons.error_outline
+                  : Icons.picture_as_pdf_outlined,
+              color: file == null ? DonorColors.danger : DonorColors.muted,
+            ),
           const SizedBox(width: DonorSpace.md),
           Expanded(
             child: Column(
@@ -467,9 +536,29 @@ class _DocumentRow extends StatelessWidget {
               children: [
                 Text(document.type.label),
                 Text(
-                  '${document.fileName} · not uploaded (prototype)',
-                  style: Theme.of(context).textTheme.bodySmall,
+                  [
+                    document.fileName,
+                    if (file != null) ...[file.type.label, file.sizeText],
+                    DonorFormat.dateTime(document.selectedAt),
+                  ].join(' · '),
+                  style: theme.bodySmall,
                 ),
+                if (file == null)
+                  Text(
+                    AdminStrings.documentMissingFile,
+                    style: theme.bodySmall?.copyWith(color: DonorColors.danger),
+                  )
+                else if (!file.type.isImage)
+                  Text(AdminStrings.pdfNoPreview, style: theme.bodySmall),
+                if (file != null && file.type.isImage)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: EdgeInsets.zero,
+                    ),
+                    onPressed: () => _view(context),
+                    child: Text(AdminStrings.viewDocument(document.fileName)),
+                  ),
               ],
             ),
           ),

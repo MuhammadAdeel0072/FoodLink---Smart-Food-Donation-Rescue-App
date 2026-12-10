@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/food_info.dart';
+import '../models/local_attachment.dart';
 import '../state/donor_state.dart';
 import 'donor/donation_form.dart';
 
@@ -20,6 +21,7 @@ class AddDonationScreen extends StatelessWidget {
     return DonationForm(
       title: 'Add Donation',
       submitLabel: 'Create Donation',
+      allowDraft: true,
       onSubmit:
           ({
             required String foodName,
@@ -34,6 +36,8 @@ class AddDonationScreen extends StatelessWidget {
             required bool divisible,
             required FoodInfo foodInfo,
             required bool declarationAccepted,
+            required List<LocalAttachment> photos,
+            required bool publish,
           }) {
             state.createDonation(
               foodName: foodName,
@@ -48,6 +52,8 @@ class AddDonationScreen extends StatelessWidget {
               divisible: divisible,
               foodInfo: foodInfo,
               declarationAccepted: declarationAccepted,
+              photos: photos,
+              publish: publish,
             );
           },
     );

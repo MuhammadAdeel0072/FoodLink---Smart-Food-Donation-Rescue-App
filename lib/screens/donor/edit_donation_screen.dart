@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/food_info.dart';
 import '../../models/donation_model.dart';
+import '../../models/local_attachment.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
@@ -63,8 +64,8 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
                             ? '“${donation.foodName}” cannot be edited while '
                                   'part of it is reserved.'
                             : '“${donation.foodName}” cannot be edited because '
-                                  'it is ${donation.status.label}. Only Available or '
-                                  'Requested donations can be edited.',
+                                  'it is ${donation.status.label}. Only draft or '
+                                  'Available donations can be edited.',
                       ),
                       OutlinedButton(
                         onPressed: () => Navigator.pop(context),
@@ -97,6 +98,8 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
             required bool divisible,
             required FoodInfo foodInfo,
             required bool declarationAccepted,
+            required List<LocalAttachment> photos,
+            required bool publish,
           }) {
             state.updateDonation(
               donation,
@@ -112,6 +115,7 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
               divisible: divisible,
               foodInfo: foodInfo,
               declarationAccepted: declarationAccepted,
+              photos: photos,
             );
           },
     );

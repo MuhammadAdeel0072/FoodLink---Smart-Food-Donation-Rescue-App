@@ -321,6 +321,18 @@ class DonorStrings {
 
   // Collection and distribution records (shown when the NGO records them)
   static const String collectedRow = 'Collected';
+
+  /// A collection whose quantity was never recorded (SRS FR-43). The
+  /// approved quantity is never shown in its place.
+  static const String quantityNotRecorded = 'Quantity not recorded';
+
+  /// Short form for the quantity tiles.
+  static const String notRecorded = 'Not recorded';
+  static String unrecordedCollectionsNote(int count) => count == 1
+      ? 'One collection has no recorded quantity; it is not included in '
+            'the collected total.'
+      : '$count collections have no recorded quantity; they are not '
+            'included in the collected total.';
   static const String distributedRow = 'Distributed';
   static const String beneficiariesRow = 'People served (approx.)';
   static const String distributionNoteRow = 'NGO note';
@@ -331,4 +343,60 @@ class DonorStrings {
       : '$count pickups need your attention';
   static const String pickupsNeedAttentionSubtitle =
       'Confirm pickup details or reply to a new pickup time.';
+
+  // Photos (FR-13; decision DEC-19)
+  static const String photosSectionTitle = 'Photos (optional)';
+  static const String photosSectionSubtitle =
+      'Clear photos help NGOs judge the food. They stay on this device in '
+      'this prototype.';
+  static String photosRules(String types, String size, int count) =>
+      '$types only, up to $size each, at most $count photos.';
+  static String addPhotos(int have, int max) =>
+      have == 0 ? 'Add photos' : 'Add photos ($have of $max)';
+  static String photosFull(int max) => '$max of $max photos added';
+  static const String photoFromGallery = 'Choose from gallery';
+  static const String photoFromCamera = 'Take a photo';
+  static String removePhoto(String name) => 'Remove photo $name';
+  static String photoSemantics(String name) => 'Donation photo $name';
+  static const String photoUnavailable = 'Photo unavailable';
+  static const String noPhotos = 'No photographs provided.';
+  static const String photosTitle = 'Photos';
+
+  // Drafts (§6.3 Draft)
+  static const String saveDraft = 'Save as draft';
+  static const String draftSaved = 'Draft saved. NGOs cannot see it yet.';
+  static const String draftNoticeTitle = 'Draft — not visible to NGOs';
+  static const String draftNoticeMessage =
+      'Publish this donation when it is ready. It is checked again when you '
+      'publish, so update the times if they have passed.';
+  static const String publishDraft = 'Publish donation';
+  static const String draftPublished =
+      'Donation published. NGOs can now see it.';
+
+  // Pickup code and handover (FR-44; decision DEC-03)
+  static const String pickupCodeTitle = 'Pickup code';
+  static const String pickupCodeHint =
+      'Share this code only with the NGO volunteer at the handover. They '
+      'enter it to record the collection.';
+  static String pickupCodeSemantics(String code) =>
+      'Pickup code ${code.split('').join(' ')}';
+  static const String handoverFallbackAction = 'Confirm handover without code';
+  static const String handoverFallbackTitle = 'Confirm the handover?';
+  static const String handoverFallbackMessage =
+      'Use this only if the NGO cannot enter the pickup code (for example, '
+      'no signal). The NGO can then record the collection without the code.';
+  static const String handoverFallbackLabel = 'Why is the code not used?';
+  static const String handoverFallbackConfirm = 'Confirm handover';
+  static const String handoverConfirmed = 'Handover confirmed.';
+  static const String handoverRow = 'Handover';
+  static const String codeLockedDonor =
+      'The NGO entered too many wrong codes. Confirm the handover in the app '
+      'if the food was handed over.';
+
+  // Cancellation cut-off and expiry (DEC-04)
+  static const String cancelCutoffPassed =
+      'The scheduled time has passed, so this pickup can no longer be '
+      'cancelled. Report a no-show if the NGO did not come.';
+  static const String pickupExpiredNote =
+      'Closed at the safe-use deadline; the reserved quantity was released.';
 }

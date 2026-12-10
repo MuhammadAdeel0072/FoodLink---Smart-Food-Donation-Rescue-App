@@ -49,7 +49,9 @@ class NgoRequestDetailsScreen extends StatelessWidget {
           final donor = donation == null
               ? null
               : state.userById(donation.donorId);
-          final approvedOnce = request.status == PickupRequestStatus.approved;
+          // Approved at some point: contacts stay visible to the parties.
+          final approvedOnce =
+              request.status.holdsAllocation || request.isRefusedAtCollection;
           final coordinating = state.canCoordinatePickup(request);
           final actions = ngoRequestActionButtons(
             context,
@@ -77,11 +79,12 @@ class NgoRequestDetailsScreen extends StatelessWidget {
                   const DonorNotice(
                     tone: DonorTone.warning,
                     icon: Icons.report_gmailerrorred,
-                    title: 'Disputed',
+                    title: 'Pickup disputed',
                     message:
-                        'An issue report about this pickup is open. It stays '
+                        'An issue was reported about this pickup. It stays '
                         'visible to you, the donor and administrators until '
-                        'an administrator resolves it.',
+                        'an administrator resolves it. Pickup actions are '
+                        'paused until then.',
                   ),
                   const SizedBox(height: DonorSpace.lg),
                 ],
@@ -445,17 +448,26 @@ class _PickupCoordinationCard extends StatelessWidget {
                   onPressed: () =>
                       confirmNgoReportNoShow(context, state, request),
                 ),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: DonorColors.danger,
+              // DEC-04: cancelling is possible until the scheduled time.
+              if (state.canCancelApprovedPickup(request))
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: DonorColors.danger,
+                  ),
+                  icon: const Icon(Icons.event_busy_outlined, size: 18),
+                  label: const Text(NgoStrings.cancelPickup),
+                  onPressed: () =>
+                      confirmCancelApprovedPickup(context, state, request),
                 ),
-                icon: const Icon(Icons.event_busy_outlined, size: 18),
-                label: const Text(NgoStrings.cancelPickup),
-                onPressed: () =>
-                    confirmCancelApprovedPickup(context, state, request),
-              ),
             ],
           ),
+          if (!state.canCancelApprovedPickup(request)) ...[
+            const SizedBox(height: DonorSpace.sm),
+            const DonorMetaLine(
+              icon: Icons.info_outline,
+              text: NgoStrings.cancelCutoffPassed,
+            ),
+          ],
         ],
       ),
     );

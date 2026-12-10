@@ -1,23 +1,130 @@
-/// Pickup-request statuses (SRS §6.2; Scheduled / Collected / Delivered /
-/// Expired / No-show / Disputed are pending decision DEC-12). Kept separate from
-/// [DonationStatus]: a request may be Pending / Approved / Rejected /
-/// Cancelled while its donation is Available / Reserved / etc.
-enum PickupRequestStatus { pending, approved, rejected, cancelled }
+/// Pickup-request statuses — SRS v2.0 §6.2, stored (decision DEC-12,
+/// 2026-12-10). Kept separate from the donation status (§6.3).
+///
+/// Prototype records are migrated by [PickupRequestStatusX.parse]: an
+/// approved request with a confirmed pickup is Scheduled, a recorded
+/// collection / distribution is Collected / Delivered, a cancelled request
+/// with an expiry marker is Expired.
+enum PickupRequestStatus {
+  pending,
+  approved,
+  scheduled,
+  collected,
+  delivered,
+  rejected,
+  cancelled,
+  expired,
+  noShow,
+  disputed,
+}
 
-extension PickupRequestStatusLabel on PickupRequestStatus {
+extension PickupRequestStatusX on PickupRequestStatus {
   String get label {
     switch (this) {
       case PickupRequestStatus.pending:
         return 'Pending';
       case PickupRequestStatus.approved:
         return 'Approved';
+      case PickupRequestStatus.scheduled:
+        return 'Scheduled';
+      case PickupRequestStatus.collected:
+        return 'Collected';
+      case PickupRequestStatus.delivered:
+        return 'Delivered';
       case PickupRequestStatus.rejected:
         return 'Rejected';
       case PickupRequestStatus.cancelled:
         return 'Cancelled';
+      case PickupRequestStatus.expired:
+        return 'Expired';
+      case PickupRequestStatus.noShow:
+        return 'No-show';
+      case PickupRequestStatus.disputed:
+        return 'Disputed';
     }
   }
+
+  /// The request holds an allocation of the donation's quantity (SRS
+  /// FR-34 – FR-37). Pending requests hold nothing (BR-09).
+  bool get holdsAllocation =>
+      this == PickupRequestStatus.approved ||
+      this == PickupRequestStatus.scheduled ||
+      this == PickupRequestStatus.collected ||
+      this == PickupRequestStatus.delivered ||
+      this == PickupRequestStatus.noShow ||
+      this == PickupRequestStatus.disputed;
+
+  /// No further transition (§6.2 "Terminal"); Delivered closes the
+  /// transaction.
+  bool get isTerminal =>
+      this == PickupRequestStatus.delivered ||
+      this == PickupRequestStatus.rejected ||
+      this == PickupRequestStatus.cancelled ||
+      this == PickupRequestStatus.expired;
+
+  /// The pickup can still be coordinated (scheduled, rescheduled,
+  /// cancelled or collected).
+  bool get isCoordinatable =>
+      this == PickupRequestStatus.approved ||
+      this == PickupRequestStatus.scheduled ||
+      this == PickupRequestStatus.noShow;
+
+  /// Reads a stored status name. Unknown values fall back to Pending.
+  static PickupRequestStatus parse(Object? raw) =>
+      PickupRequestStatus.values.firstWhere(
+        (s) => s.name == raw,
+        orElse: () => PickupRequestStatus.pending,
+      );
 }
+
+/// Valid request transitions — SRS §6.2 "Allowed next outcomes", with
+/// decision DEC-04 (uncollected allocations expire at the safe-use
+/// deadline) and DEC-12. [DonorState] refuses anything else (FR-38).
+/// Disputed returns to the status it interrupted when resolved.
+const Map<PickupRequestStatus, Set<PickupRequestStatus>> requestTransitions = {
+  PickupRequestStatus.pending: {
+    PickupRequestStatus.approved,
+    PickupRequestStatus.rejected,
+    PickupRequestStatus.cancelled,
+    PickupRequestStatus.expired,
+  },
+  PickupRequestStatus.approved: {
+    PickupRequestStatus.scheduled,
+    PickupRequestStatus.cancelled,
+    PickupRequestStatus.noShow,
+    PickupRequestStatus.disputed,
+    PickupRequestStatus.expired,
+  },
+  PickupRequestStatus.scheduled: {
+    PickupRequestStatus.collected,
+    PickupRequestStatus.cancelled,
+    PickupRequestStatus.noShow,
+    PickupRequestStatus.disputed,
+    PickupRequestStatus.expired,
+  },
+  PickupRequestStatus.collected: {
+    PickupRequestStatus.delivered,
+    PickupRequestStatus.disputed,
+  },
+  PickupRequestStatus.delivered: {},
+  PickupRequestStatus.rejected: {},
+  PickupRequestStatus.cancelled: {},
+  PickupRequestStatus.expired: {},
+  PickupRequestStatus.noShow: {
+    PickupRequestStatus.scheduled,
+    PickupRequestStatus.cancelled,
+    PickupRequestStatus.disputed,
+    PickupRequestStatus.expired,
+  },
+  PickupRequestStatus.disputed: {
+    // Resolved: back to the interrupted status, or an admin decision.
+    PickupRequestStatus.approved,
+    PickupRequestStatus.scheduled,
+    PickupRequestStatus.collected,
+    PickupRequestStatus.noShow,
+    PickupRequestStatus.cancelled,
+  },
+};
 
 class PickupRequestModel {
   const PickupRequestModel({
@@ -48,6 +155,10 @@ class PickupRequestModel {
     this.collectionRejection,
     this.remainingAfterDistribution,
     this.distributionException,
+    this.statusBeforeDispute,
+    this.pickupCode = '',
+    this.failedCodeAttempts = 0,
+    this.handover,
   });
 
   final String id;
@@ -112,20 +223,44 @@ class PickupRequestModel {
   final double? remainingAfterDistribution;
   final DistributionException? distributionException;
 
-  /// The donor has confirmed the pickup time and shared private details
-  /// (SRS §6.2 "Scheduled").
+  /// The status a dispute interrupted (SRS §6.2 "Disputed"); restored
+  /// when an administrator resolves or dismisses the dispute.
+  final PickupRequestStatus? statusBeforeDispute;
+
+  /// One-time 6-digit pickup code (SRS FR-44, decision DEC-03). Created
+  /// when the pickup is scheduled and shown only to the donor; the NGO
+  /// enters it at handover. Private (BR-15): never in maps, history or
+  /// notification text.
+  final String pickupCode;
+
+  /// Wrong pickup-code entries; after [maxCodeAttempts] the code is
+  /// locked and only the donor fallback confirmation works.
+  final int failedCodeAttempts;
+  static const int maxCodeAttempts = 5;
+
+  /// How the handover was confirmed (SRS FR-43/FR-44).
+  final HandoverConfirmation? handover;
+
+  bool get isCodeLocked => failedCodeAttempts >= maxCodeAttempts;
+
+  /// The donor confirmed the pickup time and shared private details
+  /// (SRS §6.2 "Scheduled"). Stays true through a no-show report or a
+  /// dispute of a scheduled pickup.
   bool get isPickupConfirmed =>
-      status == PickupRequestStatus.approved &&
+      (status == PickupRequestStatus.scheduled ||
+          status == PickupRequestStatus.noShow ||
+          (status == PickupRequestStatus.disputed &&
+              statusBeforeDispute != PickupRequestStatus.approved)) &&
       confirmedPickupTime != null &&
       pickupInstructions.trim().isNotEmpty;
 
   bool get isCollected => collectedAt != null;
   bool get isDelivered => deliveredAt != null;
-  bool get isExpiredRequest => expiredAt != null;
+  bool get isExpiredRequest => status == PickupRequestStatus.expired;
   bool get isRefusedAtCollection => collectionRejection != null;
 
-  /// An approved request that is still active (SRS FR-37, BR-07).
-  bool get isActiveApproved => status == PickupRequestStatus.approved;
+  /// The request holds an allocation (SRS FR-37, BR-07).
+  bool get isActiveApproved => status.holdsAllocation;
 
   PickupRequestModel copyWith({
     String? id,
@@ -156,6 +291,11 @@ class PickupRequestModel {
     CollectionRejection? collectionRejection,
     double? remainingAfterDistribution,
     DistributionException? distributionException,
+    PickupRequestStatus? statusBeforeDispute,
+    bool clearStatusBeforeDispute = false,
+    String? pickupCode,
+    int? failedCodeAttempts,
+    HandoverConfirmation? handover,
   }) {
     return PickupRequestModel(
       id: id ?? this.id,
@@ -189,6 +329,12 @@ class PickupRequestModel {
           remainingAfterDistribution ?? this.remainingAfterDistribution,
       distributionException:
           distributionException ?? this.distributionException,
+      statusBeforeDispute: clearStatusBeforeDispute
+          ? null
+          : (statusBeforeDispute ?? this.statusBeforeDispute),
+      pickupCode: pickupCode ?? this.pickupCode,
+      failedCodeAttempts: failedCodeAttempts ?? this.failedCodeAttempts,
+      handover: handover ?? this.handover,
     );
   }
 
@@ -217,8 +363,12 @@ class PickupRequestModel {
       'collectionRejectionReason': collectionRejection?.reason.name,
       'remainingAfterDistribution': remainingAfterDistribution,
       'distributionException': distributionException?.name,
-      // pickupInstructions is private (BR-15): it belongs in a restricted
-      // document in the Firebase phase, not in the public request map.
+      'statusBeforeDispute': statusBeforeDispute?.name,
+      'handoverMethod': handover?.method.name,
+      'handoverAt': handover?.confirmedAt.millisecondsSinceEpoch,
+      // pickupCode and pickupInstructions are private (BR-15, FR-44):
+      // they belong in a restricted document in the Firebase phase, not
+      // in the public request map.
     };
   }
 
@@ -244,10 +394,7 @@ class PickupRequestModel {
       requestedQuantity: (map['requestedQuantity'] as num?)?.toDouble() ?? 0,
       unit: map['unit'] as String? ?? 'portions',
       proposedPickupTime: readDate('proposedPickupTime'),
-      status: PickupRequestStatus.values.firstWhere(
-        (s) => s.name == map['status'],
-        orElse: () => PickupRequestStatus.pending,
-      ),
+      status: _migratedStatus(map),
       createdAt: readDate('createdAt'),
       message: map['message'] as String? ?? '',
       decisionReason: map['reason'] as String? ?? '',
@@ -256,8 +403,71 @@ class PickupRequestModel {
               map['confirmedPickupTime'] as int,
             )
           : null,
+      pickupInstructions: map['pickupInstructions'] as String? ?? '',
+      collectedQuantity: (map['collectedQuantity'] as num?)?.toDouble(),
+      collectedAt: map['collectedAt'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(map['collectedAt'] as int)
+          : null,
+      deliveredAt: map['deliveredAt'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(map['deliveredAt'] as int)
+          : null,
+      distributedQuantity: (map['distributedQuantity'] as num?)?.toDouble(),
+      beneficiaryCount: map['beneficiaryCount'] as int?,
+      expiredAt: map['expiredAt'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(map['expiredAt'] as int)
+          : null,
+      statusBeforeDispute: map['statusBeforeDispute'] == null
+          ? null
+          : PickupRequestStatusX.parse(map['statusBeforeDispute']),
     );
   }
+
+  /// DEC-12 migration of prototype records: the old enum had only
+  /// pending / approved / rejected / cancelled, with progress kept in
+  /// separate fields.
+  static PickupRequestStatus _migratedStatus(Map<String, dynamic> map) {
+    final raw = map['status'];
+    if (raw == 'cancelled' && map['expiredAt'] is int) {
+      return PickupRequestStatus.expired;
+    }
+    if (raw == 'approved') {
+      if (map['deliveredAt'] is int) return PickupRequestStatus.delivered;
+      if (map['collectedAt'] is int) return PickupRequestStatus.collected;
+      if (map['confirmedPickupTime'] is int &&
+          (map['pickupInstructions'] as String? ?? '').trim().isNotEmpty) {
+        return PickupRequestStatus.scheduled;
+      }
+    }
+    return PickupRequestStatusX.parse(raw);
+  }
+}
+
+/// How a pickup handover was confirmed (SRS FR-43, FR-44, DEC-03).
+enum HandoverMethod {
+  /// The NGO entered the donor's one-time pickup code.
+  pickupCode,
+
+  /// The donor confirmed the handover in the app because the code could
+  /// not be used; the reason is recorded.
+  donorConfirmed,
+}
+
+class HandoverConfirmation {
+  const HandoverConfirmation({
+    required this.method,
+    required this.confirmedAt,
+    required this.confirmedById,
+    this.reason = '',
+  });
+
+  final HandoverMethod method;
+  final DateTime confirmedAt;
+  final String confirmedById;
+  final String reason;
+
+  String get label => method == HandoverMethod.pickupCode
+      ? 'Confirmed with pickup code'
+      : 'Confirmed by the donor without code';
 }
 
 /// A proposed change to a confirmed or approved pickup time (SRS FR-47).

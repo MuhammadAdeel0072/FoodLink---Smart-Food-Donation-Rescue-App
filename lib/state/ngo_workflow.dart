@@ -79,13 +79,54 @@ extension NgoWorkflow on DonorState {
       ngoDescription: need(description, 'organisation description', max: 300),
       communitiesServed: communitiesServed.trim(),
     );
+    // FR-04 / FR-22: copyWith above touches profile fields only, so the
+    // role, account status, verification status and sample flag are
+    // kept exactly as stored. Editing can never verify an NGO.
     auth.updateUser(updated);
+    // Names of the changed fields only: the phone number, emails and
+    // address values are not copied into history or the audit log.
+    final changed = <String>[
+      if (ngo.name != updated.name) 'organisation name',
+      if (ngo.contactPerson != updated.contactPerson) 'contact person',
+      if (ngo.officialEmail != updated.officialEmail) 'official email',
+      if (ngo.phone != updated.phone) 'phone',
+      if (ngo.organizationAddress != updated.organizationAddress) 'address',
+      if (ngo.workingArea != updated.workingArea) 'general area',
+      if (ngo.serviceArea != updated.serviceArea) 'service area',
+      if (ngo.ngoDescription != updated.ngoDescription) 'description',
+      if (ngo.communitiesServed != updated.communitiesServed)
+        'communities served',
+    ];
     _addHistory(
       donationId: '',
       donationName: updated.name,
       eventType: 'profileUpdated',
-      description: 'NGO organisation profile updated.',
+      description: changed.isEmpty
+          ? 'NGO organisation profile saved without changes.'
+          : 'NGO organisation profile updated: ${changed.join(', ')}.',
+      actorId: updated.id,
+      accountId: updated.id,
+      auditTarget: AuditTargetType.account,
     );
+    // Details an administrator relied on when verifying (or is about to
+    // review) changed: the status stays as decided, but administrators
+    // are told so they can re-check the organisation (FR-23, FR-65).
+    final identityChanged =
+        ngo.name != updated.name ||
+        ngo.officialEmail != updated.officialEmail ||
+        ngo.organizationAddress != updated.organizationAddress;
+    if (identityChanged &&
+        (ngo.verificationStatus == NgoVerificationStatus.verified ||
+            ngo.verificationStatus == NgoVerificationStatus.pending)) {
+      _notifyAdmins(
+        type: 'ngoProfileChanged',
+        title: 'NGO details changed',
+        body:
+            '${updated.name} (${ngo.verificationStatus.label.toLowerCase()}) '
+            'changed its organisation details. Review them in the '
+            'verification record.',
+      );
+    }
     _changed();
     return updated;
   }
@@ -221,8 +262,26 @@ extension NgoWorkflow on DonorState {
     )) {
       throw ArgumentError('Attach the registration certificate.');
     }
-    if (documents.length > 5) {
-      throw ArgumentError('Attach at most 5 documents.');
+    // DEC-19: real files only (PDF/JPEG/PNG, ≤ 10 MB, ≤ 5). A file name
+    // without a validated file is never accepted as a document.
+    validateAttachmentCount(
+      AttachmentPurpose.verificationDocument,
+      documents.length,
+    );
+    for (final d in documents) {
+      final file = d.file;
+      if (file == null) {
+        throw ArgumentError(
+          '${d.fileName} has no file attached. Choose the file again.',
+        );
+      }
+      if (!AttachmentPurpose.verificationDocument.allowedTypes.contains(
+            file.type,
+          ) ||
+          file.sizeBytes <= 0 ||
+          file.sizeBytes > AttachmentPurpose.verificationDocument.maxBytes) {
+        throw ArgumentError('${d.fileName} is not an accepted document.');
+      }
     }
     final previous = _verifications[ngo.id];
     final record = NgoVerificationRecord(
@@ -372,6 +431,13 @@ extension NgoWorkflow on DonorState {
       throw StateError('The donation for this request was not found.');
     }
     _requireCoordinatable(request, donation);
+    // Refusal happens at the handover, so the pickup must be scheduled.
+    if (request.status != PickupRequestStatus.scheduled) {
+      throw StateError(
+        'Food can be refused only at a scheduled pickup. This request is '
+        '${request.status.label}.',
+      );
+    }
     final text = note.trim();
     if (reason == CollectionRejectionReason.other && text.isEmpty) {
       throw ArgumentError('Please describe the issue.');
@@ -381,14 +447,21 @@ extension NgoWorkflow on DonorState {
         'The note must be ${DonorState.maxReasonLength} characters or fewer.',
       );
     }
-    requestRepository.update(
-      request.copyWith(
+    final refusal = text.isEmpty ? reason.label : '${reason.label}: $text';
+    // §6.2 has no "Refused" status: the request is Cancelled with the
+    // refusal recorded (FR-49); nothing was collected (quantity 0) and
+    // the refused quantity is not offered again.
+    _moveRequest(
+      request,
+      PickupRequestStatus.cancelled,
+      (r) => r.copyWith(
         collectionRejection: CollectionRejection(
           reason: reason,
           recordedAt: DateTime.now(),
           note: text,
         ),
         collectedQuantity: 0,
+        decisionReason: 'Not accepted at collection: $refusal',
         clearRescheduleProposal: true,
       ),
     );
@@ -399,10 +472,17 @@ extension NgoWorkflow on DonorState {
       donationId: donation.id,
       donationName: donation.foodName,
       eventType: 'collectionRefused',
-      description: '${ngo.name} did not accept the food at collection.',
-      fromStatus: partialStageLabel(donation) ?? donation.status.label,
-      toStatus: partialStageLabel(after) ?? after.status.label,
-      reason: text.isEmpty ? reason.label : '${reason.label}: $text',
+      // FR-39/FR-49: the refusal outcome closes the allocation; the
+      // request moves Scheduled → Cancelled. from/to record the listing
+      // status before and after.
+      description:
+          '${ngo.name} did not accept the food at collection. Outcome '
+          'recorded: nothing collected; the allocation is closed.',
+      fromStatus: donation.status.label,
+      toStatus: after.status.label,
+      requestFrom: PickupRequestStatus.scheduled,
+      requestTo: PickupRequestStatus.cancelled,
+      reason: refusal,
     );
     _notify(
       recipientId: donation.donorId,
@@ -452,8 +532,11 @@ extension NgoWorkflow on DonorState {
     if (text.length > 1000) {
       throw ArgumentError('The description must be 1000 characters or fewer.');
     }
-    var relatedDonation = donationId.trim();
-    final relatedRequest = requestId.trim();
+    // An account issue is about the reporter's own account: any related
+    // donation or pickup passed by mistake is dropped.
+    final isAccount = category == IssueCategory.account;
+    var relatedDonation = isAccount ? '' : donationId.trim();
+    final relatedRequest = isAccount ? '' : requestId.trim();
     if (category == IssueCategory.transaction && relatedRequest.isEmpty) {
       throw ArgumentError('Choose the pickup this issue is about.');
     }
@@ -479,7 +562,39 @@ extension NgoWorkflow on DonorState {
     if (relatedDonation.isNotEmpty && donation == null) {
       throw StateError('Donation not found.');
     }
-    final report = IssueReportModel(
+    // A donor reports only their own donations; an NGO only listings it
+    // can currently browse or has requested (FR-60, no access to other
+    // users' private records).
+    if (donation != null && relatedRequest.isEmpty) {
+      final allowed = user.role == 'Donor'
+          ? donation.donorId == user.id
+          : requestRepository.getAll().any(
+                  (r) => r.donationId == donation.id && r.ngoId == user.id,
+                ) ||
+                ngoAvailableDonations.any((x) => x.id == donation.id);
+      if (!allowed) {
+        throw StateError(
+          'You can only report donations you listed or can see.',
+        );
+      }
+    }
+    // A double tap or a resend must not create a second report (TC-21).
+    final duplicate = _issueReports.any(
+      (r) =>
+          r.reporterId == user.id &&
+          r.status.isOpen &&
+          r.category == category &&
+          r.relatedDonationId == relatedDonation &&
+          r.relatedRequestId == relatedRequest &&
+          r.description == text,
+    );
+    if (duplicate) {
+      throw StateError(
+        'You have already sent this report. It is waiting for '
+        'administrator review.',
+      );
+    }
+    var report = IssueReportModel(
       id: _nextId('issue'),
       reporterId: user.id,
       reporterName: user.name,
@@ -492,6 +607,26 @@ extension NgoWorkflow on DonorState {
       relatedLabel: donation?.foodName ?? '',
     );
     _issueReports.add(report);
+    _openDisputeFor(report);
+    // Link the report to the dispute it opened or joined (§6.2).
+    if (relatedRequest.isNotEmpty &&
+        requestRepository.getById(relatedRequest)?.status ==
+            PickupRequestStatus.disputed) {
+      report = IssueReportModel(
+        id: report.id,
+        reporterId: report.reporterId,
+        reporterName: report.reporterName,
+        reporterRole: report.reporterRole,
+        category: report.category,
+        description: report.description,
+        createdAt: report.createdAt,
+        relatedDonationId: report.relatedDonationId,
+        relatedRequestId: report.relatedRequestId,
+        relatedLabel: report.relatedLabel,
+        opensDispute: category == IssueCategory.transaction,
+      );
+      _issueReports[_issueReports.length - 1] = report;
+    }
     _audit(
       action: 'issueReported',
       targetType: AuditTargetType.issue,
@@ -531,7 +666,12 @@ extension NgoWorkflow on DonorState {
   /// first (confirmed time, else the proposed time).
   List<PickupRequestModel> get ngoUpcomingPickups {
     final list = myNgoRequests
-        .where((r) => requestStage(r) == NgoRequestStage.approved)
+        .where(
+          (r) =>
+              requestStage(r) == NgoRequestStage.approved ||
+              requestStage(r) == NgoRequestStage.scheduled ||
+              requestStage(r) == NgoRequestStage.noShow,
+        )
         .toList();
     DateTime at(PickupRequestModel r) =>
         r.confirmedPickupTime ?? r.proposedPickupTime;
@@ -570,18 +710,16 @@ extension NgoWorkflow on DonorState {
     var people = 0;
     final byUnit = <String, double>{};
     for (final r in myNgoRequests) {
-      if (r.status != PickupRequestStatus.approved || r.isRefusedAtCollection) {
-        continue;
-      }
+      if (!r.status.holdsAllocation) continue;
       final d = donationRepository.getById(r.donationId);
       if (d == null) continue;
       if (isAllocationCollected(r, d)) collections++;
       if (isAllocationDelivered(r, d)) {
         distributions++;
         people += r.beneficiaryCount ?? 0;
-        final qty =
-            r.distributedQuantity ?? r.collectedQuantity ?? r.requestedQuantity;
-        byUnit[r.unit] = (byUnit[r.unit] ?? 0) + qty;
+        // Only recorded distributed quantities count (FR-50, FR-34).
+        final qty = r.distributedQuantity;
+        if (qty != null) byUnit[r.unit] = (byUnit[r.unit] ?? 0) + qty;
       }
     }
     return NgoImpact(

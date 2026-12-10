@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../core/strings/account_strings.dart';
 import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/validators.dart';
 import '../../models/user_model.dart';
 import '../../repositories/local_auth_repository.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
 import '../../widgets/status_chip.dart';
@@ -80,6 +82,11 @@ class NgoProfileScreen extends StatelessWidget {
                                 ? DonorColors.primary
                                 : DonorColors.danger,
                           ),
+                          if (ngo.isSampleAccount)
+                            const StatusChip(
+                              label: AccountStrings.sampleAccountLabel,
+                              color: DonorColors.warning,
+                            ),
                         ],
                       ),
                       const SizedBox(height: DonorSpace.lg),
@@ -242,10 +249,8 @@ class NgoProfileScreen extends StatelessWidget {
                       _LinkTile(
                         icon: Icons.flag_outlined,
                         title: NgoStrings.myReports,
-                        onTap: () => _open(
-                          context,
-                          NgoIssueReportsScreen(state: state),
-                        ),
+                        onTap: () =>
+                            _open(context, NgoIssueReportsScreen(state: state)),
                       ),
                       const Divider(height: 1),
                       _LinkTile(
@@ -328,6 +333,45 @@ class _NgoEditProfileScreenState extends State<NgoEditProfileScreen> {
 
   DonorState get _state => widget._state ?? DonorState.instance;
 
+  /// Field values when the screen opened, to detect unsaved changes.
+  late final List<String> _initial;
+
+  List<TextEditingController> get _controllers => [
+    _name,
+    _person,
+    _officialEmail,
+    _phone,
+    _address,
+    _area,
+    _serviceArea,
+    _communities,
+    _description,
+  ];
+
+  bool get _dirty {
+    final now = _controllers.map((c) => c.text.trim()).toList();
+    for (var i = 0; i < now.length; i++) {
+      if (now[i] != _initial[i]) return true;
+    }
+    return false;
+  }
+
+  Future<void> _leave() async {
+    if (!_dirty) {
+      Navigator.pop(context, false);
+      return;
+    }
+    final discard = await showConfirmDialog(
+      context,
+      title: AccountStrings.discardTitle,
+      message: AccountStrings.discardMessage,
+      confirmLabel: AccountStrings.discard,
+      cancelLabel: AccountStrings.keepEditing,
+      destructive: true,
+    );
+    if (discard && mounted) Navigator.pop(context, false);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -346,21 +390,12 @@ class _NgoEditProfileScreenState extends State<NgoEditProfileScreen> {
     _serviceArea = TextEditingController(text: ngo?.serviceArea ?? '');
     _communities = TextEditingController(text: ngo?.communitiesServed ?? '');
     _description = TextEditingController(text: ngo?.ngoDescription ?? '');
+    _initial = _controllers.map((c) => c.text.trim()).toList();
   }
 
   @override
   void dispose() {
-    for (final c in [
-      _name,
-      _person,
-      _officialEmail,
-      _phone,
-      _address,
-      _area,
-      _serviceArea,
-      _communities,
-      _description,
-    ]) {
+    for (final c in _controllers) {
       c.dispose();
     }
     super.dispose();
@@ -421,88 +456,142 @@ class _NgoEditProfileScreenState extends State<NgoEditProfileScreen> {
   Widget build(BuildContext context) {
     String? required(String? v, String label) =>
         Validators.validateRequired(v, label);
-    return DonorTheme(
-      child: Scaffold(
-        appBar: AppBar(title: const Text('Edit NGO Profile')),
-        body: Form(
-          key: _formKey,
-          child: NgoPage(
-            children: [
-              _field(
-                _name,
-                'NGO name',
-                validator: (v) => required(v, 'NGO name'),
-              ),
-              _field(
-                _person,
-                'Contact person',
-                validator: (v) => required(v, 'Contact person'),
-              ),
-              _field(
-                _officialEmail,
-                'Official email',
-                keyboard: TextInputType.emailAddress,
-                validator: (v) {
-                  final base = required(v, 'Official email');
-                  if (base != null) return base;
-                  return InMemoryLocalAuthRepository.isValidEmail(v!)
-                      ? null
-                      : 'Enter a valid email address.';
-                },
-              ),
-              _field(
-                _phone,
-                'Contact phone',
-                keyboard: TextInputType.phone,
-                validator: Validators.validatePhoneNumber,
-              ),
-              _field(
-                _address,
-                'Organisation address',
-                hint: 'Office address (not shown on public cards)',
-                validator: (v) => required(v, 'Organisation address'),
-              ),
-              _field(
-                _area,
-                'Working area / city',
-                validator: (v) => required(v, 'Working area or city'),
-              ),
-              _field(
-                _serviceArea,
-                'Service area',
-                hint: 'Where you distribute food',
-                validator: (v) => required(v, 'Service area'),
-              ),
-              _field(
-                _communities,
-                'Communities or people served (optional)',
-              ),
-              _field(
-                _description,
-                'Organisation description',
-                maxLines: 5,
-                maxLength: 300,
-                validator: (v) => required(v, 'Organisation description'),
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('Cancel'),
-                    ),
+    final ngo = _state.currentDonor;
+    if (ngo == null || ngo.role != 'NGO') {
+      return DonorTheme(
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Edit NGO Profile')),
+          body: const Center(
+            child: DonorEmptyState(
+              icon: Icons.person_off_outlined,
+              title: AccountStrings.notSignedInTitle,
+              message:
+                  'Sign in with an NGO account to edit an organisation '
+                  'profile.',
+            ),
+          ),
+        ),
+      );
+    }
+    final status = ngo.verificationStatus;
+    final reviewed =
+        status == NgoVerificationStatus.verified ||
+        status == NgoVerificationStatus.pending;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: DonorTheme(
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Edit NGO Profile')),
+          body: Form(
+            key: _formKey,
+            child: NgoPage(
+              children: [
+                // FR-04 / FR-22: protected fields are shown, never editable,
+                // and saving cannot change the verification status.
+                DonorCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      NgoInfoRow(
+                        icon: Icons.email_outlined,
+                        label: 'Sign-in email (cannot be changed)',
+                        value: ngo.email,
+                      ),
+                      NgoInfoRow(
+                        icon: Icons.verified_user_outlined,
+                        label: 'Verification status',
+                        value: ngo.verificationIsDemo
+                            ? '${status.label} (demo)'
+                            : status.label,
+                      ),
+                      const SizedBox(height: DonorSpace.sm),
+                      Text(
+                        reviewed
+                            ? '${AccountStrings.ngoVerificationKept} '
+                                  '${AccountStrings.ngoIdentityChangeNote}'
+                            : AccountStrings.ngoVerificationKept,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: DonorSpace.md),
-                  Expanded(
-                    child: FilledButton.icon(
-                      icon: const Icon(Icons.save_outlined),
-                      label: const Text('Save Profile'),
-                      onPressed: _save,
+                ),
+                const SizedBox(height: DonorSpace.lg),
+                _field(
+                  _name,
+                  'NGO name',
+                  validator: (v) => required(v, 'NGO name'),
+                ),
+                _field(
+                  _person,
+                  'Contact person',
+                  validator: (v) => required(v, 'Contact person'),
+                ),
+                _field(
+                  _officialEmail,
+                  'Official email',
+                  keyboard: TextInputType.emailAddress,
+                  validator: (v) {
+                    final base = required(v, 'Official email');
+                    if (base != null) return base;
+                    return InMemoryLocalAuthRepository.isValidEmail(v!)
+                        ? null
+                        : 'Enter a valid email address.';
+                  },
+                ),
+                _field(
+                  _phone,
+                  'Contact phone',
+                  keyboard: TextInputType.phone,
+                  validator: Validators.validatePhoneNumber,
+                ),
+                _field(
+                  _address,
+                  'Organisation address',
+                  hint: 'Office address (not shown on public cards)',
+                  validator: (v) => required(v, 'Organisation address'),
+                ),
+                _field(
+                  _area,
+                  'Working area / city',
+                  validator: (v) => required(v, 'Working area or city'),
+                ),
+                _field(
+                  _serviceArea,
+                  'Service area',
+                  hint: 'Where you distribute food',
+                  validator: (v) => required(v, 'Service area'),
+                ),
+                _field(_communities, 'Communities or people served (optional)'),
+                _field(
+                  _description,
+                  'Organisation description',
+                  maxLines: 5,
+                  maxLength: 300,
+                  validator: (v) => required(v, 'Organisation description'),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: _leave,
+                        child: const Text('Cancel'),
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                    const SizedBox(width: DonorSpace.md),
+                    Expanded(
+                      child: FilledButton.icon(
+                        icon: const Icon(Icons.save_outlined),
+                        label: const Text('Save Profile'),
+                        onPressed: _save,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),

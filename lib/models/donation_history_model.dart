@@ -8,8 +8,12 @@
 /// rescheduleAccepted, rescheduleDeclined, noShowReported.
 ///
 /// [actorName], [fromStatus], [toStatus] and [reason] record who made a
-/// change, the transition and why (FR-39). They are optional so older
-/// entries and events without a status change stay valid.
+/// change, the transition and why (FR-39). [fromStatus]/[toStatus] are the
+/// donation status (§6.3) before and after the event; for request events
+/// [requestFromStatus]/[requestToStatus] record the request status (§6.2)
+/// separately (decision DEC-12). All are optional so events without a
+/// status change stay valid. Entries are append-only: corrections add new
+/// entries and never edit old ones (§6.4).
 class DonationHistoryModel {
   const DonationHistoryModel({
     required this.id,
@@ -23,6 +27,8 @@ class DonationHistoryModel {
     this.toStatus = '',
     this.reason = '',
     this.requestId = '',
+    this.requestFromStatus = '',
+    this.requestToStatus = '',
   });
 
   final String id;
@@ -40,8 +46,15 @@ class DonationHistoryModel {
   /// each request show its own chronological timeline (SRS FR-39, FR-53).
   final String requestId;
 
+  /// Request status (§6.2) before and after a request event.
+  final String requestFromStatus;
+  final String requestToStatus;
+
   bool get hasTransition =>
       fromStatus.isNotEmpty && toStatus.isNotEmpty && fromStatus != toStatus;
+
+  bool get hasRequestTransition =>
+      requestToStatus.isNotEmpty && requestFromStatus != requestToStatus;
 
   String get eventLabel {
     switch (eventType) {
@@ -91,6 +104,28 @@ class DonationHistoryModel {
         return 'Verification submitted';
       case 'verificationReviewed':
         return 'Verification reviewed';
+      case 'donationPublished':
+        return 'Donation published';
+      case 'draftSaved':
+        return 'Draft saved';
+      case 'handoverConfirmed':
+        return 'Handover confirmed by donor';
+      case 'pickupCodeFailed':
+        return 'Wrong pickup code entered';
+      case 'pickupExpired':
+        return 'Approved pickup expired';
+      case 'requestExpired':
+        return 'Request expired';
+      case 'disputeOpened':
+        return 'Transaction disputed';
+      case 'disputeResolved':
+        return 'Dispute resolved';
+      case 'donationHidden':
+        return 'Hidden for review';
+      case 'donationRestored':
+        return 'Restored after review';
+      case 'photosUpdated':
+        return 'Photos updated';
       default:
         return 'Activity';
     }
@@ -109,6 +144,8 @@ class DonationHistoryModel {
       'toStatus': toStatus,
       'reason': reason,
       'requestId': requestId,
+      'requestFromStatus': requestFromStatus,
+      'requestToStatus': requestToStatus,
     };
   }
 
@@ -128,6 +165,9 @@ class DonationHistoryModel {
       fromStatus: map['fromStatus'] as String? ?? '',
       toStatus: map['toStatus'] as String? ?? '',
       reason: map['reason'] as String? ?? '',
+      requestId: map['requestId'] as String? ?? '',
+      requestFromStatus: map['requestFromStatus'] as String? ?? '',
+      requestToStatus: map['requestToStatus'] as String? ?? '',
     );
   }
 }

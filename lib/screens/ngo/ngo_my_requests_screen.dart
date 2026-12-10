@@ -35,6 +35,9 @@ class _NgoMyRequestsScreenState extends State<NgoMyRequestsScreen> {
   static const _currentStages = <NgoRequestStage>[
     NgoRequestStage.pending,
     NgoRequestStage.approved,
+    NgoRequestStage.scheduled,
+    NgoRequestStage.noShow,
+    NgoRequestStage.disputed,
     NgoRequestStage.collected,
   ];
   static const _previousStages = <NgoRequestStage>[

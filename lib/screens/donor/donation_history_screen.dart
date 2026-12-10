@@ -46,10 +46,10 @@ class DonationHistoryScreen extends StatelessWidget {
 
           final donations = state.myDonations;
           final delivered = donations
-              .where((d) => d.status == DonationStatus.delivered)
+              .where((d) => d.status == DonationStatus.completed)
               .length;
           final approved = state.myRequests
-              .where((r) => r.status == PickupRequestStatus.approved)
+              .where((r) => r.status.holdsAllocation)
               .length;
           final cancelled = donations
               .where((d) => d.status == DonationStatus.cancelled)

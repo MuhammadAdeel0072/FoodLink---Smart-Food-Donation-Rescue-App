@@ -10,6 +10,8 @@ import 'package:foodlink/screens/donor/donor_notifications_screen.dart';
 import 'package:foodlink/screens/donor/pickup_requests_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
 
+import 'support/handover.dart';
+
 /// Remaining Donor scope (SRS v2.0): divisibility (FR-11), food details
 /// and declaration (FR-12), quantities (FR-14, FR-34), edit/cancel rules
 /// with reasons (FR-15, BR-13), rejection reasons (FR-17), pickup
@@ -238,7 +240,8 @@ void main() {
       // history is in insertion order, so the last entry is the newest.
       final entry = state.history.lastWhere((h) => h.donationId == 'don-1');
       expect(entry.eventType, 'donationCancelled');
-      expect(entry.fromStatus, 'Requested');
+      // BR-09: pending requests hold no quantity, so it was Available.
+      expect(entry.fromStatus, 'Available');
       expect(entry.toStatus, 'Cancelled');
       expect(entry.reason, 'Food quality changed');
       expect(entry.actorName, 'Adeel Khan');
@@ -260,7 +263,11 @@ void main() {
       expect(request(state, 'req-2').decisionReason, isEmpty);
       // history is in insertion order, so the last entry is the newest.
       final entry = state.history.lastWhere((h) => h.donationId == 'don-1');
-      expect(entry.fromStatus, 'Requested');
+      // FR-39 / DEC-12: the request's own transition is recorded; the
+      // listing stays Available (pending requests hold nothing, BR-09).
+      expect(entry.requestFromStatus, 'Pending');
+      expect(entry.requestToStatus, 'Rejected');
+      expect(entry.fromStatus, 'Available');
       expect(entry.toStatus, 'Available');
     });
 
@@ -309,13 +316,18 @@ void main() {
       expect(note.body, isNot(contains('House 12')));
       expect(r.toMap().values, isNot(contains(r.pickupInstructions)));
       expect(
-        state.history.where((h) => h.eventType == 'pickupConfirmed'),
+        state.history.where(
+          (h) => h.eventType == 'pickupConfirmed' && h.requestId == 'req-1',
+        ),
         hasLength(1),
       );
     });
 
     test('updating confirmed details records an update', () {
       final state = DonorState();
+      // req-3 is seeded with an open NGO reschedule proposal. Since Phase A
+      // (FR-47) the donor must reply to it before changing the time.
+      state.respondToReschedule('req-3', accept: false);
       state.confirmPickup(
         'req-3',
         pickupTime: DateTime.now().add(const Duration(hours: 5)),
@@ -381,11 +393,11 @@ void main() {
       expect(entry.toStatus, 'Available');
     });
 
-    test('goes back to Requested while other requests are pending', () {
+    test('goes back to Available while other requests are pending', () {
       final state = DonorState();
       state.approveRequest('req-1');
       state.cancelApprovedPickup('req-1', reason: 'Time no longer works');
-      expect(donation(state, 'don-1').status, DonationStatus.requested);
+      expect(donation(state, 'don-1').status, DonationStatus.available);
       // The remaining pending request can now be approved.
       state.approveRequest('req-2');
       expect(request(state, 'req-2').status, PickupRequestStatus.approved);
@@ -393,8 +405,7 @@ void main() {
 
     test('is not possible after collection', () {
       final state = DonorState();
-      state.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
-      state.markRequestCollected('req-3');
+      collectWithCode(state, 'req-3');
       state.auth.loginAsSampleDonor();
       expect(
         () => state.cancelApprovedPickup('req-3', reason: 'Too late'),
@@ -408,8 +419,7 @@ void main() {
       final state = DonorState();
       // Seeded: req-1, req-2 and the City Food Bank reschedule proposal.
       expect(state.unreadNotificationCount, 3);
-      state.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
-      state.markRequestCollected('req-3');
+      collectWithCode(state, 'req-3');
       state.markRequestDelivered('req-3');
       state.auth.loginAsSampleNgo();
       state.requestPickup('don-2', quantity: 5);

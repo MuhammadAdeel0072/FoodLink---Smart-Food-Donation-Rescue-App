@@ -71,45 +71,47 @@ void main() {
     // everyone" premise was outdated: a 6-character donor password
     // is valid, so the rejection case uses 5 characters, and the
     // NGO minimum is locked in by its own case below.
-    test('registration rejects a too-short password (Donor min 6, NGO min 8)',
-        () {
-      final state = freshState();
-      expect(
-        () => state.auth.register(
-          name: 'Short',
-          email: 'short@foodlink.demo',
-          phone: '',
-          password: 'short',
-        ),
-        throwsArgumentError,
-      );
-      // A 6-character password is valid for a Donor but too short
-      // for an NGO.
-      final six = state.auth.register(
-        name: 'Six Chars',
-        email: 'six@foodlink.demo',
-        phone: '',
-        password: 'short1',
-      );
-      expect(six.email, 'six@foodlink.demo');
-      expect(
-        () => state.auth.register(
-          name: 'Short NGO',
-          email: 'shortngo@foodlink.demo',
+    test(
+      'registration rejects a too-short password (Donor min 6, NGO min 8)',
+      () {
+        final state = freshState();
+        expect(
+          () => state.auth.register(
+            name: 'Short',
+            email: 'short@foodlink.demo',
+            phone: '',
+            password: 'short',
+          ),
+          throwsArgumentError,
+        );
+        // A 6-character password is valid for a Donor but too short
+        // for an NGO.
+        final six = state.auth.register(
+          name: 'Six Chars',
+          email: 'six@foodlink.demo',
           phone: '',
           password: 'short1',
-          role: UserRole.ngo,
-        ),
-        throwsArgumentError,
-      );
-      final user = state.auth.register(
-        name: 'Long Enough',
-        email: 'long@foodlink.demo',
-        phone: '',
-        password: 'password1',
-      );
-      expect(user.email, 'long@foodlink.demo');
-    });
+        );
+        expect(six.email, 'six@foodlink.demo');
+        expect(
+          () => state.auth.register(
+            name: 'Short NGO',
+            email: 'shortngo@foodlink.demo',
+            phone: '',
+            password: 'short1',
+            role: UserRole.ngo,
+          ),
+          throwsArgumentError,
+        );
+        final user = state.auth.register(
+          name: 'Long Enough',
+          email: 'long@foodlink.demo',
+          phone: '',
+          password: 'password1',
+        );
+        expect(user.email, 'long@foodlink.demo');
+      },
+    );
 
     test('registration rejects duplicate email and Admin role', () {
       final state = freshState();
@@ -156,15 +158,11 @@ void main() {
           state.requestRepository.getById(request.id)?.ngoId,
           'ngo-iqtedar',
         );
-        expect(
-          state.myNgoRequests.any((r) => r.id == request.id),
-          isTrue,
-        );
+        expect(state.myNgoRequests.any((r) => r.id == request.id), isTrue);
       },
     );
 
-    test("NGO-created request appears in the donor's Pickup Requests data",
-        () {
+    test("NGO-created request appears in the donor's Pickup Requests data", () {
       final state = freshState();
       state.auth.loginAsSampleNgo();
       final request = state.requestPickup('don-2');
@@ -177,20 +175,22 @@ void main() {
       expect(seen.requestedQuantity, 25);
     });
 
-    test('duplicate pickup request is blocked, another NGO may still request',
-        () {
-      final state = freshState();
-      state.auth.loginAsSampleNgo();
-      state.requestPickup('don-2');
-      expect(() => state.requestPickup('don-2'), throwsStateError);
-      // A different NGO has no request for this donation yet.
-      state.auth.login(
-        email: 'community@foodlink.demo',
-        password: 'demo1234',
-      );
-      final second = state.requestPickup('don-2');
-      expect(second.ngoId, 'ngo-1');
-    });
+    test(
+      'duplicate pickup request is blocked, another NGO may still request',
+      () {
+        final state = freshState();
+        state.auth.loginAsSampleNgo();
+        state.requestPickup('don-2');
+        expect(() => state.requestPickup('don-2'), throwsStateError);
+        // A different NGO has no request for this donation yet.
+        state.auth.login(
+          email: 'community@foodlink.demo',
+          password: 'demo1234',
+        );
+        final second = state.requestPickup('don-2');
+        expect(second.ngoId, 'ngo-1');
+      },
+    );
 
     test('requestPickup rejects expired and non-available donations', () {
       final state = freshState();
@@ -221,31 +221,27 @@ void main() {
       expect(() => state.requestPickup('don-2'), throwsStateError);
     });
 
-    test(
-      'ngoAvailableDonations excludes expired, cancelled and reserved, earliest deadline first',
-      () {
-        final state = freshState();
-        final ids = state.ngoAvailableDonations.map((d) => d.id).toList();
-        expect(ids, <String>['don-1', 'don-2']);
-        expect(
-          state.ngoAvailableDonations.any(
-            (d) => d.status == DonationStatus.cancelled,
-          ),
-          isFalse,
-        );
-        expect(
-          state.ngoAvailableDonations.any(
-            (d) => d.status == DonationStatus.reserved,
-          ),
-          isFalse,
-        );
-      },
-    );
+    test('ngoAvailableDonations excludes expired, cancelled and reserved, earliest deadline first', () {
+      final state = freshState();
+      final ids = state.ngoAvailableDonations.map((d) => d.id).toList();
+      expect(ids, <String>['don-1', 'don-2']);
+      expect(
+        state.ngoAvailableDonations.any(
+          (d) => d.status == DonationStatus.cancelled,
+        ),
+        isFalse,
+      );
+      expect(
+        state.ngoAvailableDonations.any(
+          (d) => d.status == DonationStatus.reserved,
+        ),
+        isFalse,
+      );
+    });
   });
 
   group('Donor decisions update what the NGO sees', () {
-    test('donor approval reserves the donation and shows Approved to NGO',
-        () {
+    test('donor approval reserves the donation and shows Approved to NGO', () {
       final state = freshState();
       state.auth.loginAsSampleNgo();
       final request = state.requestPickup('don-2');
@@ -256,14 +252,10 @@ void main() {
       state.auth.loginAsSampleNgo();
       final seen = state.myNgoRequests.firstWhere((r) => r.id == request.id);
       expect(seen.status, PickupRequestStatus.approved);
-      expect(
-        state.ngoAvailableDonations.any((d) => d.id == 'don-2'),
-        isFalse,
-      );
+      expect(state.ngoAvailableDonations.any((d) => d.id == 'don-2'), isFalse);
     });
 
-    test('donor rejection returns the donation and shows Rejected to NGO',
-        () {
+    test('donor rejection returns the donation and shows Rejected to NGO', () {
       final state = freshState();
       state.auth.loginAsSampleNgo();
       final request = state.requestPickup('don-2');
@@ -333,45 +325,48 @@ void main() {
       );
     });
 
-    test('only an admin can create admin accounts, and the new admin logs in',
-        () {
-      final state = freshState();
-      // Fresh state signs in as the sample donor: not an admin.
-      expect(
-        () => state.createAdminAccount(
+    test(
+      'only an admin can create admin accounts, and the new admin logs in',
+      () {
+        final state = freshState();
+        // Fresh state signs in as the sample donor: not an admin.
+        expect(
+          () => state.createAdminAccount(
+            fullName: 'Second Admin',
+            email: 'admin2@foodlink.demo',
+            phone: '0300-7777777',
+            password: 'AdminPass1',
+          ),
+          throwsStateError,
+        );
+        state.auth.loginAsSampleAdmin();
+        state.createAdminAccount(
           fullName: 'Second Admin',
           email: 'admin2@foodlink.demo',
           phone: '0300-7777777',
           password: 'AdminPass1',
-        ),
-        throwsStateError,
-      );
-      state.auth.loginAsSampleAdmin();
-      state.createAdminAccount(
-        fullName: 'Second Admin',
-        email: 'admin2@foodlink.demo',
-        phone: '0300-7777777',
-        password: 'AdminPass1',
-      );
-      expect(
-        () => state.createAdminAccount(
-          fullName: 'Again',
+        );
+        expect(
+          () => state.createAdminAccount(
+            fullName: 'Again',
+            email: 'admin2@foodlink.demo',
+            phone: '',
+            password: 'AdminPass1',
+          ),
+          throwsStateError,
+        );
+        state.auth.logout();
+        final user = state.auth.login(
           email: 'admin2@foodlink.demo',
-          phone: '',
           password: 'AdminPass1',
-        ),
-        throwsStateError,
-      );
-      state.auth.logout();
-      final user = state.auth.login(
-        email: 'admin2@foodlink.demo',
-        password: 'AdminPass1',
-      );
-      expect(user.role, 'Admin');
-    });
+        );
+        expect(user.role, 'Admin');
+      },
+    );
 
-    testWidgets('admin dashboard shows computed counts, not hardcoded values',
-        (tester) async {
+    testWidgets('admin dashboard shows computed counts, not hardcoded values', (
+      tester,
+    ) async {
       // Tall viewport: the dashboard is a long ListView and at the
       // default 800x600 test size the 'Donations' section is never
       // built, so its heading is not in the tree. Assertions below
@@ -382,9 +377,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final state = freshState();
       state.auth.loginAsSampleAdmin();
-      await tester.pumpWidget(
-        MaterialApp(home: AdminDashboard(state: state)),
-      );
+      await tester.pumpWidget(MaterialApp(home: AdminDashboard(state: state)));
       await tester.pumpAndSettle();
       expect(find.text('Administrator Dashboard'), findsOneWidget);
       // The 16-stat dashboard (Admin module): '6' is both total users
@@ -397,10 +390,20 @@ void main() {
       expect(find.text('Donations'), findsOneWidget);
       expect(find.text('5'), findsOneWidget);
       expect(find.text('Pending'), findsWidgets);
-      // '2' is the pending-request count and, since the Platform
-      // section was added, also the computed active-listing count
-      // (don-1 and don-2). Both are pinned exactly.
-      expect(find.text('2'), findsNWidgets(2));
+      // '2' is the pending-request count, the computed active-listing
+      // count (don-1 and don-2) and, since DEC-12 (pending requests hold
+      // no quantity, BR-09), the Available count. All are pinned exactly.
+      expect(find.text('2'), findsNWidgets(3));
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Available'),
+            matching: find.byType(AdminStatCard),
+          ),
+          matching: find.text('2'),
+        ),
+        findsOneWidget,
+      );
       expect(
         find.descendant(
           of: find.ancestor(

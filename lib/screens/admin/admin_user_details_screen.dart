@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/strings/admin_strings.dart';
+import '../../core/strings/account_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
@@ -148,6 +149,18 @@ class AdminUserDetailsScreen extends StatelessWidget {
                           ],
                         ),
                       ),
+                      if (user.isSampleAccount) ...[
+                        const SizedBox(height: DonorSpace.lg),
+                        const DonorNotice(
+                          tone: DonorTone.warning,
+                          icon: Icons.science_outlined,
+                          title: AccountStrings.sampleAccountLabel,
+                          message:
+                              'A built-in sample account of this prototype '
+                              '(fictional data), used by the Demo preview. It '
+                              'is not a real person or organisation.',
+                        ),
+                      ],
                       const SizedBox(height: DonorSpace.xl),
                       if (userId == state.currentDonor?.id)
                         const DonorNotice(

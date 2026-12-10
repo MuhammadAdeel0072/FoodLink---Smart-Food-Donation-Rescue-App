@@ -6,6 +6,8 @@ import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/state/donor_state.dart';
 
+import 'support/handover.dart';
+
 /// Administrator workflows (SRS FR-07, FR-23, FR-54, FR-61 – FR-62,
 /// FR-64 – FR-69, BR-16, TC-19, TC-20) and role boundaries for every
 /// admin-only operation. Seeded data: don-1 Requested (req-1, req-2
@@ -123,7 +125,9 @@ void main() {
       s.hideDonation('don-2', reason: 'Listing reported by an NGO');
       final hidden = s.donationRepository.getById('don-2')!;
       expect(hidden.underReview, isTrue);
-      expect(hidden.status, DonationStatus.available);
+      // DEC-12: stored §6.3 Under Review; the previous status is kept.
+      expect(hidden.status, DonationStatus.underReview);
+      expect(hidden.statusBeforeReview, DonationStatus.available);
       expect(hidden.isEligible, isFalse);
       s.auth.loginAsSampleNgo();
       expect(
@@ -134,6 +138,10 @@ void main() {
       s.auth.loginAsSampleAdmin();
       expect(() => s.hideDonation('don-2', reason: 'again'), throwsStateError);
       s.restoreDonation('don-2', reason: 'Review complete');
+      expect(
+        s.donationRepository.getById('don-2')!.status,
+        DonationStatus.available,
+      );
       s.auth.loginAsSampleNgo();
       expect(s.ngoAvailableDonations.map((d) => d.id), contains('don-2'));
       s.auth.loginAsSampleAdmin();
@@ -162,7 +170,8 @@ void main() {
       final s = asAdmin();
       s.removeDonation('don-1', reason: 'Inappropriate content');
       final d = s.donationRepository.getById('don-1')!;
-      expect(d.status, DonationStatus.removed);
+      expect(d.status, DonationStatus.cancelled);
+      expect(d.cancelledByAdmin, isTrue);
       expect(d.moderationReason, 'Inappropriate content');
       expect(
         s.requestRepository.getById('req-1')!.status,
@@ -310,7 +319,7 @@ void main() {
       final ngoId = s.requestRepository.getById('req-1')!.ngoId;
       final ngo = s.userById(ngoId)!;
       s.auth.login(email: ngo.email, password: 'demo1234');
-      s.markRequestCollected('req-1', actualQuantity: 6);
+      collectWithCode(s, 'req-1', actualQuantity: 6);
       s.markRequestDelivered(
         'req-1',
         distributedQuantity: 6,

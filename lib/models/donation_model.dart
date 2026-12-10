@@ -1,45 +1,148 @@
 import 'food_info.dart';
+import 'local_attachment.dart';
 
-/// Donation statuses (SRS §6.3; migration to the full v2.0 list is
-/// pending decision DEC-12).
+/// Donation statuses — SRS v2.0 §6.3, stored (decision DEC-12,
+/// 2026-12-10). Kept separate from the request status (§6.2): a divisible
+/// donation may have several requests in different states.
 ///
-/// Donation status and pickup-request status are kept separate, as the
-/// SRS requires. [requested] is the UI/storage state used when at least
-/// one pending request exists and no request has been approved yet.
+/// Prototype values were migrated as follows (see [DonationStatusX.parse]):
+/// `requested` → [available] (pending requests hold no quantity, BR-09),
+/// `delivered` → [completed], `removed` → [cancelled] with
+/// [DonationModel.cancelledByAdmin], the old `underReview` flag →
+/// [underReview].
 enum DonationStatus {
+  draft,
   available,
-  requested,
+  partiallyReserved,
   reserved,
+  partiallyCollected,
   collected,
-  delivered,
+  completed,
+  expired,
   cancelled,
-  removed,
+  underReview,
 }
 
-extension DonationStatusLabel on DonationStatus {
+extension DonationStatusX on DonationStatus {
   String get label {
     switch (this) {
+      case DonationStatus.draft:
+        return 'Draft';
       case DonationStatus.available:
         return 'Available';
-      case DonationStatus.requested:
-        return 'Requested';
+      case DonationStatus.partiallyReserved:
+        return 'Partially reserved';
       case DonationStatus.reserved:
         return 'Reserved';
+      case DonationStatus.partiallyCollected:
+        return 'Partially collected';
       case DonationStatus.collected:
         return 'Collected';
-      case DonationStatus.delivered:
-        return 'Delivered';
+      case DonationStatus.completed:
+        return 'Completed';
+      case DonationStatus.expired:
+        return 'Expired';
       case DonationStatus.cancelled:
         return 'Cancelled';
-      case DonationStatus.removed:
-        return 'Removed';
+      case DonationStatus.underReview:
+        return 'Under review';
     }
   }
 
-  /// Statuses in which the donor may still edit or cancel (SRS FR-15).
+  /// Statuses in which the donor may still edit or cancel the listing
+  /// (SRS FR-15). Whether an allocation exists is checked separately.
   bool get isEditable =>
-      this == DonationStatus.available || this == DonationStatus.requested;
+      this == DonationStatus.draft || this == DonationStatus.available;
+
+  /// Published and still able to take requests when quantity remains
+  /// (SRS §6.3 Available / Partially Reserved / Partially Collected).
+  bool get isOpen =>
+      this == DonationStatus.available ||
+      this == DonationStatus.partiallyReserved ||
+      this == DonationStatus.partiallyCollected;
+
+  /// No further change is possible (except administrator correction).
+  bool get isFinal =>
+      this == DonationStatus.completed ||
+      this == DonationStatus.expired ||
+      this == DonationStatus.cancelled;
+
+  /// Collection has happened for part or all of the listing.
+  bool get hasCollection =>
+      this == DonationStatus.partiallyCollected ||
+      this == DonationStatus.collected ||
+      this == DonationStatus.completed;
+
+  /// Reads a stored status, migrating prototype values (DEC-12).
+  static DonationStatus parse(Object? raw) {
+    switch (raw) {
+      case 'requested':
+        return DonationStatus.available;
+      case 'delivered':
+        return DonationStatus.completed;
+      case 'removed':
+        return DonationStatus.cancelled;
+    }
+    return DonationStatus.values.firstWhere(
+      (s) => s.name == raw,
+      orElse: () => DonationStatus.available,
+    );
+  }
 }
+
+/// Valid donation status transitions (SRS §6.3, FR-38). Status changes
+/// are made only by [DonorState]; anything not listed here is refused.
+const Map<DonationStatus, Set<DonationStatus>> donationTransitions = {
+  DonationStatus.draft: {DonationStatus.available, DonationStatus.cancelled},
+  DonationStatus.available: {
+    DonationStatus.partiallyReserved,
+    DonationStatus.reserved,
+    DonationStatus.expired,
+    DonationStatus.cancelled,
+    DonationStatus.underReview,
+  },
+  DonationStatus.partiallyReserved: {
+    DonationStatus.available,
+    DonationStatus.reserved,
+    DonationStatus.partiallyCollected,
+    DonationStatus.collected,
+    DonationStatus.completed,
+    DonationStatus.expired,
+    DonationStatus.cancelled,
+    DonationStatus.underReview,
+  },
+  DonationStatus.reserved: {
+    DonationStatus.available,
+    DonationStatus.partiallyReserved,
+    DonationStatus.partiallyCollected,
+    DonationStatus.collected,
+    DonationStatus.completed,
+    DonationStatus.expired,
+    DonationStatus.cancelled,
+  },
+  DonationStatus.partiallyCollected: {
+    DonationStatus.partiallyReserved,
+    DonationStatus.reserved,
+    DonationStatus.collected,
+    DonationStatus.completed,
+    DonationStatus.cancelled,
+    DonationStatus.underReview,
+  },
+  DonationStatus.collected: {
+    DonationStatus.partiallyCollected,
+    DonationStatus.completed,
+  },
+  DonationStatus.completed: {},
+  DonationStatus.expired: {},
+  DonationStatus.cancelled: {},
+  DonationStatus.underReview: {
+    DonationStatus.available,
+    DonationStatus.partiallyReserved,
+    DonationStatus.partiallyCollected,
+    DonationStatus.expired,
+    DonationStatus.cancelled,
+  },
+};
 
 const List<String> foodCategories = <String>[
   'Cooked Food',
@@ -82,10 +185,11 @@ class DonationModel {
     this.foodInfo,
     this.declarationAccepted = false,
     this.cancellationReason = '',
-    this.photoRefs = const <String>[],
+    this.photos = const <LocalAttachment>[],
     this.expiredAt,
-    this.underReview = false,
     this.moderationReason = '',
+    this.statusBeforeReview,
+    this.cancelledByAdmin = false,
   });
 
   final String id;
@@ -119,43 +223,48 @@ class DonationModel {
   /// SRS BR-13: reason recorded when the donor cancels the listing.
   final String cancellationReason;
 
-  /// Local references to donation photos (SRS FR-13). Empty until photo
-  /// capture is enabled (allowed types, sizes and count: decision DEC-19).
-  final List<String> photoRefs;
+  /// Donation photographs (SRS FR-13). Each was validated when attached:
+  /// JPEG or PNG content, at most 5 MB, at most 5 per donation (decision
+  /// DEC-19). Prototype: the files stay on the device; Firebase Storage
+  /// replaces this later. Seeded listings have none.
+  final List<LocalAttachment> photos;
+
+  /// Device paths of [photos].
+  List<String> get photoRefs => [for (final p in photos) p.path];
 
   /// When the expiry check closed this listing's pending requests
   /// (SRS FR-48, BR-14). Null while the listing has not been processed.
   final DateTime? expiredAt;
 
   /// SRS FR-62 / §6.3 "Under Review": an administrator has temporarily
-  /// hidden the listing. Stored as a flag next to [status] (interim while
-  /// DEC-12 is pending) so the listing returns to its real state when
-  /// the hold is lifted. Hidden listings are not eligible for NGOs.
-  final bool underReview;
+  /// hidden the listing. Hidden listings are not eligible for NGOs.
+  bool get underReview => status == DonationStatus.underReview;
+
+  /// The status the listing returns to when an administrator restores it
+  /// from [DonationStatus.underReview].
+  final DonationStatus? statusBeforeReview;
+
+  /// Cancelled by an administrator (removal, FR-62) rather than by the
+  /// donor. Migrated from the prototype `removed` status (DEC-12).
+  final bool cancelledByAdmin;
 
   /// Reason recorded by the administrator for the latest moderation
   /// action (hide or remove).
   final String moderationReason;
 
-  /// True when the safe-use deadline has passed and the donation has
-  /// not already been collected / delivered / cancelled.
+  /// Expired (SRS §6.3), or past the safe-use deadline while still open
+  /// and waiting for the expiry check (FR-48, BR-14).
   bool get isExpired {
-    if (status == DonationStatus.collected ||
-        status == DonationStatus.delivered ||
-        status == DonationStatus.cancelled ||
-        status == DonationStatus.removed) {
-      return false;
-    }
+    if (status == DonationStatus.expired) return true;
+    if (status.isFinal || status.hasCollection) return false;
+    if (status == DonationStatus.draft) return false;
     return safeUseDeadline.isBefore(DateTime.now());
   }
 
-  /// Eligible for NGO browsing (SRS BR-02): not cancelled, not
-  /// reserved/unavailable, and not past its safe-use deadline.
-  bool get isEligible =>
-      (status == DonationStatus.available ||
-          status == DonationStatus.requested) &&
-      !underReview &&
-      !isExpired;
+  /// Eligible for NGO browsing (SRS BR-02): published, open for requests,
+  /// not under review and not past its safe-use deadline. Remaining
+  /// quantity is checked by the state.
+  bool get isEligible => status.isOpen && !isExpired;
 
   DonationModel copyWith({
     String? id,
@@ -177,10 +286,12 @@ class DonationModel {
     FoodInfo? foodInfo,
     bool? declarationAccepted,
     String? cancellationReason,
-    List<String>? photoRefs,
+    List<LocalAttachment>? photos,
     DateTime? expiredAt,
-    bool? underReview,
     String? moderationReason,
+    DonationStatus? statusBeforeReview,
+    bool clearStatusBeforeReview = false,
+    bool? cancelledByAdmin,
   }) {
     return DonationModel(
       id: id ?? this.id,
@@ -202,10 +313,13 @@ class DonationModel {
       foodInfo: foodInfo ?? this.foodInfo,
       declarationAccepted: declarationAccepted ?? this.declarationAccepted,
       cancellationReason: cancellationReason ?? this.cancellationReason,
-      photoRefs: photoRefs ?? this.photoRefs,
+      photos: photos ?? this.photos,
       expiredAt: expiredAt ?? this.expiredAt,
-      underReview: underReview ?? this.underReview,
       moderationReason: moderationReason ?? this.moderationReason,
+      statusBeforeReview: clearStatusBeforeReview
+          ? null
+          : (statusBeforeReview ?? this.statusBeforeReview),
+      cancelledByAdmin: cancelledByAdmin ?? this.cancelledByAdmin,
     );
   }
 
@@ -230,10 +344,12 @@ class DonationModel {
       ...?foodInfo?.toMap(),
       'declarationAccepted': declarationAccepted,
       'cancellationReason': cancellationReason,
-      'photoRefs': photoRefs,
+      // Metadata only; device paths are not part of the record.
+      'photos': [for (final p in photos) p.toMap()],
       'expiredAt': expiredAt?.millisecondsSinceEpoch,
-      'underReview': underReview,
       'moderationReason': moderationReason,
+      'statusBeforeReview': statusBeforeReview?.name,
+      'cancelledByAdmin': cancelledByAdmin,
     };
   }
 
@@ -262,24 +378,31 @@ class DonationModel {
       pickupEnd: readDate('pickupEnd'),
       pickupArea: map['pickupArea'] as String? ?? '',
       notes: map['notes'] as String? ?? '',
-      status: DonationStatus.values.firstWhere(
-        (s) => s.name == map['status'],
-        orElse: () => DonationStatus.available,
-      ),
+      // DEC-12 migration: old prototype values map onto §6.3; the old
+      // underReview flag becomes the Under Review status.
+      status: map['underReview'] == true
+          ? DonationStatus.underReview
+          : DonationStatusX.parse(map['status']),
       createdAt: readDate('createdAt'),
       updatedAt: readDate('updatedAt'),
       divisible: map['divisible'] as bool? ?? false,
       foodInfo: FoodInfo.fromMap(map),
       declarationAccepted: map['declarationAccepted'] as bool? ?? false,
       cancellationReason: map['cancellationReason'] as String? ?? '',
-      photoRefs:
-          (map['photoRefs'] as List?)?.whereType<String>().toList() ??
-          const <String>[],
+      // Device files cannot be restored from a map; a server record
+      // would hold Storage references instead (DEC-19).
+      photos: const <LocalAttachment>[],
       expiredAt: map['expiredAt'] is int
           ? DateTime.fromMillisecondsSinceEpoch(map['expiredAt'] as int)
           : null,
-      underReview: map['underReview'] as bool? ?? false,
       moderationReason: map['moderationReason'] as String? ?? '',
+      statusBeforeReview: map['statusBeforeReview'] == null
+          ? (map['underReview'] == true
+                ? DonationStatusX.parse(map['status'])
+                : null)
+          : DonationStatusX.parse(map['statusBeforeReview']),
+      cancelledByAdmin:
+          map['cancelledByAdmin'] as bool? ?? map['status'] == 'removed',
     );
   }
 }

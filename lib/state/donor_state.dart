@@ -1,11 +1,15 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 
+import '../core/utils/donor_format.dart';
 import '../core/utils/validators.dart';
 import '../models/audit_log_model.dart';
 import '../models/donation_history_model.dart';
 import '../models/donation_model.dart';
 import '../models/food_info.dart';
 import '../models/issue_report_model.dart';
+import '../models/local_attachment.dart';
 import '../models/ngo_verification_model.dart';
 import '../models/ngo_request_stage.dart';
 import '../models/notification_model.dart';
@@ -15,6 +19,7 @@ import '../repositories/donation_repository.dart';
 import '../repositories/local_auth_repository.dart';
 import '../repositories/pickup_request_repository.dart';
 
+part 'account_workflow.dart';
 part 'admin_workflow.dart';
 part 'ngo_workflow.dart';
 
@@ -86,15 +91,26 @@ class DonorState extends ChangeNotifier {
     required String description,
     DateTime? timestamp,
     String? actorName,
+    String? actorId,
     String fromStatus = '',
     String toStatus = '',
     String reason = '',
     String requestId = '',
     String accountId = '',
     AuditTargetType? auditTarget,
+    PickupRequestStatus? requestFrom,
+    PickupRequestStatus? requestTo,
   }) {
     final when = timestamp ?? DateTime.now();
-    final actor = actorName ?? currentDonor?.name ?? '';
+    final reqFrom = requestFrom?.label ?? '';
+    final reqTo = requestTo?.label ?? '';
+    final actor =
+        actorName ??
+        (actorId == null
+            ? null
+            : auth.users.where((u) => u.id == actorId).firstOrNull?.name) ??
+        currentDonor?.name ??
+        '';
     // Every history event is also an audit entry (FR-39, FR-68).
     final target =
         auditTarget ??
@@ -112,11 +128,15 @@ class DonorState extends ChangeNotifier {
           ? donationId
           : (accountId.isNotEmpty ? accountId : currentDonor?.id ?? ''),
       targetLabel: donationName,
-      fromState: fromStatus,
-      toState: toStatus,
+      // A request event audits the request's own §6.2 transition.
+      fromState: requestId.isNotEmpty && reqTo.isNotEmpty
+          ? reqFrom
+          : fromStatus,
+      toState: requestId.isNotEmpty && reqTo.isNotEmpty ? reqTo : toStatus,
       reason: reason,
       timestamp: when,
-      actorName: actor,
+      actorName: actorId == null ? actorName : null,
+      actorId: actorId,
     );
     _history.add(
       DonationHistoryModel(
@@ -131,9 +151,64 @@ class DonorState extends ChangeNotifier {
         toStatus: toStatus,
         reason: reason,
         requestId: requestId,
+        requestFromStatus: reqFrom,
+        requestToStatus: reqTo,
       ),
     );
   }
+
+  // ------------------------------------------------------------------
+  // Status machinery — SRS §6.2, §6.3, FR-38, decision DEC-12. Every
+  // stored status change goes through one of these two methods, which
+  // refuse transitions that are not in the tables.
+  // ------------------------------------------------------------------
+
+  /// Moves [request] to [to] (after applying [change]) and stores it.
+  PickupRequestModel _moveRequest(
+    PickupRequestModel request,
+    PickupRequestStatus to, [
+    PickupRequestModel Function(PickupRequestModel r)? change,
+  ]) {
+    final from = request.status;
+    if (from != to && !(requestTransitions[from] ?? const {}).contains(to)) {
+      throw StateError(
+        'A ${from.label.toLowerCase()} request cannot become '
+        '${to.label.toLowerCase()}.',
+      );
+    }
+    final next = (change == null ? request : change(request)).copyWith(
+      status: to,
+    );
+    requestRepository.update(next);
+    return next;
+  }
+
+  /// Moves [donation] to [to] (after applying [change]) and stores it.
+  DonationModel _setDonationStatus(
+    DonationModel donation,
+    DonationStatus to, [
+    DonationModel Function(DonationModel d)? change,
+  ]) {
+    final from = donation.status;
+    if (from != to && !(donationTransitions[from] ?? const {}).contains(to)) {
+      throw StateError(
+        'A listing that is ${from.label.toLowerCase()} cannot become '
+        '${to.label.toLowerCase()}.',
+      );
+    }
+    final next = (change == null ? donation : change(donation)).copyWith(
+      status: to,
+      updatedAt: DateTime.now(),
+    );
+    donationRepository.update(next);
+    return next;
+  }
+
+  static final Random _codeRandom = Random.secure();
+
+  /// A fresh one-time 6-digit pickup code (SRS FR-44, DEC-03).
+  static String _newPickupCode() =>
+      (100000 + _codeRandom.nextInt(900000)).toString();
 
   /// Records an in-app notification (SRS FR-55). Called after the state
   /// change it reports, and never allowed to undo it (FR-58). Callers
@@ -259,7 +334,8 @@ class DonorState extends ChangeNotifier {
         pickupEnd: day(1, 12),
         pickupArea: 'F-7 Markaz, Islamabad',
         notes: 'Freshly cooked, packed in clean containers.',
-        status: DonationStatus.requested,
+        // Pending requests hold no quantity (BR-09): still Available.
+        status: DonationStatus.available,
         divisible: false,
         foodInfo: FoodInfo(
           foodTypeState: 'Cooked, still warm',
@@ -342,7 +418,7 @@ class DonorState extends ChangeNotifier {
         pickupEnd: day(-2, 14),
         pickupArea: 'F-7 Markaz, Islamabad',
         notes: '',
-        status: DonationStatus.delivered,
+        status: DonationStatus.completed,
         divisible: false,
         foodInfo: FoodInfo(
           foodTypeState: 'Cooked, chilled',
@@ -428,7 +504,9 @@ class DonorState extends ChangeNotifier {
         requestedQuantity: 10,
         unit: 'portions',
         proposedPickupTime: day(1, 12, 30),
-        status: PickupRequestStatus.approved,
+        // Donor-confirmed pickup: §6.2 Scheduled, with a one-time code.
+        status: PickupRequestStatus.scheduled,
+        pickupCode: _newPickupCode(),
         createdAt: now.subtract(const Duration(hours: 6)),
         message: 'Approved for tomorrow lunch distribution.',
         confirmedPickupTime: day(1, 12, 30),
@@ -510,7 +588,7 @@ class DonorState extends ChangeNotifier {
       eventType: 'donationCollected',
       description: 'Collected by Community Kitchen.',
       timestamp: now.subtract(const Duration(days: 2, hours: 2)),
-      actorName: 'Community Kitchen',
+      actorId: 'ngo-1',
       fromStatus: DonationStatus.reserved.label,
       toStatus: DonationStatus.collected.label,
     );
@@ -520,9 +598,9 @@ class DonorState extends ChangeNotifier {
       eventType: 'donationDelivered',
       description: 'Delivered by Community Kitchen.',
       timestamp: now.subtract(const Duration(days: 2)),
-      actorName: 'Community Kitchen',
+      actorId: 'ngo-1',
       fromStatus: DonationStatus.collected.label,
-      toStatus: DonationStatus.delivered.label,
+      toStatus: DonationStatus.completed.label,
     );
     _addHistory(
       donationId: 'don-1',
@@ -538,9 +616,8 @@ class DonorState extends ChangeNotifier {
       requestId: 'req-1',
       description: 'Pickup request received from Community Kitchen.',
       timestamp: now.subtract(const Duration(hours: 2)),
-      actorName: 'Community Kitchen',
-      fromStatus: DonationStatus.available.label,
-      toStatus: DonationStatus.requested.label,
+      actorId: 'ngo-1',
+      requestTo: PickupRequestStatus.pending,
     );
     _addHistory(
       donationId: 'don-1',
@@ -549,7 +626,8 @@ class DonorState extends ChangeNotifier {
       requestId: 'req-2',
       description: 'Pickup request received from Hope Foundation.',
       timestamp: now.subtract(const Duration(hours: 1)),
-      actorName: 'Hope Foundation',
+      actorId: 'ngo-2',
+      requestTo: PickupRequestStatus.pending,
     );
     _addHistory(
       donationId: 'don-3',
@@ -558,6 +636,22 @@ class DonorState extends ChangeNotifier {
       requestId: 'req-3',
       description: 'Pickup request approved for City Food Bank.',
       timestamp: now.subtract(const Duration(hours: 6)),
+      fromStatus: DonationStatus.available.label,
+      toStatus: DonationStatus.reserved.label,
+      requestFrom: PickupRequestStatus.pending,
+      requestTo: PickupRequestStatus.approved,
+    );
+    _addHistory(
+      donationId: 'don-3',
+      donationName: 'Vegetable Biryani',
+      eventType: 'pickupConfirmed',
+      requestId: 'req-3',
+      description: 'Pickup confirmed with City Food Bank.',
+      timestamp: now.subtract(const Duration(hours: 5)),
+      fromStatus: DonationStatus.reserved.label,
+      toStatus: DonationStatus.reserved.label,
+      requestFrom: PickupRequestStatus.approved,
+      requestTo: PickupRequestStatus.scheduled,
     );
     _addHistory(
       donationId: 'don-2',
@@ -612,7 +706,7 @@ class DonorState extends ChangeNotifier {
   int get completedCount => myDonations
       .where(
         (d) =>
-            d.status == DonationStatus.delivered ||
+            d.status == DonationStatus.completed ||
             d.status == DonationStatus.collected,
       )
       .length;
@@ -659,30 +753,48 @@ class DonorState extends ChangeNotifier {
     return list;
   }
 
-  /// Whether an allocation has been collected. Records created before
-  /// per-allocation collection existed take it from the donation.
+  /// Whether an allocation's collection is settled: collected (§6.2),
+  /// delivered, refused at collection (FR-49), or disputed after
+  /// collection. Older records without per-allocation collection take it
+  /// from a non-divisible donation's status.
   bool isAllocationCollected(PickupRequestModel r, DonationModel d) =>
+      r.status == PickupRequestStatus.collected ||
+      r.status == PickupRequestStatus.delivered ||
       r.isCollected ||
-      r.isDelivered ||
       r.isRefusedAtCollection ||
+      (r.status == PickupRequestStatus.disputed &&
+          r.statusBeforeDispute == PickupRequestStatus.collected) ||
       (!d.divisible &&
+          r.status.holdsAllocation &&
           (d.status == DonationStatus.collected ||
-              d.status == DonationStatus.delivered));
+              d.status == DonationStatus.completed));
 
-  /// Whether an allocation is finished: distributed, or refused at
+  /// Whether an allocation is finished: delivered (§6.2), or refused at
   /// collection (SRS FR-49), which closes it without distribution.
   bool isAllocationDelivered(PickupRequestModel r, DonationModel d) =>
-      r.isDelivered ||
+      r.status == PickupRequestStatus.delivered ||
       r.isRefusedAtCollection ||
-      (!d.divisible && d.status == DonationStatus.delivered);
+      (!d.divisible &&
+          r.status.holdsAllocation &&
+          r.status != PickupRequestStatus.disputed &&
+          d.status == DonationStatus.completed);
 
-  /// Quantity committed to approved allocations. A non-divisible
-  /// donation with an approval is fully committed.
+  /// Allocations refused at collection. They are closed (Cancelled with
+  /// the refusal recorded) and their quantity is not offered again: the
+  /// food was judged unsuitable (FR-49).
+  List<PickupRequestModel> _refusedAllocations(String donationId) =>
+      requestRepository
+          .getByDonation(donationId)
+          .where((r) => r.isRefusedAtCollection)
+          .toList();
+
+  /// Quantity committed to allocations (active ones plus refusals). A
+  /// non-divisible donation with an allocation is fully committed.
   double allocatedQuantity(DonationModel d) {
-    final active = activeAllocations(d.id);
-    if (active.isEmpty) return 0;
+    final taken = [...activeAllocations(d.id), ..._refusedAllocations(d.id)];
+    if (taken.isEmpty) return 0;
     if (!d.divisible) return d.quantity;
-    final sum = active.fold<double>(0, (s, r) => s + r.requestedQuantity);
+    final sum = taken.fold<double>(0, (s, r) => s + r.requestedQuantity);
     return sum > d.quantity ? d.quantity : sum;
   }
 
@@ -698,13 +810,24 @@ class DonorState extends ChangeNotifier {
     double requested = 0;
     double reserved = 0;
     double collected = 0;
+    var unrecorded = 0;
+    var recorded = 0;
     for (final r in requestRepository.getByDonation(donation.id)) {
       if (r.status == PickupRequestStatus.pending) {
         requested += r.requestedQuantity;
       }
-      if (!r.isActiveApproved) continue;
+      if (!r.isActiveApproved && !r.isRefusedAtCollection) continue;
       if (isAllocationCollected(r, donation)) {
-        collected += r.collectedQuantity ?? r.requestedQuantity;
+        // A null collectedQuantity means "not recorded" (older data
+        // collected before FR-43 recording existed). It is never assumed
+        // to be the full approved quantity; it is counted separately.
+        final q = r.collectedQuantity;
+        if (q == null) {
+          unrecorded++;
+        } else {
+          recorded++;
+          collected += q;
+        }
       } else {
         reserved += r.requestedQuantity;
       }
@@ -715,24 +838,28 @@ class DonorState extends ChangeNotifier {
       reserved: reserved,
       collected: collected,
       availableToNgos: donation.isEligible ? remainingQuantity(donation) : 0,
+      // A listing marked Collected/Delivered with no collected
+      // allocation at all (older data with no pickup request) was
+      // collected, but by an unknown amount: one unrecorded collection.
+      unrecordedCollections:
+          unrecorded +
+          (recorded == 0 &&
+                  unrecorded == 0 &&
+                  (donation.status == DonationStatus.collected ||
+                      donation.status == DonationStatus.completed)
+              ? 1
+              : 0),
+      recordedCollections: recorded,
     );
   }
 
-  /// SRS §6.3 "Partially Reserved" / "Partially Collected" for a
-  /// divisible donation that still has quantity open to NGOs. Derived
-  /// from allocations; the stored status enum is unchanged until DEC-12.
-  String? partialStageLabel(DonationModel d) {
-    if (!d.divisible) return null;
-    if (d.status != DonationStatus.available &&
-        d.status != DonationStatus.requested) {
-      return null;
-    }
-    final active = activeAllocations(d.id);
-    if (active.isEmpty) return null;
-    return active.any((r) => isAllocationCollected(r, d))
-        ? 'Partially collected'
-        : 'Partially reserved';
-  }
+  /// SRS §6.3 "Partially Reserved" / "Partially Collected" label, now a
+  /// stored status (DEC-12); null for any other status.
+  String? partialStageLabel(DonationModel d) =>
+      d.status == DonationStatus.partiallyReserved ||
+          d.status == DonationStatus.partiallyCollected
+      ? d.status.label
+      : null;
 
   /// Whether the donor may still edit or cancel the listing (SRS FR-15):
   /// the status allows it and no allocation has been approved.
@@ -757,11 +884,11 @@ class DonorState extends ChangeNotifier {
   /// Whether the pickup for an allocation can still be coordinated:
   /// approved, not yet collected, donation still open.
   bool canCoordinatePickup(PickupRequestModel r) {
-    if (r.status != PickupRequestStatus.approved) return false;
+    if (!r.status.isCoordinatable) return false;
     final d = donationRepository.getById(r.donationId);
     if (d == null) return false;
     if (d.status == DonationStatus.cancelled ||
-        d.status == DonationStatus.removed) {
+        d.status == DonationStatus.expired) {
       return false;
     }
     return !isAllocationCollected(r, d);
@@ -787,78 +914,104 @@ class DonorState extends ChangeNotifier {
   /// passed without collection (SRS FR-46, §6.4).
   bool canReportNoShow(PickupRequestModel r, {DateTime? now}) =>
       canCoordinatePickup(r) &&
+      r.status == PickupRequestStatus.scheduled &&
       r.isPickupConfirmed &&
-      r.noShowReport == null &&
       r.confirmedPickupTime!.isBefore(now ?? DateTime.now());
 
+  /// DEC-04 cut-off: an approved pickup may be cancelled until its
+  /// scheduled pickup time. After that it must be collected, reported as
+  /// a no-show (then cancelled) or expire.
+  bool canCancelApprovedPickup(PickupRequestModel r, {DateTime? now}) {
+    if (!canCoordinatePickup(r)) return false;
+    if (r.status == PickupRequestStatus.scheduled &&
+        r.confirmedPickupTime != null &&
+        r.confirmedPickupTime!.isBefore(now ?? DateTime.now())) {
+      return false;
+    }
+    return true;
+  }
+
   /// Brings a donation's stored status in line with its allocations
-  /// (SRS FR-38). Cancelled and removed listings are left alone.
+  /// (SRS §6.3, FR-38). Draft, cancelled, under-review, completed and
+  /// expired listings are not recomputed here.
   void _syncDonationStatus(String donationId) {
     final d = donationRepository.getById(donationId);
-    if (d == null ||
+    if (d == null) return;
+    if (d.status == DonationStatus.draft ||
         d.status == DonationStatus.cancelled ||
-        d.status == DonationStatus.removed) {
+        d.status == DonationStatus.underReview ||
+        d.status == DonationStatus.completed ||
+        d.status == DonationStatus.expired) {
       return;
     }
-    final requests = requestRepository.getByDonation(d.id);
-    final active = requests.where((r) => r.isActiveApproved).toList();
-    final hasPending = requests.any(
-      (r) => r.status == PickupRequestStatus.pending,
-    );
-    final open = hasPending
-        ? DonationStatus.requested
-        : DonationStatus.available;
-    DonationStatus next;
-    if (active.isEmpty) {
-      // Older records without request rows keep their final status.
-      if (d.status == DonationStatus.collected ||
-          d.status == DonationStatus.delivered) {
-        return;
-      }
-      next = open;
-    } else if (d.divisible &&
-        remainingQuantity(d) > 0 &&
-        !d.safeUseDeadline.isBefore(DateTime.now())) {
-      next = open;
-    } else if (active.every((r) => r.isRefusedAtCollection)) {
-      // Interim until DEC-12 adds a closed outcome: food refused at
-      // collection by every approved NGO closes the listing as
-      // cancelled, with the reason recorded.
-      donationRepository.update(
-        d.copyWith(
-          status: DonationStatus.cancelled,
-          cancellationReason: 'Not accepted at collection.',
-          updatedAt: DateTime.now(),
-        ),
+    final next = computedDonationStatus(d);
+    if (next == null || next == d.status) return;
+    if (next == DonationStatus.cancelled) {
+      // Every allocation was refused at collection and nothing else is
+      // possible: the listing closes with the reason recorded.
+      _setDonationStatus(
+        d,
+        next,
+        (x) => x.copyWith(cancellationReason: 'Not accepted at collection.'),
       );
-      return;
-    } else if (active.every((r) => isAllocationDelivered(r, d))) {
-      next = DonationStatus.delivered;
-    } else if (active.every((r) => isAllocationCollected(r, d))) {
-      next = DonationStatus.collected;
     } else {
-      next = DonationStatus.reserved;
+      _setDonationStatus(d, next);
     }
-    if (next != d.status) {
-      donationRepository.update(
-        d.copyWith(status: next, updatedAt: DateTime.now()),
+  }
+
+  /// The §6.3 status a published listing should have, from its
+  /// allocations. Null when an older record has no allocation rows.
+  DonationStatus? computedDonationStatus(DonationModel d) {
+    final allocations = [
+      ...activeAllocations(d.id),
+      ..._refusedAllocations(d.id),
+    ];
+    final closedByExpiry = d.expiredAt != null;
+    if (allocations.isEmpty) {
+      // Older records without request rows keep their final status.
+      if (d.status == DonationStatus.collected) return null;
+      return closedByExpiry ? DonationStatus.expired : DonationStatus.available;
+    }
+    final fullyAllocated = !d.divisible || remainingQuantity(d) <= 0;
+    // Collection is closed when nothing more can be requested.
+    final collectionClosed = fullyAllocated || closedByExpiry;
+    final waiting = allocations.where((r) => !isAllocationCollected(r, d));
+    final finished = allocations.every((r) => isAllocationDelivered(r, d));
+    if (collectionClosed && finished) {
+      final anyDelivered = allocations.any(
+        (r) => isAllocationDelivered(r, d) && !r.isRefusedAtCollection,
       );
+      return anyDelivered ? DonationStatus.completed : DonationStatus.cancelled;
     }
+    if (collectionClosed && waiting.isEmpty) return DonationStatus.collected;
+    if (allocations.any((r) => isAllocationCollected(r, d))) {
+      return DonationStatus.partiallyCollected;
+    }
+    return fullyAllocated
+        ? DonationStatus.reserved
+        : DonationStatus.partiallyReserved;
   }
 
   // ------------------------------------------------------------------
   // Expiry — SRS FR-48, BR-14, §6.4.
   // ------------------------------------------------------------------
 
-  /// Closes listings whose safe-use deadline has passed: pending
-  /// requests lapse (recorded as Cancelled with an expiry marker until
-  /// DEC-12 adds the Expired status), the donor and affected NGOs are
-  /// notified, and the listing stops accepting requests. Approved
-  /// allocations are left for the participants (the cut-off policy for
-  /// them is decision DEC-04). Returns how many listings were expired.
+  /// Expires listings whose safe-use deadline has passed (SRS FR-48,
+  /// BR-14, §6.4; decision DEC-04):
   ///
-  /// Runs before every state operation; in the Firebase phase this is
-  /// the scheduled `expireDonations` function.
+  /// * pending requests become Expired (they held no quantity, BR-09);
+  /// * approved / scheduled / no-show allocations that were not collected
+  ///   become Expired and their reserved quantity is released; the NGO,
+  ///   the donor and administrators are notified;
+  /// * collected allocations continue to distribution;
+  /// * disputed allocations stay disputed until an administrator decides;
+  /// * the listing becomes Expired, or Collected / Completed when part of
+  ///   it was already collected (collection is now closed).
+  ///
+  /// Every change is recorded in history with the reason and time.
+  /// Runs on app start and resume and before every state operation; in
+  /// the Firebase phase this is the scheduled `expireDonations` function.
+  /// Returns how many listings were expired.
   int processExpiry({DateTime? now}) {
     final count = _expireDue(now: now);
     if (count > 0) notifyListeners();
@@ -870,58 +1023,122 @@ class DonorState extends ChangeNotifier {
     var count = 0;
     for (final d in donationRepository.getAll()) {
       if (d.expiredAt != null) continue;
-      if (d.status != DonationStatus.available &&
-          d.status != DonationStatus.requested) {
+      if (d.status == DonationStatus.draft ||
+          d.status == DonationStatus.cancelled ||
+          d.status == DonationStatus.completed ||
+          d.status == DonationStatus.expired ||
+          d.status == DonationStatus.collected) {
         continue;
       }
       if (!d.safeUseDeadline.isBefore(at)) continue;
       const why = 'The donation passed its safe-use deadline.';
-      var closed = 0;
+      const pickupWhy =
+          'Not collected before the safe-use deadline; the reservation '
+          'was released.';
+      var closedPending = 0;
+      var closedPickups = 0;
       for (final r in requestRepository.getByDonation(d.id)) {
-        if (r.status != PickupRequestStatus.pending) continue;
-        requestRepository.update(
-          r.copyWith(
-            status: PickupRequestStatus.cancelled,
-            decisionReason: why,
+        final coordinatable =
+            r.status.isCoordinatable && !isAllocationCollected(r, d);
+        if (r.status != PickupRequestStatus.pending && !coordinatable) {
+          continue;
+        }
+        final pending = r.status == PickupRequestStatus.pending;
+        _moveRequest(
+          r,
+          PickupRequestStatus.expired,
+          (x) => x.copyWith(
+            decisionReason: pending ? why : pickupWhy,
             expiredAt: at,
+            clearRescheduleProposal: true,
           ),
         );
-        closed++;
+        _addHistory(
+          requestId: r.id,
+          donationId: d.id,
+          donationName: d.foodName,
+          eventType: pending ? 'requestExpired' : 'pickupExpired',
+          description: pending
+              ? 'Request from ${r.ngoName} expired at the safe-use deadline.'
+              : 'Approved pickup with ${r.ngoName} expired before collection '
+                    '(${_quantityText(r.requestedQuantity)} ${d.unit} '
+                    'released).',
+          timestamp: at,
+          actorName: 'FoodLink',
+          fromStatus: d.status.label,
+          toStatus: d.status.label,
+          requestFrom: r.status,
+          requestTo: PickupRequestStatus.expired,
+          reason: pending ? why : pickupWhy,
+        );
         _notify(
           recipientId: r.ngoId,
-          type: 'requestExpired',
-          title: 'Request expired',
-          body:
-              'Your request for “${d.foodName}” expired because the food '
-              'passed its safe-use deadline.',
+          type: pending ? 'requestExpired' : 'pickupExpired',
+          title: pending ? 'Request expired' : 'Pickup expired',
+          body: pending
+              ? 'Your request for “${d.foodName}” expired because the food '
+                    'passed its safe-use deadline.'
+              : 'Your approved pickup of “${d.foodName}” expired because it '
+                    'was not collected before the safe-use deadline.',
           donationId: d.id,
           requestId: r.id,
         );
+        if (pending) {
+          closedPending++;
+        } else {
+          closedPickups++;
+        }
       }
-      donationRepository.update(d.copyWith(expiredAt: at, updatedAt: at));
-      _syncDonationStatus(d.id);
+      final marked = d.copyWith(expiredAt: at, updatedAt: at);
+      donationRepository.update(marked);
+      if (d.status == DonationStatus.underReview) {
+        _setDonationStatus(marked, DonationStatus.expired);
+      } else {
+        _syncDonationStatus(d.id);
+      }
+      final after = donationRepository.getById(d.id)!;
+      final parts = [
+        if (closedPending > 0)
+          '$closedPending pending '
+              '${closedPending == 1 ? 'request was' : 'requests were'} closed',
+        if (closedPickups > 0)
+          '$closedPickups uncollected '
+              '${closedPickups == 1 ? 'pickup was' : 'pickups were'} closed',
+      ];
       _addHistory(
         donationId: d.id,
         donationName: d.foodName,
         eventType: 'donationExpired',
-        description: closed == 0
+        description: parts.isEmpty
             ? 'Listing expired at its safe-use deadline.'
-            : 'Listing expired at its safe-use deadline; $closed pending '
-                  '${closed == 1 ? 'request was' : 'requests were'} closed.',
+            : 'Listing expired at its safe-use deadline; ${parts.join(' and ')}.',
+        timestamp: at,
         actorName: 'FoodLink',
         fromStatus: d.status.label,
-        toStatus: 'Expired',
+        toStatus: after.status.label,
         reason: why,
       );
       _notify(
         recipientId: d.donorId,
         type: 'donationExpired',
         title: 'Donation expired',
-        body:
-            '“${d.foodName}” passed its safe-use deadline and is no longer '
-            'shown to NGOs.',
+        body: closedPickups == 0
+            ? '“${d.foodName}” passed its safe-use deadline and is no longer '
+                  'shown to NGOs.'
+            : '“${d.foodName}” passed its safe-use deadline. Uncollected '
+                  'pickups were closed.',
         donationId: d.id,
       );
+      if (closedPickups > 0) {
+        _notifyAdmins(
+          type: 'pickupExpired',
+          title: 'Pickups expired',
+          body:
+              '“${d.foodName}” passed its safe-use deadline with uncollected '
+              'pickups.',
+          donationId: d.id,
+        );
+      }
       count++;
     }
     return count;
@@ -1009,6 +1226,8 @@ class DonorState extends ChangeNotifier {
     required FoodInfo foodInfo,
     required bool declarationAccepted,
     String notes = '',
+    List<LocalAttachment> photos = const <LocalAttachment>[],
+    bool publish = true,
   }) {
     _requireNotSuspended();
     final donor = currentDonor;
@@ -1031,6 +1250,7 @@ class DonorState extends ChangeNotifier {
       foodInfo: foodInfo,
       declarationAccepted: declarationAccepted,
     );
+    _validatePhotos(photos);
     final now = DateTime.now();
     final donation = DonationModel(
       id: _nextId('don'),
@@ -1045,23 +1265,77 @@ class DonorState extends ChangeNotifier {
       pickupEnd: pickupEnd,
       pickupArea: pickupArea.trim(),
       notes: notes.trim(),
-      status: DonationStatus.available,
+      // §6.3 Draft: saved but not published, invisible to NGOs.
+      status: publish ? DonationStatus.available : DonationStatus.draft,
       createdAt: now,
       updatedAt: now,
       divisible: divisible,
       foodInfo: foodInfo.trimmed(),
       declarationAccepted: declarationAccepted,
+      photos: List<LocalAttachment>.unmodifiable(photos),
     );
     donationRepository.create(donation);
     _addHistory(
       donationId: donation.id,
       donationName: donation.foodName,
-      eventType: 'created',
-      description: 'Donation created.',
-      toStatus: DonationStatus.available.label,
+      eventType: publish ? 'created' : 'draftSaved',
+      description: publish
+          ? 'Donation created.'
+          : 'Donation saved as a draft (not visible to NGOs).',
+      toStatus: donation.status.label,
     );
     notifyListeners();
     return donation;
+  }
+
+  /// DEC-19: at most 5 validated JPEG/PNG photos of at most 5 MB each.
+  static void _validatePhotos(List<LocalAttachment> photos) {
+    validateAttachmentCount(AttachmentPurpose.donationPhoto, photos.length);
+    for (final p in photos) {
+      if (!AttachmentPurpose.donationPhoto.allowedTypes.contains(p.type) ||
+          p.sizeBytes <= 0 ||
+          p.sizeBytes > AttachmentPurpose.donationPhoto.maxBytes) {
+        throw ArgumentError('${p.fileName} is not an accepted photo.');
+      }
+    }
+  }
+
+  /// Publishes a draft (SRS §6.3 Draft → Available). The listing is
+  /// validated again, because its pickup window may have passed since
+  /// the draft was saved (BR-01).
+  DonationModel publishDonation(String donationId) {
+    final draft = _requireOwnedDonation(donationId, 'publish');
+    if (draft.status != DonationStatus.draft) {
+      throw StateError('Only a draft can be published.');
+    }
+    final info = draft.foodInfo;
+    if (info == null) {
+      throw ArgumentError('Add the food information before publishing.');
+    }
+    _validateListing(
+      foodName: draft.foodName,
+      category: draft.category,
+      quantity: draft.quantity,
+      unit: draft.unit,
+      safeUseDeadline: draft.safeUseDeadline,
+      pickupStart: draft.pickupStart,
+      pickupEnd: draft.pickupEnd,
+      pickupArea: draft.pickupArea,
+      notes: draft.notes,
+      foodInfo: info,
+      declarationAccepted: draft.declarationAccepted,
+    );
+    final published = _setDonationStatus(draft, DonationStatus.available);
+    _addHistory(
+      donationId: draft.id,
+      donationName: draft.foodName,
+      eventType: 'donationPublished',
+      description: 'Draft published; NGOs can now see it.',
+      fromStatus: DonationStatus.draft.label,
+      toStatus: DonationStatus.available.label,
+    );
+    notifyListeners();
+    return published;
   }
 
   /// Loads a donation and checks the signed-in donor owns it.
@@ -1097,6 +1371,7 @@ class DonorState extends ChangeNotifier {
     bool? divisible,
     FoodInfo? foodInfo,
     bool? declarationAccepted,
+    List<LocalAttachment>? photos,
   }) {
     _expireDue();
     final current = _requireOwnedDonation(existing.id, 'edit');
@@ -1125,6 +1400,7 @@ class DonorState extends ChangeNotifier {
       foodInfo: info,
       declarationAccepted: declared,
     );
+    if (photos != null) _validatePhotos(photos);
     final pendingMax = largestPendingQuantity(current.id);
     if (quantity < pendingMax) {
       throw ArgumentError(
@@ -1151,13 +1427,25 @@ class DonorState extends ChangeNotifier {
       divisible: divisible,
       foodInfo: info!.trimmed(),
       declarationAccepted: declared,
+      photos: photos == null
+          ? null
+          : List<LocalAttachment>.unmodifiable(photos),
     );
     donationRepository.update(updated);
+    // FR-39: record what changed (previous → new). Editing never changes
+    // the listing status, so from and to are the same status: the entry
+    // is not shown as a transition.
+    final changes = _donationChanges(current, updated);
+    final stage = partialStageLabel(updated) ?? updated.status.label;
     _addHistory(
       donationId: updated.id,
       donationName: updated.foodName,
       eventType: 'donationUpdated',
-      description: 'Donation details updated.',
+      description: changes.isEmpty
+          ? 'Donation details updated (no listing fields changed).'
+          : 'Donation details updated: ${changes.join('; ')}.',
+      fromStatus: stage,
+      toStatus: stage,
     );
     for (final request in requestsFor(updated.id)) {
       if (request.status == PickupRequestStatus.pending) {
@@ -1193,22 +1481,33 @@ class DonorState extends ChangeNotifier {
       );
     }
     final why = _requireReason(reason);
-    donationRepository.update(
-      donation.copyWith(
-        status: DonationStatus.cancelled,
-        updatedAt: DateTime.now(),
-        cancellationReason: why,
-      ),
+    _setDonationStatus(
+      donation,
+      DonationStatus.cancelled,
+      (d) => d.copyWith(cancellationReason: why),
     );
     // Pending requests for a cancelled donation are cancelled too,
     // so their status stays consistent with the donation (FR-38).
     for (final request in requestsFor(donationId)) {
       if (request.status == PickupRequestStatus.pending) {
-        requestRepository.update(
-          request.copyWith(
-            status: PickupRequestStatus.cancelled,
-            decisionReason: why,
-          ),
+        _moveRequest(
+          request,
+          PickupRequestStatus.cancelled,
+          (r) => r.copyWith(decisionReason: why),
+        );
+        _addHistory(
+          requestId: request.id,
+          donationId: donation.id,
+          donationName: donation.foodName,
+          eventType: 'requestCancelled',
+          description:
+              'Request from ${request.ngoName} closed because the donation '
+              'was cancelled.',
+          fromStatus: donation.status.label,
+          toStatus: DonationStatus.cancelled.label,
+          requestFrom: PickupRequestStatus.pending,
+          requestTo: PickupRequestStatus.cancelled,
+          reason: why,
         );
         _notify(
           recipientId: request.ngoId,
@@ -1287,13 +1586,10 @@ class DonorState extends ChangeNotifier {
         'A donation cannot have more than one active approved request.',
       );
     }
-    if (donation.status == DonationStatus.reserved ||
-        donation.status == DonationStatus.collected ||
-        donation.status == DonationStatus.delivered ||
-        donation.status == DonationStatus.cancelled ||
-        donation.status == DonationStatus.removed) {
+    if (donation.underReview) {
       throw StateError(
-        'This donation cannot be approved because it is ${donation.status.label}.',
+        'This listing is under administrator review, so requests cannot be '
+        'approved until the review ends.',
       );
     }
     if (donation.isExpired) {
@@ -1301,10 +1597,9 @@ class DonorState extends ChangeNotifier {
         'This donation is past its safe-use deadline and cannot be approved.',
       );
     }
-    if (donation.underReview) {
+    if (!donation.status.isOpen) {
       throw StateError(
-        'This listing is under administrator review, so requests cannot be '
-        'approved until the review ends.',
+        'This donation cannot be approved because it is ${donation.status.label}.',
       );
     }
     if (active.any((r) => r.ngoId == request.ngoId)) {
@@ -1330,9 +1625,7 @@ class DonorState extends ChangeNotifier {
                   '${_quantityText(remaining)} ${donation.unit}.',
       );
     }
-    requestRepository.update(
-      request.copyWith(status: PickupRequestStatus.approved),
-    );
+    _moveRequest(request, PickupRequestStatus.approved);
     _syncDonationStatus(donation.id);
     final after = donationRepository.getById(donation.id)!;
     _addHistory(
@@ -1344,7 +1637,9 @@ class DonorState extends ChangeNotifier {
           'Pickup request approved for ${request.ngoName} '
           '(${_quantityText(request.requestedQuantity)} ${donation.unit}).',
       fromStatus: donation.status.label,
-      toStatus: partialStageLabel(after) ?? after.status.label,
+      toStatus: after.status.label,
+      requestFrom: PickupRequestStatus.pending,
+      requestTo: PickupRequestStatus.approved,
     );
     _notify(
       recipientId: request.ngoId,
@@ -1390,14 +1685,13 @@ class DonorState extends ChangeNotifier {
         'The reason must be $maxReasonLength characters or fewer.',
       );
     }
-    requestRepository.update(
-      request.copyWith(
-        status: PickupRequestStatus.rejected,
-        decisionReason: why,
-      ),
+    _moveRequest(
+      request,
+      PickupRequestStatus.rejected,
+      (r) => r.copyWith(decisionReason: why),
     );
-    // FR-38: a rejection never touches approved allocations; the donation
-    // only moves between Requested and Available.
+    // FR-38: a rejection never touches approved allocations, and pending
+    // requests hold no quantity (BR-09), so the listing status is kept.
     _syncDonationStatus(donation.id);
     final after = donationRepository.getById(donation.id)!;
     _addHistory(
@@ -1408,6 +1702,8 @@ class DonorState extends ChangeNotifier {
       description: 'Pickup request rejected for ${request.ngoName}.',
       fromStatus: donation.status.label,
       toStatus: after.status.label,
+      requestFrom: PickupRequestStatus.pending,
+      requestTo: PickupRequestStatus.rejected,
       reason: why,
     );
     _notify(
@@ -1450,9 +1746,10 @@ class DonorState extends ChangeNotifier {
     PickupRequestModel request,
     DonationModel donation,
   ) {
-    if (request.status != PickupRequestStatus.approved) {
+    if (!request.status.isCoordinatable) {
       throw StateError(
-        'Only an approved pickup can be changed. This request is ${request.status.label}.',
+        'Only an approved or scheduled pickup can be changed. This request '
+        'is ${request.status.label}.',
       );
     }
     if (isAllocationCollected(request, donation)) {
@@ -1461,7 +1758,7 @@ class DonorState extends ChangeNotifier {
       );
     }
     if (donation.status == DonationStatus.cancelled ||
-        donation.status == DonationStatus.removed) {
+        donation.status == DonationStatus.expired) {
       throw StateError(
         'This pickup can no longer be changed because the donation is ${donation.status.label}.',
       );
@@ -1472,8 +1769,14 @@ class DonorState extends ChangeNotifier {
   /// The donor confirms (or later updates) the pickup time and shares
   /// private pickup instructions with the approved NGO (SRS FR-18, FR-42).
   /// The instructions stay on the request (BR-15) and never go into the
-  /// notification text (FR-59). Confirming also settles any open
-  /// reschedule proposal.
+  /// notification text (FR-59).
+  ///
+  /// While a reschedule proposal is open (FR-33, FR-47) the pickup time
+  /// cannot be changed here: the donor must first accept or decline the
+  /// NGO's proposal, or wait for the NGO to reply to the donor's own.
+  /// This stops the donor silently discarding the other party's
+  /// proposal. Changing only the instructions, with the same time, is
+  /// still allowed and leaves the proposal open.
   PickupRequestModel confirmPickup(
     String requestId, {
     required DateTime pickupTime,
@@ -1495,23 +1798,44 @@ class DonorState extends ChangeNotifier {
         'Pickup instructions must be $maxInstructionsLength characters or fewer.',
       );
     }
+    final proposal = request.rescheduleProposal;
+    if (proposal != null && pickupTime != request.confirmedPickupTime) {
+      throw StateError(
+        proposal.proposedByRole == 'Donor'
+            ? 'Your proposed pickup time is waiting for the NGO\'s reply. '
+                  'Wait for the reply before changing the time.'
+            : 'The NGO proposed a new pickup time. Accept or decline it '
+                  'before changing the time.',
+      );
+    }
     final isUpdate = request.isPickupConfirmed;
-    final updated = request.copyWith(
-      confirmedPickupTime: pickupTime,
-      pickupInstructions: details,
-      clearRescheduleProposal: true,
+    final previousTime = request.confirmedPickupTime;
+    // §6.2: Approved → Scheduled; a no-show is rescheduled the same way.
+    // The one-time pickup code (FR-44, DEC-03) is created once.
+    final updated = _moveRequest(
+      request,
+      PickupRequestStatus.scheduled,
+      (r) => r.copyWith(
+        confirmedPickupTime: pickupTime,
+        pickupInstructions: details,
+        pickupCode: r.pickupCode.isEmpty ? _newPickupCode() : null,
+      ),
     );
-    requestRepository.update(updated);
     _addHistory(
       requestId: request.id,
       donationId: donation.id,
       donationName: donation.foodName,
       eventType: isUpdate ? 'pickupUpdated' : 'pickupConfirmed',
       description: isUpdate
-          ? 'Pickup details updated for ${request.ngoName}.'
+          ? 'Pickup details updated for ${request.ngoName}'
+                '${previousTime != pickupTime ? ' (pickup time ${_timeText(previousTime)} → ${_timeText(pickupTime)})' : ''}.'
           : 'Pickup confirmed with ${request.ngoName}.',
-      fromStatus: isUpdate ? '' : 'Approved',
-      toStatus: isUpdate ? '' : 'Scheduled',
+      // FR-39: an update keeps the request Scheduled; the change is the
+      // pickup time, recorded in the description.
+      fromStatus: donation.status.label,
+      toStatus: donation.status.label,
+      requestFrom: request.status,
+      requestTo: PickupRequestStatus.scheduled,
     );
     _notify(
       recipientId: request.ngoId,
@@ -1540,9 +1864,9 @@ class DonorState extends ChangeNotifier {
 
   /// The donor cancels an approved pickup with a reason (SRS FR-45,
   /// BR-13). The NGO is notified and the allocation is released in the
-  /// same step, so its quantity returns to the donation (FR-35). The
-  /// cancellation cut-off policy is decision DEC-04, so no cut-off is
-  /// applied yet.
+  /// same step, so its quantity returns to the donation (FR-35). Decision
+  /// DEC-04: allowed until the scheduled pickup time (see
+  /// [canCancelApprovedPickup]).
   void cancelApprovedPickup(String requestId, {required String reason}) {
     _expireDue();
     final request = requestRepository.getById(requestId);
@@ -1552,13 +1876,18 @@ class DonorState extends ChangeNotifier {
     // FR-45: the donor or the approved NGO may cancel before collection.
     final who = _participant(request);
     final donation = _requireCoordinatable(request, who.donation);
+    // DEC-04: cancellation is allowed until the scheduled pickup time.
+    if (!canCancelApprovedPickup(request)) {
+      throw StateError(
+        'The scheduled pickup time has passed, so this pickup can no longer '
+        'be cancelled. Record the collection or report a no-show first.',
+      );
+    }
     final why = _requireReason(reason);
-    requestRepository.update(
-      request.copyWith(
-        status: PickupRequestStatus.cancelled,
-        decisionReason: why,
-        clearRescheduleProposal: true,
-      ),
+    _moveRequest(
+      request,
+      PickupRequestStatus.cancelled,
+      (r) => r.copyWith(decisionReason: why, clearRescheduleProposal: true),
     );
     _syncDonationStatus(donation.id);
     final after = donationRepository.getById(donation.id)!;
@@ -1573,7 +1902,9 @@ class DonorState extends ChangeNotifier {
           '${byDonor ? 'donor' : request.ngoName} '
           '(${_quantityText(request.requestedQuantity)} ${donation.unit} released).',
       fromStatus: donation.status.label,
-      toStatus: partialStageLabel(after) ?? after.status.label,
+      toStatus: after.status.label,
+      requestFrom: request.status,
+      requestTo: PickupRequestStatus.cancelled,
       reason: why,
     );
     _notify(
@@ -1653,7 +1984,13 @@ class DonorState extends ChangeNotifier {
       donationId: donation.id,
       donationName: donation.foodName,
       eventType: 'rescheduleProposed',
-      description: '${user.name} proposed a new pickup time.',
+      description:
+          '${user.name} proposed a new pickup time '
+          '(${_timeText(request.confirmedPickupTime)} → ${_timeText(newTime)}).',
+      fromStatus: donation.status.label,
+      toStatus: donation.status.label,
+      requestFrom: request.status,
+      requestTo: request.status,
       reason: why,
     );
     _notify(
@@ -1698,10 +2035,30 @@ class DonorState extends ChangeNotifier {
       );
     }
     if (accept) _validatePickupTime(proposal.proposedTime, donation);
-    final updated = request.copyWith(
-      confirmedPickupTime: accept ? proposal.proposedTime : null,
-      clearRescheduleProposal: true,
-    );
+    // Declining clears only the proposal; the previously confirmed time
+    // (which may be null if none was confirmed yet) stays as it was.
+    final previousTime = request.confirmedPickupTime;
+    // Accepting a new time after a no-show reschedules it (§6.2 No-show →
+    // Scheduled). Declining changes nothing but the proposal.
+    final rescheduled =
+        accept &&
+        request.status == PickupRequestStatus.noShow &&
+        request.pickupInstructions.trim().isNotEmpty;
+    final updated = accept
+        ? _moveRequest(
+            request,
+            rescheduled ? PickupRequestStatus.scheduled : request.status,
+            (r) => r.copyWith(
+              confirmedPickupTime: proposal.proposedTime,
+              clearRescheduleProposal: true,
+            ),
+          )
+        : _moveRequest(
+            request,
+            request.status,
+            (r) => r.copyWith(clearRescheduleProposal: true),
+          );
+    assert(accept || updated.confirmedPickupTime == previousTime);
     requestRepository.update(updated);
     final user = currentDonor!;
     _addHistory(
@@ -1710,8 +2067,17 @@ class DonorState extends ChangeNotifier {
       donationName: donation.foodName,
       eventType: accept ? 'rescheduleAccepted' : 'rescheduleDeclined',
       description: accept
-          ? '${user.name} accepted the new pickup time.'
-          : '${user.name} declined the new pickup time.',
+          ? '${user.name} accepted the new pickup time '
+                '(${_timeText(previousTime)} → ${_timeText(proposal.proposedTime)}).'
+          : '${user.name} declined the new pickup time '
+                '${_timeText(proposal.proposedTime)}; the pickup stays at '
+                '${_timeText(previousTime)}.',
+      // FR-39: the request keeps its status (or a no-show is
+      // rescheduled); the pickup time change is recorded above.
+      fromStatus: donation.status.label,
+      toStatus: donation.status.label,
+      requestFrom: request.status,
+      requestTo: updated.status,
       reason: why,
     );
     _notify(
@@ -1741,7 +2107,11 @@ class DonorState extends ChangeNotifier {
     }
     final who = _participant(request);
     final donation = _requireCoordinatable(request, who.donation);
-    if (!request.isPickupConfirmed) {
+    if (request.status == PickupRequestStatus.noShow) {
+      throw StateError('A no-show has already been reported for this pickup.');
+    }
+    if (request.status != PickupRequestStatus.scheduled ||
+        !request.isPickupConfirmed) {
       throw StateError(
         'A no-show can only be reported for a scheduled pickup.',
       );
@@ -1761,23 +2131,28 @@ class DonorState extends ChangeNotifier {
       );
     }
     final user = currentDonor!;
-    final updated = request.copyWith(
-      noShowReport: NoShowReport(
-        reportedByRole: who.role,
-        reportedById: user.id,
-        reportedAt: DateTime.now(),
-        notes: text,
+    final updated = _moveRequest(
+      request,
+      PickupRequestStatus.noShow,
+      (r) => r.copyWith(
+        noShowReport: NoShowReport(
+          reportedByRole: who.role,
+          reportedById: user.id,
+          reportedAt: DateTime.now(),
+          notes: text,
+        ),
       ),
     );
-    requestRepository.update(updated);
     _addHistory(
       requestId: request.id,
       donationId: donation.id,
       donationName: donation.foodName,
       eventType: 'noShowReported',
       description: 'No-show reported by ${user.name}.',
-      fromStatus: 'Scheduled',
-      toStatus: 'No-show',
+      fromStatus: donation.status.label,
+      toStatus: donation.status.label,
+      requestFrom: PickupRequestStatus.scheduled,
+      requestTo: PickupRequestStatus.noShow,
       reason: text,
     );
     _notify(
@@ -1918,17 +2293,28 @@ class DonorState extends ChangeNotifier {
       case PickupRequestStatus.rejected:
         return NgoRequestStage.rejected;
       case PickupRequestStatus.cancelled:
-        return request.isExpiredRequest
-            ? NgoRequestStage.expired
+        return request.isRefusedAtCollection
+            ? NgoRequestStage.notCollected
             : NgoRequestStage.cancelled;
+      case PickupRequestStatus.expired:
+        return NgoRequestStage.expired;
+      case PickupRequestStatus.scheduled:
+        return NgoRequestStage.scheduled;
+      case PickupRequestStatus.collected:
+        return NgoRequestStage.collected;
+      case PickupRequestStatus.delivered:
+        return NgoRequestStage.delivered;
+      case PickupRequestStatus.noShow:
+        return NgoRequestStage.noShow;
+      case PickupRequestStatus.disputed:
+        return NgoRequestStage.disputed;
       case PickupRequestStatus.approved:
-        if (request.isRefusedAtCollection) return NgoRequestStage.notCollected;
+        // Older records: collection taken from the donation.
         final donation = donationRepository.getById(request.donationId);
-        if (donation == null) return NgoRequestStage.approved;
-        if (isAllocationDelivered(request, donation)) {
+        if (donation != null && isAllocationDelivered(request, donation)) {
           return NgoRequestStage.delivered;
         }
-        if (isAllocationCollected(request, donation)) {
+        if (donation != null && isAllocationCollected(request, donation)) {
           return NgoRequestStage.collected;
         }
         return NgoRequestStage.approved;
@@ -1942,7 +2328,7 @@ class DonorState extends ChangeNotifier {
     for (final r in myNgoRequests) {
       if (r.donationId == donationId &&
           (r.status == PickupRequestStatus.pending ||
-              r.status == PickupRequestStatus.approved)) {
+              r.status.holdsAllocation)) {
         return r;
       }
     }
@@ -1953,7 +2339,12 @@ class DonorState extends ChangeNotifier {
       myNgoRequests.where((r) => requestStage(r) == stage).length;
 
   int get ngoPendingCount => _ngoStageCount(NgoRequestStage.pending);
-  int get ngoApprovedCount => _ngoStageCount(NgoRequestStage.approved);
+
+  /// Approved pickups not yet collected: Approved, Scheduled or No-show.
+  int get ngoApprovedCount =>
+      _ngoStageCount(NgoRequestStage.approved) +
+      _ngoStageCount(NgoRequestStage.scheduled) +
+      _ngoStageCount(NgoRequestStage.noShow);
   int get ngoCollectedCount => _ngoStageCount(NgoRequestStage.collected);
   int get ngoDeliveredCount => _ngoStageCount(NgoRequestStage.delivered);
   int get ngoRejectedCount => _ngoStageCount(NgoRequestStage.rejected);
@@ -2026,7 +2417,7 @@ class DonorState extends ChangeNotifier {
           (r) =>
               r.donationId == donationId &&
               (r.status == PickupRequestStatus.pending ||
-                  r.status == PickupRequestStatus.approved),
+                  r.status.holdsAllocation),
         );
     if (alreadyRequested) {
       throw StateError('You have already requested this donation.');
@@ -2077,14 +2468,8 @@ class DonorState extends ChangeNotifier {
       message: note.isEmpty ? 'Pickup requested by ${ngo.name}.' : note,
     );
     requestRepository.create(request);
-    if (donation.status == DonationStatus.available) {
-      donationRepository.update(
-        donation.copyWith(
-          status: DonationStatus.requested,
-          updatedAt: DateTime.now(),
-        ),
-      );
-    }
+    // BR-09: a pending request holds no quantity, so the listing status
+    // does not change (DEC-12 removed the prototype "Requested" status).
     _addHistory(
       requestId: request.id,
       donationId: donation.id,
@@ -2092,9 +2477,8 @@ class DonorState extends ChangeNotifier {
       eventType: 'requestReceived',
       description: 'Pickup request received from ${ngo.name}.',
       fromStatus: donation.status.label,
-      toStatus: donation.status == DonationStatus.available
-          ? DonationStatus.requested.label
-          : donation.status.label,
+      toStatus: donation.status.label,
+      requestTo: PickupRequestStatus.pending,
     );
     _notify(
       recipientId: donation.donorId,
@@ -2109,6 +2493,36 @@ class DonorState extends ChangeNotifier {
     notifyListeners();
     return request;
   }
+
+  /// Human-readable "field previous → new" list for a donation edit
+  /// (SRS FR-39). Private notes are summarised, not copied.
+  static List<String> _donationChanges(DonationModel a, DonationModel b) {
+    String qty(DonationModel d) => '${_quantityText(d.quantity)} ${d.unit}';
+    String window(DonationModel d) =>
+        '${DonorFormat.dateTime(d.pickupStart)} – '
+        '${DonorFormat.dateTime(d.pickupEnd)}';
+    return [
+      if (a.foodName != b.foodName) 'name "${a.foodName}" → "${b.foodName}"',
+      if (a.category != b.category) 'category ${a.category} → ${b.category}',
+      if (a.quantity != b.quantity || a.unit != b.unit)
+        'quantity ${qty(a)} → ${qty(b)}',
+      if (a.divisible != b.divisible)
+        b.divisible ? 'now divisible' : 'no longer divisible',
+      if (a.safeUseDeadline != b.safeUseDeadline)
+        'safe-use deadline ${DonorFormat.dateTime(a.safeUseDeadline)} → '
+            '${DonorFormat.dateTime(b.safeUseDeadline)}',
+      if (a.pickupStart != b.pickupStart || a.pickupEnd != b.pickupEnd)
+        'pickup window ${window(a)} → ${window(b)}',
+      if (a.pickupArea != b.pickupArea)
+        'pickup area "${a.pickupArea}" → "${b.pickupArea}"',
+      if (a.notes != b.notes) 'notes changed',
+      if (a.foodInfo != b.foodInfo) 'food information changed',
+    ];
+  }
+
+  /// Pickup time for history text, or "not set" when none is confirmed.
+  static String _timeText(DateTime? time) =>
+      time == null ? 'not set' : DonorFormat.dateTime(time);
 
   static String _quantityText(double value) => value == value.truncateToDouble()
       ? value.toInt().toString()
@@ -2126,20 +2540,31 @@ class DonorState extends ChangeNotifier {
       );
     }
     final why = _requireReason(reason);
-    requestRepository.update(
-      request.copyWith(
-        status: PickupRequestStatus.cancelled,
-        decisionReason: why,
-      ),
+    _moveRequest(
+      request,
+      PickupRequestStatus.cancelled,
+      (r) => r.copyWith(decisionReason: why),
     );
     final donation = donationRepository.getById(request.donationId);
     if (donation != null) _syncDonationStatus(donation.id);
+    final after = donation == null
+        ? null
+        : donationRepository.getById(donation.id);
+    final listingChange =
+        donation != null && after != null && donation.status != after.status
+        ? ' Listing ${donation.status.label} → ${after.status.label}.'
+        : '';
     _addHistory(
       requestId: request.id,
       donationId: request.donationId,
       donationName: request.donationName,
       eventType: 'requestCancelled',
-      description: 'Pickup request cancelled by ${ngo.name}.',
+      description: 'Pickup request cancelled by ${ngo.name}.$listingChange',
+      // FR-39: the request itself moves Pending → Cancelled (§6.2).
+      fromStatus: donation?.status.label ?? '',
+      toStatus: after?.status.label ?? '',
+      requestFrom: PickupRequestStatus.pending,
+      requestTo: PickupRequestStatus.cancelled,
       reason: why,
     );
     if (donation != null) {
@@ -2157,37 +2582,115 @@ class DonorState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The donor confirms the handover in the app when the pickup code
+  /// cannot be used (SRS FR-44 fallback, decision DEC-03). A reason is
+  /// required. The NGO then records the collected quantity without the
+  /// code. Allowed once, for a scheduled pickup.
+  PickupRequestModel confirmHandoverWithoutCode(
+    String requestId, {
+    required String reason,
+  }) {
+    _expireDue();
+    final loaded = _requireOwnApproved(requestId, 'confirm the handover for');
+    final request = loaded.request;
+    final donation = loaded.donation;
+    if (request.status != PickupRequestStatus.scheduled) {
+      throw StateError('Confirm the pickup time before the handover.');
+    }
+    if (request.handover != null) {
+      throw StateError('The handover has already been confirmed.');
+    }
+    final why = _requireReason(reason);
+    final donor = currentDonor!;
+    final updated = _moveRequest(
+      request,
+      request.status,
+      (r) => r.copyWith(
+        handover: HandoverConfirmation(
+          method: HandoverMethod.donorConfirmed,
+          confirmedAt: DateTime.now(),
+          confirmedById: donor.id,
+          reason: why,
+        ),
+      ),
+    );
+    _addHistory(
+      requestId: request.id,
+      donationId: donation.id,
+      donationName: donation.foodName,
+      eventType: 'handoverConfirmed',
+      description:
+          'Donor confirmed the handover to ${request.ngoName} without the '
+          'pickup code.',
+      fromStatus: donation.status.label,
+      toStatus: donation.status.label,
+      requestFrom: request.status,
+      requestTo: request.status,
+      reason: why,
+    );
+    _notify(
+      recipientId: request.ngoId,
+      type: 'handoverConfirmed',
+      title: 'Handover confirmed',
+      body:
+          'The donor confirmed handing over “${donation.foodName}”. Record '
+          'the collected quantity to finish the collection.',
+      donationId: donation.id,
+      requestId: request.id,
+    );
+    notifyListeners();
+    return updated;
+  }
+
   /// The requesting NGO records collection of its allocation (SRS FR-43,
-  /// BR-12). [actualQuantity] defaults to the approved quantity and must
-  /// be between 0 and it. Food past its safe-use deadline must not be
-  /// collected. A non-divisible donation moves Reserved → Collected; a
-  /// divisible one becomes Collected once every allocation is collected
-  /// and nothing remains open.
+  /// FR-44, BR-12; decision DEC-03). The pickup must be Scheduled (§6.2:
+  /// Scheduled → Collected). The handover is confirmed either with the
+  /// donor's one-time [pickupCode] or by the donor's in-app fallback
+  /// confirmation. [actualQuantity] defaults to the approved quantity and
+  /// must be between 0 and it. Food past its safe-use deadline must not be
+  /// collected. Collection can be recorded once only.
   void markRequestCollected(
     String requestId, {
     double? actualQuantity,
     DateTime? collectedAt,
+    String? pickupCode,
   }) {
+    _expireDue();
     final ngo = _requireNgo();
     final request = _requireOwnRequest(ngo, requestId);
     if (request.isRefusedAtCollection) {
       throw StateError('This food was already recorded as not accepted.');
     }
-    if (request.status != PickupRequestStatus.approved) {
+    if (request.status == PickupRequestStatus.expired) {
       throw StateError(
-        'Only an approved request can be marked as collected. This request is ${request.status.label}.',
+        'This pickup closed at the safe-use deadline, so the food must not '
+        'be collected.',
       );
     }
     final donation = donationRepository.getById(request.donationId);
     if (donation == null) {
       throw StateError('The donation for this request was not found.');
     }
-    if (isAllocationCollected(request, donation)) {
+    if (request.status == PickupRequestStatus.collected ||
+        request.status == PickupRequestStatus.delivered ||
+        isAllocationCollected(request, donation)) {
       throw StateError('This donation has already been collected.');
     }
+    if (request.status == PickupRequestStatus.approved) {
+      throw StateError(
+        'The donor has not confirmed the pickup yet, so collection cannot '
+        'be recorded.',
+      );
+    }
+    if (request.status != PickupRequestStatus.scheduled) {
+      throw StateError(
+        'Only a scheduled pickup can be marked as collected. This request '
+        'is ${request.status.label}.',
+      );
+    }
     if (donation.status == DonationStatus.cancelled ||
-        donation.status == DonationStatus.removed ||
-        (!donation.divisible && donation.status != DonationStatus.reserved)) {
+        donation.status == DonationStatus.expired ||
+        donation.status == DonationStatus.underReview) {
       throw StateError(
         'This donation cannot be collected because it is ${donation.status.label}.',
       );
@@ -2216,10 +2719,63 @@ class DonorState extends ChangeNotifier {
         'Collection time cannot be before the request was made.',
       );
     }
-    requestRepository.update(
-      request.copyWith(
+    // DEC-03: the code, or the donor's fallback confirmation.
+    var handover = request.handover;
+    if (handover == null) {
+      if (request.isCodeLocked) {
+        throw StateError(
+          'Too many wrong pickup codes. Ask the donor to confirm the '
+          'handover in the app.',
+        );
+      }
+      final code = (pickupCode ?? '').trim();
+      if (code.isEmpty) {
+        throw ArgumentError(
+          'Enter the pickup code from the donor, or ask the donor to '
+          'confirm the handover in the app.',
+        );
+      }
+      if (code != request.pickupCode) {
+        final attempts = request.failedCodeAttempts + 1;
+        _moveRequest(
+          request,
+          request.status,
+          (r) => r.copyWith(failedCodeAttempts: attempts),
+        );
+        _addHistory(
+          requestId: request.id,
+          donationId: donation.id,
+          donationName: donation.foodName,
+          eventType: 'pickupCodeFailed',
+          description:
+              'A wrong pickup code was entered '
+              '($attempts of ${PickupRequestModel.maxCodeAttempts}).',
+          fromStatus: donation.status.label,
+          toStatus: donation.status.label,
+        );
+        notifyListeners();
+        final left = PickupRequestModel.maxCodeAttempts - attempts;
+        throw ArgumentError(
+          left > 0
+              ? 'That pickup code is not correct. $left '
+                    '${left == 1 ? 'attempt' : 'attempts'} left.'
+              : 'That pickup code is not correct. The code is now locked; '
+                    'ask the donor to confirm the handover in the app.',
+        );
+      }
+      handover = HandoverConfirmation(
+        method: HandoverMethod.pickupCode,
+        confirmedAt: when,
+        confirmedById: ngo.id,
+      );
+    }
+    _moveRequest(
+      request,
+      PickupRequestStatus.collected,
+      (r) => r.copyWith(
         collectedQuantity: quantity,
         collectedAt: when,
+        handover: handover,
         clearRescheduleProposal: true,
       ),
     );
@@ -2232,9 +2788,11 @@ class DonorState extends ChangeNotifier {
       eventType: 'donationCollected',
       description:
           'Collected by ${ngo.name} '
-          '(${_quantityText(quantity)} ${donation.unit}).',
-      fromStatus: partialStageLabel(donation) ?? donation.status.label,
-      toStatus: partialStageLabel(after) ?? after.status.label,
+          '(${_quantityText(quantity)} ${donation.unit}; ${handover.label.toLowerCase()}).',
+      fromStatus: donation.status.label,
+      toStatus: after.status.label,
+      requestFrom: PickupRequestStatus.scheduled,
+      requestTo: PickupRequestStatus.collected,
     );
     _notify(
       recipientId: donation.donorId,
@@ -2264,11 +2822,6 @@ class DonorState extends ChangeNotifier {
   }) {
     final ngo = _requireNgo();
     final request = _requireOwnRequest(ngo, requestId);
-    if (request.status != PickupRequestStatus.approved) {
-      throw StateError(
-        'Only an approved request can be marked as delivered. This request is ${request.status.label}.',
-      );
-    }
     final donation = donationRepository.getById(request.donationId);
     if (donation == null) {
       throw StateError('The donation for this request was not found.');
@@ -2276,11 +2829,21 @@ class DonorState extends ChangeNotifier {
     if (isAllocationDelivered(request, donation)) {
       throw StateError('This donation has already been delivered.');
     }
+    // FR-40, TC-13: Delivered only after Collected (§6.2).
     if (!isAllocationCollected(request, donation)) {
       throw StateError(
         'Mark the donation as collected before marking it as delivered.',
       );
     }
+    if (request.status == PickupRequestStatus.disputed) {
+      throw StateError(
+        'This pickup is disputed. Distribution can be recorded once an '
+        'administrator resolves the dispute.',
+      );
+    }
+    // Upper bound for distribution (BR-12: within [0, approved]). When
+    // the collected quantity was never recorded, the approved quantity is
+    // the only known bound; this does not claim that much was collected.
     final collected = request.collectedQuantity ?? request.requestedQuantity;
     final distributed = distributedQuantity ?? collected;
     if (!distributed.isFinite || distributed < 0 || distributed > collected) {
@@ -2327,9 +2890,18 @@ class DonorState extends ChangeNotifier {
     if (when.isBefore(collectedWhen.subtract(const Duration(minutes: 1)))) {
       throw ArgumentError('Distribution cannot be before collection.');
     }
-    requestRepository.update(
-      request.copyWith(
-        collectedQuantity: collected,
+    // Older records may still be Approved with collection taken from the
+    // donation; they move straight to Delivered through Collected.
+    final collectedRequest = request.status == PickupRequestStatus.approved
+        ? _moveRequest(
+            _moveRequest(request, PickupRequestStatus.scheduled),
+            PickupRequestStatus.collected,
+          )
+        : request;
+    _moveRequest(
+      collectedRequest,
+      PickupRequestStatus.delivered,
+      (r) => r.copyWith(
         collectedAt: collectedWhen,
         deliveredAt: when,
         distributedQuantity: distributed,
@@ -2347,8 +2919,10 @@ class DonorState extends ChangeNotifier {
       donationName: donation.foodName,
       eventType: 'donationDelivered',
       description: 'Delivered by ${ngo.name}.',
-      fromStatus: partialStageLabel(donation) ?? donation.status.label,
-      toStatus: partialStageLabel(after) ?? after.status.label,
+      fromStatus: donation.status.label,
+      toStatus: after.status.label,
+      requestFrom: collectedRequest.status,
+      requestTo: PickupRequestStatus.delivered,
       reason: text,
     );
     _notify(
@@ -2423,7 +2997,7 @@ class DonorState extends ChangeNotifier {
       .where(
         (d) =>
             d.status == DonationStatus.collected ||
-            d.status == DonationStatus.delivered,
+            d.status == DonationStatus.completed,
       )
       .length;
 
@@ -2456,6 +3030,10 @@ class DonorState extends ChangeNotifier {
 
   int donationCountByStatus(DonationStatus status) =>
       donationRepository.getAll().where((d) => d.status == status).length;
+
+  /// Listings removed by an administrator (stored as Cancelled, DEC-12).
+  int get removedDonationCount =>
+      donationRepository.getAll().where((d) => d.cancelledByAdmin).length;
 
   int requestCountByStatus(PickupRequestStatus status) =>
       requestRepository.getAll().where((r) => r.status == status).length;
@@ -2545,18 +3123,18 @@ class DonorState extends ChangeNotifier {
     if (donation == null) {
       throw StateError('Donation not found.');
     }
-    if (donation.status == DonationStatus.reserved ||
-        donation.status == DonationStatus.collected ||
-        donation.status == DonationStatus.delivered) {
+    if (donation.status == DonationStatus.cancelled) {
+      throw StateError(
+        donation.cancelledByAdmin
+            ? 'This listing has already been removed.'
+            : 'This listing has already been cancelled.',
+      );
+    }
+    if (donation.status != DonationStatus.available &&
+        donation.status != DonationStatus.underReview) {
       throw StateError(
         'This donation cannot be removed because it is ${donation.status.label}.',
       );
-    }
-    if (donation.status == DonationStatus.cancelled) {
-      throw StateError('This listing has already been cancelled.');
-    }
-    if (donation.status == DonationStatus.removed) {
-      throw StateError('This listing has already been removed.');
     }
     if (activeAllocations(donation.id).isNotEmpty) {
       throw StateError(
@@ -2564,19 +3142,23 @@ class DonorState extends ChangeNotifier {
       );
     }
     final why = _requireReason(reason);
-    donationRepository.update(
-      donation.copyWith(
-        status: DonationStatus.removed,
-        updatedAt: DateTime.now(),
-        underReview: false,
+    // DEC-12: removal is Cancelled by an administrator.
+    _setDonationStatus(
+      donation,
+      DonationStatus.cancelled,
+      (d) => d.copyWith(
         moderationReason: why,
+        cancelledByAdmin: true,
+        cancellationReason: why,
+        clearStatusBeforeReview: true,
       ),
     );
     for (final request in requestsFor(donationId)) {
       if (request.status == PickupRequestStatus.pending) {
-        requestRepository.update(
-          request.copyWith(
-            status: PickupRequestStatus.cancelled,
+        _moveRequest(
+          request,
+          PickupRequestStatus.cancelled,
+          (r) => r.copyWith(
             decisionReason: 'Listing removed by an administrator.',
           ),
         );
@@ -2596,9 +3178,9 @@ class DonorState extends ChangeNotifier {
       donationId: donation.id,
       donationName: donation.foodName,
       eventType: 'donationRemoved',
-      description: 'Donation removed by admin.',
-      fromStatus: donation.underReview ? 'Under review' : donation.status.label,
-      toStatus: DonationStatus.removed.label,
+      description: 'Donation removed by admin (cancelled by an administrator).',
+      fromStatus: donation.status.label,
+      toStatus: DonationStatus.cancelled.label,
       reason: why,
     );
     _notify(
@@ -2616,7 +3198,27 @@ class DonorState extends ChangeNotifier {
   /// Update the signed-in admin's own profile.
   UserModel updateAdminProfile({required String name, required String phone}) {
     _requireAdmin();
+    final before = currentDonor!;
     final updated = auth.updateProfile(name: name, phone: phone);
+    // FR-68: audited by the admin's stable ID. The phone number itself is
+    // not copied into the log (minimal personal data, NFR-03); only the
+    // fact that it changed.
+    final changes = <String>[
+      if (before.name != updated.name)
+        'name "${before.name}" → "${updated.name}"',
+      if (before.phone != updated.phone) 'phone number changed',
+    ];
+    if (changes.isNotEmpty) {
+      _addHistory(
+        donationId: '',
+        donationName: updated.name,
+        eventType: 'adminProfileUpdated',
+        description: 'Administrator profile updated: ${changes.join('; ')}.',
+        actorId: updated.id,
+        accountId: updated.id,
+        auditTarget: AuditTargetType.account,
+      );
+    }
     notifyListeners();
     return updated;
   }
@@ -2641,12 +3243,25 @@ class DonorState extends ChangeNotifier {
     if (password.length < 8) {
       throw ArgumentError('Password must be at least 8 characters.');
     }
+    // Phase C: the same field rules as public registration (FR-01).
+    void check(AccountField field, String? error) {
+      if (error != null) throw AccountFieldError(field, error);
+    }
+
+    check(
+      AccountField.name,
+      Validators.validateAccountName(fullName, label: 'full name'),
+    );
+    check(AccountField.email, Validators.validateEmail(email));
+    check(AccountField.phone, Validators.validatePhoneNumber(phone));
+    check(AccountField.password, Validators.validateNewPassword(password, 8));
     final cleanEmail = email.trim().toLowerCase();
     if (auth.users.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw StateError('An account with this email already exists.');
     }
     final admin = UserModel(
-      id: 'admin-${DateTime.now().millisecondsSinceEpoch}',
+      // _nextId adds a sequence number, so IDs never collide.
+      id: _nextId('admin'),
       name: fullName.trim(),
       email: cleanEmail,
       phone: phone.trim(),
@@ -2656,6 +3271,22 @@ class DonorState extends ChangeNotifier {
     // register() cannot create Admins, so the account is added
     // through the repository's addUser path (same user list).
     auth.addUser(admin);
+    // FR-68, BR-16: privileged account creation is audited with the
+    // creating admin's stable ID. No email, phone or password is logged.
+    final creator = currentDonor!;
+    _addHistory(
+      donationId: '',
+      donationName: admin.name,
+      eventType: 'adminAccountCreated',
+      description:
+          'Administrator account created for ${admin.name} by '
+          '${creator.name}.',
+      actorId: creator.id,
+      fromStatus: '',
+      toStatus: 'Active administrator',
+      accountId: admin.id,
+      auditTarget: AuditTargetType.account,
+    );
     notifyListeners();
   }
 }
@@ -2670,6 +3301,8 @@ class DonationQuantities {
     required this.collected,
     required this.availableToNgos,
     this.requested = 0,
+    this.unrecordedCollections = 0,
+    this.recordedCollections = 0,
   });
 
   final double total;
@@ -2677,8 +3310,23 @@ class DonationQuantities {
   /// Sum of pending requests. Pending requests hold no quantity (BR-09).
   final double requested;
   final double reserved;
+
+  /// Sum of recorded collected quantities only (SRS FR-43).
   final double collected;
   final double availableToNgos;
+
+  /// Collected allocations whose quantity was never recorded. Their
+  /// quantity is unknown, so it is not added to [collected].
+  final int unrecordedCollections;
+
+  /// Collected allocations with a recorded quantity (0 included).
+  final int recordedCollections;
+
+  /// The collected amount is entirely unknown: something was collected
+  /// but no quantity was ever recorded. UIs show "Not recorded" instead
+  /// of [collected] (which is 0). A recorded 0 is not unknown.
+  bool get collectedUnknown =>
+      unrecordedCollections > 0 && recordedCollections == 0;
 }
 
 /// Pickup-availability filter for NGO browsing (SRS FR-27).

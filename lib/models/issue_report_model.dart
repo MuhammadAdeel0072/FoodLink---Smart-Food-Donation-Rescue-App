@@ -76,6 +76,7 @@ class IssueReportModel {
     this.decidedAt,
     this.decidedBy = '',
     this.events = const <IssueEvent>[],
+    this.opensDispute = false,
   });
 
   final String id;
@@ -102,6 +103,26 @@ class IssueReportModel {
 
   /// Administrator notes and status changes, oldest first.
   final List<IssueEvent> events;
+
+  /// True when this report put its pickup into the §6.2 "Disputed"
+  /// status (or joined a dispute that was already open). The report and
+  /// the dispute keep separate lifecycles: the report goes Submitted → In
+  /// review → Resolved / Dismissed; the pickup goes Disputed → back to
+  /// its previous status, or Cancelled, only when an administrator
+  /// closes the report (FR-61, §6.4).
+  final bool opensDispute;
+
+  /// Short reference shown to the reporter and administrators, unique
+  /// within this app run (the ID's sequence number).
+  String get reference {
+    final seq = id.split('-').last;
+    return 'RPT-${seq.padLeft(4, '0')}';
+  }
+
+  /// Status changes only — what the reporter may see. Administrator
+  /// notes stay internal to the review.
+  List<IssueEvent> get statusTimeline =>
+      events.where((e) => e.isStatusChange).toList();
 
   /// What the reporter sees.
   String get statusLabel {
@@ -140,6 +161,7 @@ class IssueReportModel {
       decidedAt: decidedAt ?? this.decidedAt,
       decidedBy: decidedBy ?? this.decidedBy,
       events: events ?? this.events,
+      opensDispute: opensDispute,
     );
   }
 
@@ -156,6 +178,7 @@ class IssueReportModel {
       'status': status.name,
       'resolution': resolution,
       'decidedAt': decidedAt?.millisecondsSinceEpoch,
+      'opensDispute': opensDispute,
     };
   }
 }

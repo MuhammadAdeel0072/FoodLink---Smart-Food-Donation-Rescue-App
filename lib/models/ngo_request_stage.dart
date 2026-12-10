@@ -3,16 +3,13 @@ import 'package:flutter/material.dart';
 /// Where an NGO's pickup request stands in the full rescue workflow
 /// (SRS FR-15 – FR-18).
 ///
-/// [PickupRequestStatus] only covers the donor's decision (Pending /
-/// Approved / Rejected / Cancelled). Collection and delivery are
-/// recorded on the donation ([DonationStatus.collected] /
-/// [DonationStatus.delivered]), so an approved request's stage is
-/// derived from its donation — see `DonorState.requestStage`. This
-/// keeps one source of truth and leaves the request enum (used by the
-/// Donor and Admin modules) unchanged.
+/// Since decision DEC-12 the stage follows the stored §6.2 request status
+/// (see `DonorState.requestStage`); it adds "Not collected" for a pickup
+/// refused at collection (FR-49), which is stored as Cancelled.
 enum NgoRequestStage {
   pending,
   approved,
+  scheduled,
   collected,
   delivered,
   rejected,
@@ -24,6 +21,12 @@ enum NgoRequestStage {
 
   /// The NGO refused the food at collection (SRS FR-49).
   notCollected,
+
+  /// §6.2 No-show: the scheduled pickup was missed and reported.
+  noShow,
+
+  /// §6.2 Disputed: an unresolved transaction issue is open.
+  disputed,
 }
 
 extension NgoRequestStageX on NgoRequestStage {
@@ -33,6 +36,12 @@ extension NgoRequestStageX on NgoRequestStage {
         return 'Pending';
       case NgoRequestStage.approved:
         return 'Approved';
+      case NgoRequestStage.scheduled:
+        return 'Scheduled';
+      case NgoRequestStage.noShow:
+        return 'No-show';
+      case NgoRequestStage.disputed:
+        return 'Disputed';
       case NgoRequestStage.collected:
         return 'Collected';
       case NgoRequestStage.delivered:
@@ -54,7 +63,11 @@ extension NgoRequestStageX on NgoRequestStage {
       case NgoRequestStage.pending:
         return const Color(0xFF8A6D00);
       case NgoRequestStage.approved:
+      case NgoRequestStage.scheduled:
         return const Color(0xFF16845B);
+      case NgoRequestStage.noShow:
+      case NgoRequestStage.disputed:
+        return const Color(0xFFB45309);
       case NgoRequestStage.collected:
         return const Color(0xFF6D28D9);
       case NgoRequestStage.delivered:
@@ -75,6 +88,12 @@ extension NgoRequestStageX on NgoRequestStage {
         return Icons.hourglass_top;
       case NgoRequestStage.approved:
         return Icons.check_circle_outline;
+      case NgoRequestStage.scheduled:
+        return Icons.event_available_outlined;
+      case NgoRequestStage.noShow:
+        return Icons.event_busy_outlined;
+      case NgoRequestStage.disputed:
+        return Icons.report_gmailerrorred;
       case NgoRequestStage.collected:
         return Icons.local_shipping_outlined;
       case NgoRequestStage.delivered:
@@ -90,11 +109,15 @@ extension NgoRequestStageX on NgoRequestStage {
     }
   }
 
-  /// Still in progress: pending, approved or collected.
+  /// Still in progress: pending, approved, scheduled, collected, no-show
+  /// or disputed (a dispute stays visible until resolved, §6.4).
   bool get isActive =>
       this == NgoRequestStage.pending ||
       this == NgoRequestStage.approved ||
-      this == NgoRequestStage.collected;
+      this == NgoRequestStage.scheduled ||
+      this == NgoRequestStage.collected ||
+      this == NgoRequestStage.noShow ||
+      this == NgoRequestStage.disputed;
 
   /// Final: delivered, rejected, cancelled, expired or not collected.
   bool get isFinal => !isActive;

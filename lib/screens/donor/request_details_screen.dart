@@ -4,6 +4,8 @@ import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/pickup_request_model.dart';
+import '../../core/strings/issue_strings.dart';
+import '../issues/issue_report_screens.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_cards.dart';
 import '../../widgets/donor/donor_components.dart';
@@ -55,7 +57,18 @@ class RequestDetailsScreen extends StatelessWidget {
           final theme = Theme.of(context).textTheme;
 
           return Scaffold(
-            appBar: AppBar(title: const Text('Request Details')),
+            appBar: AppBar(
+              title: const Text('Request Details'),
+              actions: [
+                // FR-60: report a problem with this pickup.
+                IconButton(
+                  tooltip: IssueStrings.reportIssue,
+                  icon: const Icon(Icons.flag_outlined),
+                  onPressed: () =>
+                      openReportIssue(context, state, requestId: request.id),
+                ),
+              ],
+            ),
             bottomNavigationBar: pending
                 ? DonorBottomBar(
                     child: Row(
@@ -102,11 +115,12 @@ class RequestDetailsScreen extends StatelessWidget {
                     const DonorNotice(
                       tone: DonorTone.warning,
                       icon: Icons.report_gmailerrorred,
-                      title: 'Disputed',
+                      title: 'Pickup disputed',
                       message:
-                          'An issue report about this pickup is open. It '
-                          'stays visible to you, the NGO and administrators '
-                          'until an administrator resolves it.',
+                          'An issue was reported about this pickup. It stays '
+                          'visible to you, the NGO and administrators until '
+                          'an administrator resolves it. Pickup actions are '
+                          'paused until then.',
                     ),
                     const SizedBox(height: DonorSpace.lg),
                   ],
@@ -160,8 +174,7 @@ class RequestDetailsScreen extends StatelessWidget {
                       message: request.decisionReason,
                     ),
                   ],
-                  if (request.status == PickupRequestStatus.approved &&
-                      donation != null) ...[
+                  if (request.status.holdsAllocation && donation != null) ...[
                     const SizedBox(height: DonorSpace.xxl),
                     const DonorSectionHeader(
                       title: DonorStrings.pickupSectionTitle,

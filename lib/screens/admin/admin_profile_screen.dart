@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/donor_theme.dart';
+import '../../core/utils/validators.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/confirm_dialog.dart';
@@ -174,18 +175,19 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
                           decoration: const InputDecoration(
                             labelText: 'Full name',
                           ),
-                          validator: (value) {
-                            if (value == null || value.trim().isEmpty) {
-                              return 'Please enter your full name.';
-                            }
-                            return null;
-                          },
+                          validator: (value) => Validators.validateAccountName(
+                            value,
+                            label: 'full name',
+                          ),
                         ),
                         const SizedBox(height: DonorSpace.md),
                         TextFormField(
                           controller: _phoneController,
-                          decoration: const InputDecoration(labelText: 'Phone'),
+                          decoration: const InputDecoration(
+                            labelText: 'Phone (optional)',
+                          ),
                           keyboardType: TextInputType.phone,
+                          validator: Validators.validateOptionalPhone,
                         ),
                       ],
                     ),

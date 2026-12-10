@@ -89,22 +89,12 @@ class AdminRequestDetailsScreen extends StatelessWidget {
                                       spacing: 6,
                                       runSpacing: 6,
                                       children: [
+                                        // DEC-12: Disputed is the stored
+                                        // status, shown by this chip.
                                         DonorStatusChip.request(
                                           request.status,
                                           dense: true,
                                         ),
-                                        if (state.isDisputed(request))
-                                          const DonorStatusChip(
-                                            dense: true,
-                                            style: DonorStatusStyle(
-                                              label: 'Disputed',
-                                              foreground: DonorColors.danger,
-                                              background:
-                                                  DonorColors.dangerSoft,
-                                              icon: Icons.report_gmailerrorred,
-                                              description: '',
-                                            ),
-                                          ),
                                       ],
                                     ),
                                   ],

@@ -38,10 +38,20 @@ class NgoStrings {
   }
 
   static const String documentsPrototypeNote =
-      'Prototype: documents are only listed here, not uploaded. Secure '
+      'Prototype: documents stay private on this device and are shown only '
+      'to you and FoodLink administrators. They are not uploaded; secure '
       'private upload arrives with Firebase Storage.';
-  static const String documentNotUploaded = 'Selected · not uploaded';
+  static const String documentNotUploaded = 'Stored on this device';
   static const String addDocument = 'Add document';
+  static String documentRules(String types, String size, int count) =>
+      '$types · up to $size each · registration certificate required · up '
+      'to $count files';
+  static const String documentTypeLabel = 'Document type';
+  static const String documentNoFile =
+      'No file attached — remove it and choose the file again.';
+  static const String noDocuments = 'No documents attached yet.';
+  static const String certificateMissing =
+      'Attach the registration certificate.';
   static const String saveDraft = 'Save draft';
   static const String draftSaved = 'Verification draft saved.';
   static const String submitVerification = 'Submit for review';
@@ -106,12 +116,27 @@ class NgoStrings {
   static const String noShowNotes = 'What happened? (optional)';
   static const String noShowReported = 'No-show reported.';
 
-  // Collection (FR-43, FR-44 fallback, FR-49)
+  // Collection (FR-43, FR-44, FR-49; decision DEC-03)
   static const String collectionTitle = 'Record collection';
   static const String collectionConfirmNote =
-      'Confirmation (no pickup code in this release, DEC-03): the donor '
-      'confirmed the pickup, and you record the collection here. The donor '
-      'sees it immediately.';
+      'Ask the donor for the 6-digit pickup code at the handover and enter '
+      'it here. The donor sees the collection immediately.';
+  static const String pickupCodeLabel = 'Pickup code from the donor';
+  static const String pickupCodeHelper = '6 digits, shown in the donor\'s app';
+  static const String pickupCodeMissing = 'Enter the 6-digit pickup code.';
+  static const String handoverConfirmedNote =
+      'The donor confirmed the handover in the app, so no pickup code is '
+      'needed. Record the quantity you collected.';
+  static const String codeLockedNote =
+      'Too many wrong pickup codes. Ask the donor to confirm the handover '
+      'in their app, then record the collection.';
+  static const String cancelCutoffPassed =
+      'The scheduled time has passed, so this pickup can no longer be '
+      'cancelled. Record the collection or report a no-show.';
+  static const String notScheduledTitle = 'Pickup not scheduled yet';
+  static const String notScheduledMessage =
+      'Collection can be recorded once the donor confirms the pickup time '
+      'and instructions.';
   static const String collectedQuantityLabel = 'Quantity collected';
   static const String collectedAtLabel = 'Collection time';
   static const String refuseAction = 'Food not acceptable?';

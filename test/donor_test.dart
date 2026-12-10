@@ -177,9 +177,10 @@ void main() {
   group('Edit and cancel with status restrictions (FR-15)', () {
     test('an available donation can be edited', () {
       final state = freshState();
-      final donation = state.myDonations.firstWhere(
-        (d) => d.status == DonationStatus.available,
-      );
+      // don-2 (Fresh Bread). don-1 is also Available since DEC-12 (pending
+      // requests hold nothing), so the listing is named explicitly.
+      final donation = state.myDonations.firstWhere((d) => d.id == 'don-2');
+      expect(donation.status, DonationStatus.available);
       final now = DateTime.now();
       final updated = state.updateDonation(
         donation,
@@ -228,7 +229,14 @@ void main() {
     test('cancelling an available donation cancels its pending requests', () {
       final state = freshState();
       final donation = state.myDonations.firstWhere((d) => d.id == 'don-1');
-      expect(donation.status, DonationStatus.requested);
+      // BR-09: pending requests hold no quantity, so it stays Available.
+      expect(donation.status, DonationStatus.available);
+      expect(
+        state
+            .requestsFor(donation.id)
+            .where((r) => r.status == PickupRequestStatus.pending),
+        isNotEmpty,
+      );
       state.cancelDonation(donation.id, reason: 'Food no longer available');
       final cancelled = state.donationRepository.getById('don-1')!;
       expect(cancelled.status, DonationStatus.cancelled);
@@ -267,7 +275,7 @@ void main() {
         final state = freshState();
         state.rejectRequest('req-1');
         var donation = state.donationRepository.getById('don-1')!;
-        expect(donation.status, DonationStatus.requested);
+        expect(donation.status, DonationStatus.available);
         state.rejectRequest('req-2');
         donation = state.donationRepository.getById('don-1')!;
         expect(donation.status, DonationStatus.available);
@@ -325,7 +333,8 @@ void main() {
     test('seeded dashboard counts match the sample data', () {
       final state = freshState();
       expect(state.totalDonations, 5);
-      expect(state.availableCount, 1);
+      // don-1 and don-2: pending requests hold no quantity (BR-09, DEC-12).
+      expect(state.availableCount, 2);
       expect(state.pendingRequestCount, 2);
       expect(state.completedCount, 1);
     });

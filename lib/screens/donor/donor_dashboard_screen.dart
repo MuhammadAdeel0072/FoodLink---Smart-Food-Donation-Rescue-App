@@ -34,9 +34,11 @@ class DonorDashboardScreen extends StatelessWidget {
 
   static const _activeStatuses = {
     DonationStatus.available,
-    DonationStatus.requested,
+    DonationStatus.partiallyReserved,
     DonationStatus.reserved,
+    DonationStatus.partiallyCollected,
     DonationStatus.collected,
+    DonationStatus.underReview,
   };
 
   void _open(BuildContext context, Widget screen) {

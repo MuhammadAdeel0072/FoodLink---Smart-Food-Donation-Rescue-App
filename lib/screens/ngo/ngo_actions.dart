@@ -302,6 +302,11 @@ List<Widget> ngoRequestActionButtons(
         ),
       ];
     case NgoRequestStage.approved:
+    case NgoRequestStage.noShow:
+    case NgoRequestStage.disputed:
+      // Collection needs a scheduled pickup (§6.2 Scheduled → Collected).
+      return const <Widget>[];
+    case NgoRequestStage.scheduled:
       return [
         FilledButton.icon(
           icon: const Icon(Icons.inventory_outlined, size: 18),

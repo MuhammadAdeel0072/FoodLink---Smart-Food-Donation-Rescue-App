@@ -4,7 +4,10 @@ import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/donation_model.dart';
+import '../../core/strings/issue_strings.dart';
+import '../issues/issue_report_screens.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/donor/attachment_widgets.dart';
 import '../../widgets/donor/donor_cards.dart';
 import '../../widgets/donor/donor_components.dart';
 import 'approved_pickup_card.dart';
@@ -57,13 +60,25 @@ class DonationDetailsScreen extends StatelessWidget {
               .toList();
           final closedOut =
               donation.status == DonationStatus.cancelled ||
-              donation.status == DonationStatus.removed;
+              donation.status == DonationStatus.expired ||
+              donation.status == DonationStatus.draft;
           final allocations = state.activeAllocations(donation.id);
           final quantities = state.quantitiesFor(donation);
           final info = donation.foodInfo;
 
           return Scaffold(
-            appBar: AppBar(title: const Text('Donation Details')),
+            appBar: AppBar(
+              title: const Text('Donation Details'),
+              actions: [
+                // FR-60: report a problem with this listing.
+                IconButton(
+                  tooltip: IssueStrings.reportIssue,
+                  icon: const Icon(Icons.flag_outlined),
+                  onPressed: () =>
+                      openReportIssue(context, state, donationId: donation.id),
+                ),
+              ],
+            ),
             bottomNavigationBar: editable
                 ? DonorBottomBar(
                     child: Row(
@@ -101,10 +116,7 @@ class DonationDetailsScreen extends StatelessWidget {
                   DonorSpace.xxxl,
                 ),
                 children: [
-                  _Summary(
-                    donation: donation,
-                    partialStage: state.partialStageLabel(donation),
-                  ),
+                  _Summary(donation: donation),
                   const SizedBox(height: DonorSpace.lg),
                   if (donation.isExpired)
                     Padding(
@@ -119,7 +131,18 @@ class DonationDetailsScreen extends StatelessWidget {
                                   'be approved for pickup.',
                       ),
                     ),
-                  if (closedOut)
+                  if (donation.status == DonationStatus.draft)
+                    DonorNotice(
+                      tone: DonorTone.info,
+                      icon: Icons.edit_note_outlined,
+                      title: DonorStrings.draftNoticeTitle,
+                      message: DonorStrings.draftNoticeMessage,
+                      actionLabel: DonorStrings.publishDraft,
+                      onAction: () => publishDraft(context, state, donation.id),
+                    )
+                  else if (donation.status == DonationStatus.expired)
+                    const SizedBox.shrink()
+                  else if (closedOut)
                     DonorNotice(
                       tone: donation.status == DonationStatus.cancelled
                           ? DonorTone.danger
@@ -171,6 +194,12 @@ class DonationDetailsScreen extends StatelessWidget {
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: DonorStrings.quantitiesTitle),
                   _QuantitiesCard(quantities: quantities, unit: donation.unit),
+                  const SizedBox(height: DonorSpace.xxl),
+                  const DonorSectionHeader(title: DonorStrings.photosTitle),
+                  DonorCard(
+                    shadow: false,
+                    child: DonationPhotoStrip(photos: donation.photos),
+                  ),
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: 'Details'),
                   DonorCard(
@@ -357,12 +386,9 @@ class DonationDetailsScreen extends StatelessWidget {
 }
 
 class _Summary extends StatelessWidget {
-  const _Summary({required this.donation, this.partialStage});
+  const _Summary({required this.donation});
 
   final DonationModel donation;
-
-  /// "Partially reserved" / "Partially collected" for divisible donations.
-  final String? partialStage;
 
   @override
   Widget build(BuildContext context) {
@@ -382,23 +408,9 @@ class _Summary extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        DonorStatusChip.donation(donation.status),
-                        if (partialStage != null)
-                          DonorStatusChip(
-                            style: DonorStatusStyle(
-                              label: partialStage!,
-                              foreground: DonorColors.accentInk,
-                              background: DonorColors.accentSoft,
-                              icon: Icons.pie_chart_outline_rounded,
-                              description: '',
-                            ),
-                          ),
-                      ],
-                    ),
+                    // DEC-12: partial stages are stored statuses, so the
+                    // one chip shows them.
+                    DonorStatusChip.donation(donation.status),
                     const SizedBox(height: 8),
                     Text(donation.foodName, style: theme.headlineSmall),
                     const SizedBox(height: 4),
@@ -463,20 +475,32 @@ class _QuantitiesCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    String q(double v) => DonorFormat.quantity(v, unit);
     final tiles = [
-      (DonorStrings.quantityTotal, quantities.total, DonorColors.ink),
+      (DonorStrings.quantityTotal, q(quantities.total), DonorColors.ink),
       (
         DonorStrings.quantityOpen,
-        quantities.availableToNgos,
+        q(quantities.availableToNgos),
         DonorColors.primary,
       ),
       (
         DonorStrings.quantityReserved,
-        quantities.reserved,
+        q(quantities.reserved),
         DonorColors.accentInk,
       ),
-      (DonorStrings.quantityCollected, quantities.collected, DonorColors.teal),
-      (DonorStrings.quantityRequested, quantities.requested, DonorColors.muted),
+      // FR-34/FR-43: an unknown amount is "Not recorded", never "0".
+      (
+        DonorStrings.quantityCollected,
+        quantities.collectedUnknown
+            ? DonorStrings.notRecorded
+            : q(quantities.collected),
+        DonorColors.teal,
+      ),
+      (
+        DonorStrings.quantityRequested,
+        q(quantities.requested),
+        DonorColors.muted,
+      ),
     ];
     return DonorCard(
       child: LayoutBuilder(
@@ -484,7 +508,7 @@ class _QuantitiesCard extends StatelessWidget {
           final columns = constraints.maxWidth < 320 ? 2 : 3;
           final width =
               (constraints.maxWidth - (columns - 1) * DonorSpace.sm) / columns;
-          return Wrap(
+          final grid = Wrap(
             spacing: DonorSpace.sm,
             runSpacing: DonorSpace.md,
             children: [
@@ -492,13 +516,13 @@ class _QuantitiesCard extends StatelessWidget {
                 SizedBox(
                   width: width,
                   child: Semantics(
-                    label: '$label: ${DonorFormat.quantity(value, unit)}',
+                    label: '$label: $value',
                     excludeSemantics: true,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          DonorFormat.quantity(value, unit),
+                          value,
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w800,
@@ -514,6 +538,25 @@ class _QuantitiesCard extends StatelessWidget {
                     ),
                   ),
                 ),
+            ],
+          );
+          // The note explains a partial total (some recorded, some not);
+          // a fully unknown total already reads "Not recorded".
+          if (quantities.unrecordedCollections == 0 ||
+              quantities.collectedUnknown) {
+            return grid;
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              grid,
+              const SizedBox(height: DonorSpace.md),
+              DonorMetaLine(
+                icon: Icons.info_outline_rounded,
+                text: DonorStrings.unrecordedCollectionsNote(
+                  quantities.unrecordedCollections,
+                ),
+              ),
             ],
           );
         },

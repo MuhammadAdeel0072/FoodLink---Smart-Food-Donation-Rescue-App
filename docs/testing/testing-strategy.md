@@ -17,6 +17,54 @@ After the all-roles prototype work (2026-12-10, uncommitted on `main`): **249 pa
 (role boundaries for Guest/Donor/NGO/Admin, verification, moderation, issues, audit,
 reports, privacy, cross-role workflow, layout at 320/360 px with 1.3× text).
 
+Phase A bug fixes (2026-12-10, uncommitted on `main`): **280 passed**, 0 failed; analyzer
+unchanged (37 pre-existing infos). `test/phase_a_test.dart` covers reschedule decline and
+`confirmPickup` with an open proposal (FR-33/47), unrecorded vs recorded-zero collected
+quantities incl. the "Not recorded" display on Delivered listings with no pickup request
+(FR-34/43, widget tests), admin account/profile auditing by stable actor ID (FR-68),
+history transition details (FR-39) and verification name search (FR-64). Known prototype
+limitation: account IDs use `millisecondsSinceEpoch`, so two registrations in the same
+millisecond collide; tests that register two accounts wait between them.
+
+Phase B (2026-12-10, uncommitted on `main`): **314 passed**, 0 failed; analyzer unchanged
+(37 pre-existing infos, none in Phase B code). `test/phase_b_test.dart` (34 tests) covers:
+attachment validation by content sniffing, size and count, and `pickAttachments` with
+`FakeAttachmentPicker` (cancel, refused files, limits, permission errors) (FR-13, FR-21,
+DEC-19); photo form/details widgets with an injected `LocalPhoto.loader` (no file system);
+verification documents without files refused, rejection + resubmission, privacy, NGO
+picker flow and admin document view (FR-21/23/25, NFR-03); the pickup code (issued once,
+kept out of notifications/history/maps, wrong attempts, lock, donor fallback, duplicate
+and unauthorized collection, refusal) (FR-43/44/49, DEC-03); the cancellation cut-off,
+deadline auto-close, disputes left alone, and expiry on app start and resume (FR-45/48,
+DEC-04); and the stored status model (legacy migration, transition tables, divisible
+lifecycle, drafts, disputes, hide/restore) (FR-38/39/61, DEC-12). Shared fixtures:
+`test/support/attachments.dart`, `test/support/handover.dart`. Existing tests were
+re-pointed to DEC-12 states (for example `reserved` → `partiallyCollected` after a
+partial collection, SRS §6.3) and collect with the pickup code; no assertion was weakened.
+The donor form's default pickup window now moves forward after 19:00 so
+`widget_test.dart` no longer fails in the evening.
+
+Phase C (2026-12-10, uncommitted on `main`): **350 passed**, 0 failed, in two consecutive
+full runs; analyzer unchanged (37 pre-existing infos). `test/phase_c_test.dart` (36 tests)
+covers: donor issue reporting: valid submission with ID/reference/reporter/related
+records/time, required-field validation, donation and pickup ownership, duplicate resend
+(TC-21), privacy of other users' reports, status and resolution updates with internal
+notes hidden, complaint vs dispute (FR-60/61); widget flows from donation details through
+confirmation, My reports and details, validation messages that keep input, the dispute
+warning, and the admin cancel-pickup action. Profiles: donor update with audit and no phone
+in history, invalid input with the field named, protected fields, signed-out / other-role
+/ other-account cases, NGO verification kept and admin alert on identity changes, edit
+screens with errors beside fields, discard prompt and cancel (FR-06, FR-20, FR-04).
+Registration: valid donor and NGO, every invalid field, duplicate email without account
+details, no account on failure, unique IDs, sign-up widget errors beside fields with input
+kept (FR-01, FR-09). Demo preview: per-role sample sessions, no account changed, role and
+suspension checks kept, sample NGOs only "Verified (demo)", labelled screens and admin
+labels, login form without shortcuts. Smaller gaps: admin-account validation and IDs,
+"disputed" shown only for real disputes. `widget_test.dart`'s role tests now reach the
+dashboards through the Demo preview (the "View Demo" button they used was removed on
+purpose); the login test now asserts that no demo shortcut or credentials are shown. The
+registration ID collision noted under Phase A is fixed.
+
 Regression rule: no change may reduce the passing count or add analyzer issues in `lib/`
 or `test/`.
 

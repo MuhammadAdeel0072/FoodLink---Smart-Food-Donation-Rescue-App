@@ -64,4 +64,48 @@ class Validators {
     }
     return null;
   }
+
+  // ------------------------------------------------------------------
+  // Account fields (SRS FR-01, FR-06, FR-09). The same functions are
+  // used by the forms (messages beside the field) and by the auth
+  // repository / state (which re-check everything), so the wording is
+  // identical in both places. This is client-side validation only; the
+  // Firebase phase must repeat it on the server.
+  // ------------------------------------------------------------------
+
+  static const int maxNameLength = 80;
+  static const int donorMinPassword = 6;
+  static const int ngoMinPassword = 8;
+
+  /// Name of a person or organisation: required, at most 80 characters.
+  static String? validateAccountName(String? value, {String label = 'name'}) {
+    final v = (value ?? '').trim();
+    if (v.isEmpty) return 'Please enter your $label.';
+    if (v.length < 2) return 'The $label must be at least 2 characters.';
+    if (v.length > maxNameLength) {
+      return 'The $label must be $maxNameLength characters or fewer.';
+    }
+    return null;
+  }
+
+  /// A phone number that may be left empty but must be valid when given.
+  static String? validateOptionalPhone(String? value) {
+    if (value == null || value.trim().isEmpty) return null;
+    return validatePhoneNumber(value);
+  }
+
+  /// A new password: minimum length, at least one letter and one number,
+  /// and no leading or trailing spaces.
+  static String? validateNewPassword(String? value, int min) {
+    final v = value ?? '';
+    if (v.trim().isEmpty) return 'Password is required.';
+    if (v.length < min) return 'Password must be at least $min characters.';
+    if (v.trim() != v) {
+      return 'Password cannot start or end with a space.';
+    }
+    if (!RegExp(r'[A-Za-z]').hasMatch(v) || !RegExp(r'[0-9]').hasMatch(v)) {
+      return 'Password must include at least one letter and one number.';
+    }
+    return null;
+  }
 }

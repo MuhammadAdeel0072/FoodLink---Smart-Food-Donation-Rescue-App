@@ -3,8 +3,10 @@ import 'package:flutter/material.dart';
 import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
+import '../../models/local_attachment.dart';
 import '../../models/ngo_verification_model.dart';
 import '../../models/user_model.dart';
+import '../../services/attachment_picker.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
@@ -16,9 +18,11 @@ import 'ngo_profile_screen.dart';
 /// Shows the current state (Draft, Pending review, Verified, Rejected,
 /// Suspended) with an explanation, the last decision and its reason,
 /// and — while the NGO may submit — the form for registration details
-/// and supporting documents. Documents are only *selected* in this
-/// prototype; nothing is uploaded (Firebase Storage, DEC-19). The NGO
-/// can never mark itself verified: that is an administrator decision.
+/// and supporting documents. Documents are real files chosen with the
+/// device file picker and validated by content and size (DEC-19); they
+/// stay private on the device in this prototype (no upload). A typed
+/// file name never counts as a document. The NGO can never mark itself
+/// verified: that is an administrator decision.
 class NgoVerificationScreen extends StatefulWidget {
   const NgoVerificationScreen({super.key, this.state});
 
@@ -36,6 +40,8 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
   late final TextEditingController _notes;
   late List<VerificationDocument> _documents;
   String? _documentsError;
+  List<String> _pickErrors = const [];
+  bool _picking = false;
 
   DonorState get _state => widget.state ?? DonorState.instance;
 
@@ -63,15 +69,32 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
     super.dispose();
   }
 
+  /// Opens the device file picker (FR-21, DEC-19). Cancelling changes
+  /// nothing; refused files are listed with the reason.
   Future<void> _addDocument() async {
-    final doc = await showDialog<VerificationDocument>(
-      context: context,
-      builder: (_) => const _AddDocumentDialog(),
+    setState(() => _picking = true);
+    final result = await pickAttachments(
+      purpose: AttachmentPurpose.verificationDocument,
+      alreadyAttached: _documents.length,
     );
-    if (doc == null) return;
+    if (!mounted) return;
     setState(() {
-      _documents.add(doc);
-      _documentsError = null;
+      _picking = false;
+      _pickErrors = result.errors;
+      for (final file in result.accepted) {
+        final hasCertificate = _documents.any(
+          (d) => d.type == VerificationDocumentType.registrationCertificate,
+        );
+        _documents.add(
+          VerificationDocument.fromFile(
+            file,
+            hasCertificate
+                ? VerificationDocumentType.other
+                : VerificationDocumentType.registrationCertificate,
+          ),
+        );
+      }
+      if (result.accepted.isNotEmpty) _documentsError = null;
     });
   }
 
@@ -93,14 +116,19 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
   Future<void> _submit() async {
     final formOk = _formKey.currentState!.validate();
     final hasCertificate = _documents.any(
-      (d) => d.type == VerificationDocumentType.registrationCertificate,
+      (d) =>
+          d.hasFile &&
+          d.type == VerificationDocumentType.registrationCertificate,
     );
+    final missingFile = _documents.any((d) => !d.hasFile);
     setState(() {
-      _documentsError = hasCertificate
+      _documentsError = missingFile
+          ? NgoStrings.documentNoFile
+          : hasCertificate
           ? null
-          : 'Attach the registration certificate.';
+          : NgoStrings.certificateMissing;
     });
-    if (!formOk || !hasCertificate) return;
+    if (!formOk || !hasCertificate || missingFile) return;
     final ok = await showDonorConfirmDialog(
       context,
       title: NgoStrings.submitConfirmTitle,
@@ -178,7 +206,8 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
   }
 
   Widget _form(BuildContext context) {
-    final resubmit = _state.currentDonor?.verificationStatus ==
+    final resubmit =
+        _state.currentDonor?.verificationStatus ==
         NgoVerificationStatus.rejected;
     return Form(
       key: _formKey,
@@ -188,9 +217,7 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
           const DonorSectionHeader(title: 'Registration details'),
           TextFormField(
             controller: _reg,
-            decoration: const InputDecoration(
-              labelText: 'Registration number',
-            ),
+            decoration: const InputDecoration(labelText: 'Registration number'),
             validator: (v) {
               final t = (v ?? '').trim();
               if (t.length < 3 || t.length > 40) {
@@ -242,59 +269,55 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
           const SizedBox(height: DonorSpace.md),
           DonorSectionHeader(
             title: 'Supporting documents',
-            subtitle: 'Registration certificate required · up to 5',
-            actionLabel: _documents.length < 5 ? NgoStrings.addDocument : null,
+            subtitle: NgoStrings.documentRules(
+              AttachmentPurpose.verificationDocument.allowedText,
+              AttachmentPurpose.verificationDocument.maxSizeText,
+              AttachmentPurpose.verificationDocument.maxCount,
+            ),
+            actionLabel:
+                _documents.length <
+                        AttachmentPurpose.verificationDocument.maxCount &&
+                    !_picking
+                ? NgoStrings.addDocument
+                : null,
             onAction: _addDocument,
           ),
+          if (_picking)
+            const Padding(
+              padding: EdgeInsets.only(bottom: DonorSpace.sm),
+              child: LinearProgressIndicator(),
+            ),
           if (_documents.isEmpty)
             const DonorCard(
               shadow: false,
               child: DonorMetaLine(
                 icon: Icons.attach_file_rounded,
-                text: 'No documents attached yet.',
+                text: NgoStrings.noDocuments,
               ),
             )
           else
             for (final (i, doc) in _documents.indexed)
               Padding(
                 padding: const EdgeInsets.only(bottom: DonorSpace.sm),
-                child: DonorCard(
-                  shadow: false,
-                  padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.description_outlined,
-                        color: DonorColors.primary,
-                      ),
-                      const SizedBox(width: DonorSpace.md),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              doc.fileName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            Text(
-                              '${doc.type.label} · ${NgoStrings.documentNotUploaded}',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Remove ${doc.fileName}',
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () =>
-                            setState(() => _documents.removeAt(i)),
-                      ),
-                    ],
-                  ),
+                child: _DocumentTile(
+                  document: doc,
+                  onType: (type) =>
+                      setState(() => _documents[i] = doc.withType(type)),
+                  onRemove: () => setState(() {
+                    _documents.removeAt(i);
+                    _pickErrors = const [];
+                  }),
                 ),
               ),
+          for (final error in _pickErrors)
+            Padding(
+              padding: const EdgeInsets.only(bottom: DonorSpace.sm),
+              child: DonorNotice(
+                tone: DonorTone.danger,
+                icon: Icons.error_outline,
+                message: error,
+              ),
+            ),
           if (_documentsError != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -447,7 +470,11 @@ class NgoVerificationStatusCard extends StatelessWidget {
         Icons.hourglass_top_rounded,
       );
     case NgoVerificationStatus.rejected:
-      return (DonorColors.danger, DonorColors.dangerSoft, Icons.gpp_bad_outlined);
+      return (
+        DonorColors.danger,
+        DonorColors.dangerSoft,
+        Icons.gpp_bad_outlined,
+      );
     case NgoVerificationStatus.suspended:
       return (DonorColors.danger, DonorColors.dangerSoft, Icons.block);
     case NgoVerificationStatus.notSubmitted:
@@ -493,7 +520,13 @@ class _SubmittedSummary extends StatelessWidget {
             NgoInfoRow(
               icon: Icons.description_outlined,
               label: doc.type.label,
-              value: '${doc.fileName} · ${NgoStrings.documentNotUploaded}',
+              value: [
+                doc.fileName,
+                if (doc.file != null) doc.file!.sizeText,
+                doc.hasFile
+                    ? NgoStrings.documentNotUploaded
+                    : NgoStrings.documentNoFile,
+              ].join(' · '),
             ),
         ],
       ),
@@ -501,90 +534,81 @@ class _SubmittedSummary extends StatelessWidget {
   }
 }
 
-/// Picks a document type and a file name. No file system access in the
-/// prototype: the name is typed, and the document is marked "not
-/// uploaded".
-class _AddDocumentDialog extends StatefulWidget {
-  const _AddDocumentDialog();
+/// One attached document: name, real type and size, its kind (editable)
+/// and a remove button. Documents without a file are flagged.
+class _DocumentTile extends StatelessWidget {
+  const _DocumentTile({
+    required this.document,
+    required this.onType,
+    required this.onRemove,
+  });
 
-  @override
-  State<_AddDocumentDialog> createState() => _AddDocumentDialogState();
-}
-
-class _AddDocumentDialogState extends State<_AddDocumentDialog> {
-  VerificationDocumentType _type =
-      VerificationDocumentType.registrationCertificate;
-  final _name = TextEditingController();
-  String? _error;
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  void _add() {
-    final name = _name.text.trim();
-    if (name.isEmpty) {
-      setState(() => _error = 'Enter the file name.');
-      return;
-    }
-    if (!RegExp(r'\.(pdf|jpe?g|png)$', caseSensitive: false).hasMatch(name)) {
-      setState(() => _error = 'Use a PDF, JPG or PNG file name.');
-      return;
-    }
-    Navigator.pop(
-      context,
-      VerificationDocument(
-        fileName: name,
-        type: _type,
-        selectedAt: DateTime.now(),
-      ),
-    );
-  }
+  final VerificationDocument document;
+  final ValueChanged<VerificationDocumentType> onType;
+  final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text(NgoStrings.addDocument),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            DropdownButtonFormField<VerificationDocumentType>(
-              initialValue: _type,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Document type'),
-              items: [
-                for (final t in VerificationDocumentType.values)
-                  DropdownMenuItem(value: t, child: Text(t.label)),
+    final file = document.file;
+    return DonorCard(
+      shadow: false,
+      padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Icon(
+              file == null
+                  ? Icons.error_outline
+                  : file.type.isImage
+                  ? Icons.image_outlined
+                  : Icons.picture_as_pdf_outlined,
+              color: file == null ? DonorColors.danger : DonorColors.primary,
+            ),
+          ),
+          const SizedBox(width: DonorSpace.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 8),
+                Text(
+                  document.fileName,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  file == null
+                      ? NgoStrings.documentNoFile
+                      : '${file.type.label} · ${file.sizeText} · '
+                            '${NgoStrings.documentNotUploaded}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                DropdownButtonFormField<VerificationDocumentType>(
+                  initialValue: document.type,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: NgoStrings.documentTypeLabel,
+                    isDense: true,
+                  ),
+                  items: [
+                    for (final t in VerificationDocumentType.values)
+                      DropdownMenuItem(value: t, child: Text(t.label)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) onType(v);
+                  },
+                ),
               ],
-              onChanged: (v) => setState(() => _type = v ?? _type),
             ),
-            const SizedBox(height: DonorSpace.md),
-            TextField(
-              controller: _name,
-              decoration: InputDecoration(
-                labelText: 'File name',
-                hintText: 'e.g. registration.pdf',
-                errorText: _error,
-              ),
-            ),
-            const SizedBox(height: DonorSpace.sm),
-            const Text(
-              NgoStrings.documentsPrototypeNote,
-              style: TextStyle(color: DonorColors.muted, fontSize: 12.5),
-            ),
-          ],
-        ),
+          ),
+          IconButton(
+            tooltip: 'Remove ${document.fileName}',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: onRemove,
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(onPressed: _add, child: const Text('Add')),
-      ],
     );
   }
 }

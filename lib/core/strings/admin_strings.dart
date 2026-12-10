@@ -8,6 +8,11 @@ class AdminStrings {
   static const String verificationQueue = 'NGO Verification';
   static const String verificationQueueSub =
       'Review organisations waiting for a decision';
+  static const String verificationSearchHint = 'Search by NGO name';
+  static const String verificationNoMatchTitle = 'No matching NGOs';
+  static const String verificationNoMatchBody =
+      'No organisation with this name is in the selected verification '
+      'state. Try another name or filter.';
   static const String issues = 'Issues & Complaints';
   static const String issuesSub = 'Review reports from donors and NGOs';
   static const String reports = 'Reports & Impact';
@@ -24,9 +29,30 @@ class AdminStrings {
       'tamper-proof and is cleared on restart. In the Firebase release it is '
       'written only by trusted server code.';
   static const String prototypeDocumentsNote =
-      'Prototype: document names were selected by the NGO but no files are '
-      'uploaded yet (private storage arrives with Firebase, DEC-19). Check '
-      'the originals with the organisation before approving.';
+      'Prototype: the files were chosen and checked (type and size) on the '
+      'NGO\'s device and are kept there, private to the NGO and '
+      'administrators (DEC-19). Image documents can be inspected here. '
+      'Private upload arrives with Firebase Storage.';
+  static const String pdfNoPreview =
+      'PDF — there is no in-app PDF viewer in this prototype. Check the '
+      'original with the organisation before approving.';
+  static const String documentMissingFile =
+      'No file attached. Ask the NGO to choose the file again.';
+  static String viewDocument(String name) => 'View $name';
+
+  // Disputes (§6.2, §6.4; decision DEC-12)
+  static const String disputeTitle = 'This pickup is disputed';
+  static const String disputeMessage =
+      'Resolve lets the pickup continue where it stopped. Resolve and cancel '
+      'pickup closes it and releases its quantity. Both parties are told; '
+      'the original events stay in the history.';
+  static const String resolveCancelPickup = 'Resolve and cancel pickup';
+  static const String resolveCancelTitle = 'Resolve and cancel the pickup?';
+  static const String resolveCancelMessage =
+      'The pickup is cancelled and its reserved quantity released. Describe '
+      'the decision; the donor and NGO are notified.';
+  static const String resolveCancelConfirm = 'Cancel pickup';
+  static const String resolveCancelDone = 'Report resolved; pickup cancelled.';
   static const String provisioningNote =
       'Admin provisioning policy is pending (DEC-06). In this prototype any '
       'administrator account may review NGOs.';

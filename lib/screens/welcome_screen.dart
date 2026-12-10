@@ -1,15 +1,18 @@
 import 'package:flutter/material.dart';
 
+import '../core/strings/account_strings.dart';
 import '../core/strings/guest_strings.dart';
 import '../core/theme/donor_theme.dart';
 import 'auth_screen.dart';
+import 'demo_preview_screen.dart';
 import 'guest/guest_home_screen.dart';
 import 'role_selection_screen.dart';
 
 /// Shared entry screen for every role. Styled with the FoodLink brand
 /// theme ([DonorTheme]): Get Started opens role selection, Log In opens
 /// the shared login form, and "Explore as guest" opens the Guest area
-/// (SRS FR-70 – FR-72).
+/// (SRS FR-70 – FR-72). The sample accounts are reached only through the
+/// separate, labelled "Demo preview (sample data)" entry (Phase C).
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
 
@@ -61,6 +64,16 @@ class WelcomeScreen extends StatelessWidget {
                         ),
                       ),
                       child: const Text(GuestStrings.exploreAsGuest),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.science_outlined, size: 18),
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const DemoPreviewScreen(),
+                        ),
+                      ),
+                      label: const Text(AccountStrings.demoPreviewButton),
                     ),
                     const Text(
                       'Academic prototype · sample data only',

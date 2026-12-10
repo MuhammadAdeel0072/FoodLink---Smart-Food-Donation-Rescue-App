@@ -88,6 +88,7 @@ class UserModel {
     this.officialEmail = '',
     this.organizationAddress = '',
     this.serviceArea = '',
+    this.isSampleAccount = false,
   });
 
   final String id;
@@ -132,6 +133,13 @@ class UserModel {
   final String organizationAddress;
   final String serviceArea;
 
+  /// True for the seeded sample accounts of this local prototype. They
+  /// are fictional demo data (DEC-18), reached through the separate
+  /// "Demo preview" entry, and are always labelled as sample data. A
+  /// registered account is never a sample account, and editing cannot
+  /// change this flag ([copyWith] has no parameter for it).
+  final bool isSampleAccount;
+
   UserModel copyWith({
     String? id,
     String? name,
@@ -169,6 +177,7 @@ class UserModel {
       officialEmail: officialEmail ?? this.officialEmail,
       organizationAddress: organizationAddress ?? this.organizationAddress,
       serviceArea: serviceArea ?? this.serviceArea,
+      isSampleAccount: isSampleAccount,
     );
   }
 
@@ -193,6 +202,7 @@ class UserModel {
       'officialEmail': officialEmail,
       'organizationAddress': organizationAddress,
       'serviceArea': serviceArea,
+      'isSampleAccount': isSampleAccount,
     };
   }
 
@@ -220,6 +230,7 @@ class UserModel {
       officialEmail: map['officialEmail'] as String? ?? '',
       organizationAddress: map['organizationAddress'] as String? ?? '',
       serviceArea: map['serviceArea'] as String? ?? '',
+      isSampleAccount: map['isSampleAccount'] as bool? ?? false,
     );
   }
 }

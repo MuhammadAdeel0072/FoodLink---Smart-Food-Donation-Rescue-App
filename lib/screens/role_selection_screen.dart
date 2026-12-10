@@ -66,7 +66,7 @@ class RoleSelectionScreen extends StatelessWidget {
   String _roleDescription(String role) {
     if (role == 'Donor') return 'Share your surplus food';
     if (role == 'NGO') return 'Find food for your community';
-    return 'View FoodLink activity';
+    return 'Sign in with an administrator account (no public sign-up)';
   }
 }
 
