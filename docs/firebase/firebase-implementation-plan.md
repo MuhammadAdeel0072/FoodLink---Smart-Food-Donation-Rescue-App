@@ -1,29 +1,40 @@
 # FoodLink — Firebase Implementation Plan
 
-Status: **plan only.** Nothing in this document has been implemented. No Firebase project
-exists or is configured in the repo as of 2026-12-10. Blocking decisions: DEC-05 (envs,
-billing, owner), DEC-06 (admin provisioning), DEC-09 (Functions language/region),
-DEC-10 (role source), DEC-13 (config commit policy), DEC-19 (upload limits).
+Status: **plan, except Firebase Core.** The Firebase project
+`foodlink-donor-app-2026` is configured in the repo (FlutterFire, 86bd693
+"Configure Firebase for FoodLink"; `lib/firebase_options.dart` and
+`android/app/google-services.json` committed per DEC-13; `firebase_core
+^5.2.0` added) and Core initialization is merged on main (PR #2, main
+`aea6abe22`): `main()` awaits `Firebase.initializeApp` before `runApp`.
+Everything else in this document — Firestore, Functions, Storage, FCM, App
+Check — is still plan only: `firebase_auth` is not yet added (Auth is Phase
+1+). Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
+billing or Functions deploy without explicit owner approval), DEC-06
+(owner-only Admin provisioning), DEC-10 (Option C — `users/{uid}.role` is the
+source of truth, mirrored into custom claims), DEC-13 (client config stays
+committed). Still blocking: DEC-09 (Functions language/region); DEC-05
+remnants (backup approach, deployment owner); Blaze approval for the
+registration function.
 
 ## 1. Environments
 
 | Env | Purpose | Project ID |
 |---|---|---|
 | Local | Development and all automated tests | `demo-foodlink` (Emulator Suite; `demo-` IDs can't reach real resources) |
-| Dev / Demo | Shared demo for the instructor | PENDING (DEC-05) |
-| Prod | Pilot, if any | PENDING (DEC-05) |
+| Dev / Demo | Shared demo for the instructor | Separate from prod (DEC-05, decided 2026-12-11); project ID to be created/named — `foodlink-donor-app-2026` is the project already configured by FlutterFire; confirm whether it serves as Dev or Prod when the second environment is created. |
+| Prod | Pilot, if any | Separate from dev (DEC-05, decided 2026-12-11); project ID to be created/named. |
 
 Claude never creates projects, selects aliases, or deploys without explicit approval.
 
 ## 2. Setup steps (when Phase P2 is approved)
 
-1. Decide DEC-05, DEC-09, DEC-10 and DEC-13.
+1. Decide DEC-09 (still pending). DEC-05 (env separation), DEC-10 and DEC-13 are decided 2026-12-11; DEC-05 billing (Blaze) still needs explicit owner approval before any Functions deploy.
 2. `firebase init` (emulators: auth, firestore, storage, functions, ui; firestore rules
    and indexes; storage rules; functions). Review every generated file.
-3. Add Flutter packages: `firebase_core`, `firebase_auth`, `cloud_firestore`,
-   `firebase_storage`, `cloud_functions`, plus `firebase_messaging` and
-   `firebase_app_check` in later phases.
-4. `flutterfire configure` for the agreed project(s). Handle the outputs per DEC-13.
+3. `firebase_core` is already added (86bd693). Add `firebase_auth`,
+   `cloud_firestore`, `firebase_storage`, `cloud_functions`, plus
+   `firebase_messaging` and `firebase_app_check` in later phases.
+4. `flutterfire configure` is already done for `foodlink-donor-app-2026` (86bd693); outputs committed per DEC-13. Re-run it only when the second environment's project is created.
 5. Emulator wiring in Flutter behind a compile-time flag (`--dart-define=USE_EMULATORS=true`).
 6. Write deny-all `firestore.rules` and `storage.rules` first, then open access
    collection by collection with tests.

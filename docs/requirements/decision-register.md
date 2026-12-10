@@ -16,20 +16,20 @@ user records a decision here (with date and who decided).
 | DEC-02 | Food categories for the pilot and the category-specific required fields | SRS App. B; FR-12, §4.1 | Donation model/form (FR-10, FR-12), filters | **PENDING USER DECISION** |
 | DEC-03 | Implement one-time pickup-code confirmation in the academic release, or leave it as a Should | SRS App. B; FR-44 | `confirmCollection` design | **DECIDED 2026-12-10** (see Decision log) |
 | DEC-04 | Reservation policy for pending requests (MVP default per BR-09 is *no hold*), and exact expiry/cancellation cutoffs | SRS App. B; BR-09, BR-14, FR-45, FR-48, §6.4 | Allocation functions, `expireDonations` | **DECIDED 2026-12-10** (see Decision log) |
-| DEC-05 | Firebase environment separation (dev/prod), billing plan (Cloud Functions and scheduled jobs need Blaze), backup approach, deployment owner | SRS App. B; §8.3, NFR-13 | Any real Firebase project, Functions, deployment | **PENDING USER DECISION** |
-| DEC-06 | Administrator account provisioning process and who may approve NGOs | SRS App. B; §13.1 | Admin claims, `reviewNGOVerification` | **PENDING USER DECISION** |
+| DEC-05 | Firebase environment separation (dev/prod), billing plan (Cloud Functions and scheduled jobs need Blaze), backup approach, deployment owner | SRS App. B; §8.3, NFR-13 | Any real Firebase project, Functions, deployment | **DECIDED 2026-12-11** (see Decision log) |
+| DEC-06 | Administrator account provisioning process and who may approve NGOs | SRS App. B; §13.1 | Admin claims, `reviewNGOVerification` | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-07 | Local food-handling guidance and legal obligations for the pilot | SRS App. B; §2.3 | Safety copy (FR-71), declaration text (FR-12) | **PENDING USER DECISION** |
-| DEC-08 | Flutter state management going forward: keep `ChangeNotifier`/`DonorState`, split into per-feature notifiers, or adopt a package (Provider, Riverpod, Bloc…) | Audit; NFR-08 | Async/Firebase migration | **PENDING USER DECISION** |
+| DEC-08 | Flutter state management going forward: keep `ChangeNotifier`/`DonorState`, split into per-feature notifiers, or adopt a package (Provider, Riverpod, Bloc…) | Audit; NFR-08 | Async/Firebase migration | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-09 | Cloud Functions language (TypeScript or JavaScript), Node runtime version and region | Audit; §8.1 | `functions/` scaffold | **PENDING USER DECISION** |
-| DEC-10 | Role source of truth: Auth custom claims, server-written `users/{uid}.role`, or both (claims mirrored) | Audit; FR-04, §13.1 | Security rules, Functions auth checks | **PENDING USER DECISION** |
+| DEC-10 | Role source of truth: Auth custom claims, server-written `users/{uid}.role`, or both (claims mirrored) | Audit; FR-04, §13.1 | Security rules, Functions auth checks | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-11 | What to do with the untracked `legacy/` folder (keep untracked, exclude from analyzer, move outside the repo, delete, or commit). It currently causes 61 `flutter analyze` errors | Audit | Clean analyzer baseline | **PENDING USER DECISION** |
 | DEC-12 | Migration of status enums to SRS §6.2/§6.3 (handling of `requested`, `delivered`, `removed`; whether Draft is used; stored vs computed Expired) | Audit; FR-38 | Data model, all workflow code and tests | **DECIDED 2026-12-10** (see Decision log) |
-| DEC-13 | Commit policy for Firebase client config (`android/app/google-services.json`, `lib/firebase_options.dart`) | Audit; §18 "without committing secrets" | `flutterfire configure` | **PENDING USER DECISION** |
+| DEC-13 | Commit policy for Firebase client config (`android/app/google-services.json`, `lib/firebase_options.dart`) | Audit; §18 "without committing secrets" | `flutterfire configure` | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-14 | The existing uncommitted `pubspec.lock` change (removes transitive `listen`, changes `test_api` 0.7.14 → 0.7.12): keep and commit separately, or leave | Audit (pre-existing user change) | Clean commits | **PENDING USER DECISION** |
 | DEC-15 | Data retention/deletion rules for inactive accounts, reports, verification files and transaction history | NFR-14, §13.2 | Account deletion flows, Storage lifecycle | **PENDING USER DECISION** |
 | DEC-16 | Branch strategy: GitHub default branch (`origin/HEAD` → `iqtedar`) vs development target `main`; PR base branch; branch protection on `main` | Audit | PRs, CI | **PENDING USER DECISION** |
 | DEC-17 | Theme consolidation: legacy `ThemeData` in `lib/app.dart` (`0xFF16845B`) and `lib/core/theme/app_colors.dart` vs the Warm Rescue `DonorTheme` (`0xFF176B45`) | Audit; §11.1 | Any global theming change | **PENDING USER DECISION** |
-| DEC-18 | Handling of prototype demo accounts and seed data after the Firebase migration (for example emulator-only fictional seed, labelled demo accounts in a dev project) | Audit; §2.4, §18 | Seed scripts, auth migration | **PENDING USER DECISION** |
+| DEC-18 | Handling of prototype demo accounts and seed data after the Firebase migration (for example emulator-only fictional seed, labelled demo accounts in a dev project) | Audit; §2.4, §18 | Seed scripts, auth migration | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-19 | Allowed upload content types and maximum sizes for donation photos and verification documents; max photos per donation | Audit; FR-13, FR-21, §13.3 | Storage rules, upload UI | **DECIDED 2026-12-10** (see Decision log) |
 | DEC-20 | Where Donor notifications live: bell with unread badge in the Donor dashboard app bar (current interim, no new tab) vs a bottom-bar destination | Donor implementation (2026-12-10); FR-57 | `donor_dashboard_screen.dart`, `role_nav_shell.dart` | **PENDING USER DECISION** |
 | DEC-21 | Guest scope beyond SRS §3: whether guests may see anonymised listing summaries (category, general area, deadline) or aggregate impact figures. The current Guest area shows neither and reads no shared data | All-roles implementation (2026-12-10); §3, FR-70 – FR-72 | `guest/guest_home_screen.dart`, future Firestore rules | **PENDING USER DECISION** |
@@ -42,25 +42,14 @@ once the matching decision is recorded.
 - **DEC-07:** the declaration text is interim (`DonorStrings.declarationText`).
 - **DEC-02:** the existing 8 categories; food details are free text with no
   category-specific rules.
-- **DEC-06:** any signed-in administrator may review NGO verifications and
-  create further admin accounts in this prototype. Public registration can
-  never create an Administrator. Real provisioning (custom claims, who may
-  approve NGOs) waits on DEC-06 and DEC-10.
 - **DEC-21:** the Guest area follows SRS §3 literally (welcome/about, how it
   works, safety guidance, register/sign in).
-- **DEC-18 (Phase C, user-directed):** the login form has no demo shortcut or
-  credential list. The seeded accounts are flagged `isSampleAccount` and are
-  reached only through the separate "Demo preview (sample data)" entry on the
-  welcome screen, which signs in to a sample account only, refuses a
-  suspended one, and shows a "Demo preview · sample data" banner. Sample NGOs
-  stay "Verified (demo)". Their plain-text passwords still exist in memory
-  (normal login and tests use them). What happens to sample data in the
-  Firebase phase is still **PENDING** under DEC-18.
 - **Phase C validation rules (reversible, SRS is silent on the details):**
   names 2–80 characters; donor phone optional but validated, NGO phone
   required; passwords at least 6 (donor) / 8 (NGO, admin) characters with a
   letter and a number and no leading or trailing space; the duplicate-email
   message does not describe the existing account (FR-09).
+  (Password rule decided 2026-12-11 — see Decision log, 'Password policy'.)
 - **Complaints vs disputes (DEC-12 implementation, Phase C):** every report
   keeps its own Submitted → In review → Resolved / Dismissed lifecycle. Only
   a "Pickup or transaction issue" about an Approved / Scheduled / Collected
@@ -87,6 +76,26 @@ Kept for history. None of these is current behaviour any more:
 - DEC-19: `photoRefs` only, no picker; verification document *names* typed
   by hand. Replaced by real pickers with content/size validation.
 
+- **DEC-06:** any signed-in administrator may review NGO verifications and
+  create further admin accounts in this prototype. Public registration can
+  never create an Administrator. Real provisioning (custom claims, who may
+  approve NGOs) waits on DEC-06 and DEC-10.
+  Superseded 2026-12-11 by DEC-06 Option B: only the project owner provisions
+  Admin accounts; no in-app Admin creation.
+
+- **DEC-18 (Phase C, user-directed):** the login form has no demo shortcut or
+  credential list. The seeded accounts are flagged `isSampleAccount` and are
+  reached only through the separate "Demo preview (sample data)" entry on the
+  welcome screen, which signs in to a sample account only, refuses a
+  suspended one, and shows a "Demo preview · sample data" banner. Sample NGOs
+  stay "Verified (demo)". Their plain-text passwords still exist in memory
+  (normal login and tests use them). What happens to sample data in the
+  Firebase phase is still **PENDING** under DEC-18.
+  Superseded 2026-12-11 by DEC-18 Option A (see Decision log). Production
+  one-tap demo bypass must be removed (Auth Phase 5); demo accounts exist only
+  in the Auth emulator; a dev-only demo preview may remain for instructor
+  demonstrations.
+
 ## Decision log
 
 Record each decision when it is made:
@@ -98,8 +107,6 @@ Record each decision when it is made:
 - Rationale:
 - Affected requirements / docs updated:
 ```
-
-_No decisions recorded yet._
 
 ### DEC-19 — Upload content types, sizes and photo count
 - Decision: Donation photos: JPEG or PNG, at most 5 MB each, at most 5 per
@@ -148,3 +155,124 @@ _No decisions recorded yet._
 - Decided by / date: project owner, 2026-12-10, Phase B.
 - Rationale: FR-38, FR-39, §6.2, §6.3.
 - Affected requirements / docs updated: FR-38, FR-39, FR-53, §6.4 disputes.
+
+### DEC-10 — Role source of truth
+- Decision: Option C — Firestore `users/{uid}.role` is the source of truth,
+  mirrored into Firebase custom claims by trusted logic (Cloud Function /
+  Admin SDK). Clients never write `role`; rules and Functions read the
+  document, and claims carry the mirrored value for fast checks.
+- Decided by / date: project owner (Muhammad Adeel), 2026-12-11, Phase 0.
+- Rationale: the document is the durable, auditable record and the single
+  place a role change is made; claims mirror it so rules and client routing
+  can check role without a document read. Follows the Auth plan §3.2
+  recommendation. FR-04, §13.1.
+- Affected requirements / docs updated: FR-04, FR-23, FR-66;
+  firebase-implementation-plan.md §3 (`users.role` server-only) and §4
+  (`reviewNGOVerification`, `setAccountStatus`); Phase 4 implementation
+  (`firestore.rules`, registration function).
+
+### DEC-06 — Administrator provisioning
+- Decision: Option B — only the project owner provisions Admin accounts. No
+  in-app Admin creation. (In-app `createAdminAccount` is removed in the Auth
+  implementation, Phase 5.)
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: Admin is the highest-privilege role; provisioning stays with the
+  owner so no client path can create an Admin (closes the client-settable-role
+  escalation path for Admin). Auth plan §8 #2.
+- Affected requirements / docs updated: FR-04, FR-66, FR-67; Phase 4/5
+  implementation. Open: whether NGO approval is any-Admin or a designated
+  approver — not decided here; the current interim (any signed-in Admin may
+  review) continues until decided.
+
+### DEC-18 — Demo accounts and seed data
+- Decision: Option A — demo accounts exist only in the Firebase Auth emulator.
+  The production one-tap demo bypass must be removed. A dev-only demo preview
+  may remain if needed for instructor demonstrations, backed by emulator
+  accounts only.
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: seeded accounts with known passwords must never exist in a real
+  project; the emulator gives the same demo/test convenience without the
+  credential exposure. Auth plan §8 #3 and #11.
+- Affected requirements / docs updated: FR-02, FR-05; Phase 1 (local repo
+  demoted to test fake) and Phase 5 (seed/bypass removal);
+  `docs/ADMIN_IMPLEMENTATION.md` seed references to be removed in Phase 5.
+
+### DEC-05 — Firebase environments and billing gate
+- Decision: Separate development and production Firebase environments. Do not
+  enable Blaze billing or deploy Cloud Functions without explicit owner
+  approval.
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: dev/prod separation keeps test data and real pilot data apart and
+  keeps cost and deployment under the owner's control; Blaze unlocks Functions
+  and scheduled jobs, so it needs its own approval. SRS App. B; §8.3, NFR-13.
+- Affected requirements / docs updated: firebase-implementation-plan.md §1
+  (env table) and §2; Phase 4 registration function is blocked until Blaze is
+  approved (owner-run Admin-SDK script is the fallback). Open: backup approach
+  and deployment owner — not decided here; those two points stay open under
+  DEC-05.
+
+### DEC-08 — State management
+- Decision: Keep the `DonorState` singleton with an asynchronous
+  `AuthRepository`. No new state-management package.
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: the singleton already holds all workflow state; making only the
+  auth boundary async is the smallest change that unblocks the Firebase
+  migration. Auth plan §8 #5; NFR-08.
+- Affected requirements / docs updated: Phase 1 implementation
+  (`auth_repository.dart` contract, `DonorState.auth` type change).
+
+### DEC-13 — Firebase client config commit policy
+- Decision: Keep `firebase_options.dart` and `google-services.json` committed
+  in the repo.
+- Decided by / date: project owner, 2026-12-11, Phase 0 (decided-by-fact: both
+  files were committed in 86bd693 "Configure Firebase for FoodLink").
+- Rationale: FlutterFire-generated client config is needed to build and run
+  the app; it contains no server secrets. SRS §18 "without committing secrets"
+  is satisfied because these files hold client identifiers, not private keys.
+- Affected requirements / docs updated: firebase-implementation-plan.md §2
+  step 4.
+
+### Email verification gating
+- Decision: Require a verified email for NGO pickup requests. Email
+  verification is separate from NGO verification — one does not imply the
+  other, and the two are checked independently.
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: a pickup request is the first trust-bearing action an NGO takes;
+  requiring a verified email there is the narrowest gate that satisfies SRS
+  §13.1 "where appropriate" without blocking registration, browsing, or
+  profile completion. Keeping the two verifications separate avoids conflating
+  an email check with the Admin's vetting of the organisation.
+- Affected requirements / docs updated: FR-03, FR-24, FR-30; Auth plan Phase 3
+  (verification gating in guards).
+
+### Password policy
+- Decision: Keep Donor minimum 6 and NGO minimum 8 characters, with at least
+  one letter and one number. (Admin minimum 8 with the same letter-and-number
+  rule, as in the Phase C validation rules.)
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: keeps the existing app-side rule and its tests; Firebase's own
+  minimum is 6, so the Donor rule matches the platform and the NGO rule is
+  stricter by design. Auth plan §8 #8.
+- Affected requirements / docs updated: FR-01, FR-02; Phase 1 validation
+  (unchanged); Firebase console password policy to be set to match (Phase 1
+  console checklist).
+
+### Registration path
+- Decision: Use trusted Cloud Functions for registration (`onUserCreate` /
+  `completeRegistration` creating `users/{uid}` and `ngoProfiles/{uid}` with a
+  server-set role), subject to the DEC-05 billing decision.
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: only trusted logic may write role/status/verification fields;
+  client-side registration cannot be trusted with them. Blocked until Blaze
+  billing is approved; the fallback is an owner-run Admin-SDK script (Auth
+  plan §8 #9).
+- Affected requirements / docs updated: FR-01, FR-04, FR-24;
+  firebase-implementation-plan.md §4; Phase 4 implementation.
+
+### Auth emulator
+- Decision: Use the Firebase Auth emulator for development and tests.
+- Decided by / date: project owner, 2026-12-11, Phase 0.
+- Rationale: dev and tests never touch the real project; demo/test accounts
+  live in the emulator only (DEC-18). Auth plan §8 #10, §6 #11.
+- Affected requirements / docs updated: Phase 1 test setup (`USE_EMULATORS`
+  dart-define wiring); firebase-implementation-plan.md §2 step 5.
