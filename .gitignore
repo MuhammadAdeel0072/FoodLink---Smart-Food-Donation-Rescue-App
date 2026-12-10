@@ -72,3 +72,4 @@ ui-debug.log
 
 # Claude Code personal settings (team settings live in .claude/settings.json)
 .claude/settings.local.json
+legacy/
