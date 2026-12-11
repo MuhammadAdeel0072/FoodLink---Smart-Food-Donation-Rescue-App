@@ -1050,22 +1050,22 @@ service cloud.firestore {
       // expressions instead of full role/document evaluation.
       // Conditions are otherwise unchanged.
       function reqApprove(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = actor == 'donor'
+        let branch = actor == 'donor'
           && oldS == 'pending' && newS == 'approved';
-        let don = match
+        let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
-        let donAfter = match
+        let donAfter = branch
           && existsAfter(/databases/$(database)/documents/donations/$(donationId))
           ? donationAfterData(donationId) : {};
-        let alloc = match
+        let alloc = branch
           && existsAfter(/databases/$(database)/documents/allocations/$(id))
           ? getAfter(/databases/$(database)/documents/allocations/$(id)).data
           : {};
-        let lock = match
+        let lock = branch
           && exists(/databases/$(database)/documents/activePickupRequests/$(donationId + '_' + ngoUid))
           ? lockData(donationId, ngoUid) : {};
-        return match
+        return branch
           && affected().hasOnly(['status', 'updatedAt'])
           && isActiveDonor()
           && isEligibleNgoUid(ngoUid)
@@ -1100,18 +1100,18 @@ service cloud.firestore {
                == don.get('collectedQuantity', 0);
       }
       function reqReject(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = actor == 'donor'
+        let branch = actor == 'donor'
           && oldS == 'pending' && newS == 'rejected';
-        return match
+        return branch
           && affected().hasOnly(['status', 'reason', 'updatedAt'])
           && isActiveDonor()
           && boundedString(request.resource.data.get('reason', null), 1, 300)
           && lockReleasedAfter(donationId, ngoUid);
       }
       function reqWithdraw(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = actor == 'ngo'
+        let branch = actor == 'ngo'
           && oldS == 'pending' && newS == 'cancelled';
-        return match
+        return branch
           && affected().hasOnly(
                ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
           && isActiveNgoRole()
@@ -1120,12 +1120,12 @@ service cloud.firestore {
           && lockReleasedAfter(donationId, ngoUid);
       }
       function reqPendingClose(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = (actor == 'donor' || actor == 'admin')
+        let branch = (actor == 'donor' || actor == 'admin')
           && oldS == 'pending' && newS == 'cancelled';
-        let donAfter = match
+        let donAfter = branch
           && existsAfter(/databases/$(database)/documents/donations/$(donationId))
           ? donationAfterData(donationId) : {};
-        return match
+        return branch
           && affected().hasOnly(
                ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
@@ -1136,10 +1136,10 @@ service cloud.firestore {
           && lockReleasedAfter(donationId, ngoUid);
       }
       function reqParticipantCancel(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = (actor == 'donor' || actor == 'ngo')
+        let branch = (actor == 'donor' || actor == 'ngo')
           && oldS in ['approved', 'scheduled', 'noShow']
           && newS == 'cancelled';
-        return match
+        return branch
           && affected().hasOnly(
                ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
@@ -1156,9 +1156,9 @@ service cloud.firestore {
           && markerInactiveAfter(donationId, ngoUid);
       }
       function reqRefuse(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = actor == 'ngo'
+        let branch = actor == 'ngo'
           && oldS == 'scheduled' && newS == 'cancelled';
-        return match
+        return branch
           && affected().hasOnly(['status', 'reason',
                'rescheduleProposal', 'collectionRejection',
                'collectedQuantity', 'updatedAt'])
@@ -1173,17 +1173,17 @@ service cloud.firestore {
           && markerInactiveAfter(donationId, ngoUid);
       }
       function reqConfirm(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = isSignedIn() && donorUid == request.auth.uid
+        let branch = isSignedIn() && donorUid == request.auth.uid
           && ((oldS in ['approved', 'noShow'] && newS == 'scheduled')
               || (oldS == 'scheduled' && newS == 'scheduled'));
-        let don = match
+        let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
-        let priv = match
+        let priv = branch
           && existsAfter(/databases/$(database)/documents/donationPrivate/$(donationId))
           ? getAfter(/databases/$(database)/documents/donationPrivate/$(donationId)).data
           : {};
-        return match
+        return branch
           && affected().hasOnly(['status', 'confirmedPickupTime',
                'rescheduleProposal', 'updatedAt'])
           && isActiveDonor()
@@ -1205,10 +1205,10 @@ service cloud.firestore {
           && existsAfter(/databases/$(database)/documents/pickupRequestPrivate/$(id));
       }
       function reqCoordinate(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = (actor == 'donor' || actor == 'ngo')
+        let branch = (actor == 'donor' || actor == 'ngo')
           && newS == oldS
           && oldS in ['approved', 'scheduled', 'noShow'];
-        return match
+        return branch
           && affected().hasOnly(['rescheduleProposal',
                'confirmedPickupTime', 'handover', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
@@ -1260,9 +1260,9 @@ service cloud.firestore {
           );
       }
       function reqNoShowAccept(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = (actor == 'donor' || actor == 'ngo')
+        let branch = (actor == 'donor' || actor == 'ngo')
           && oldS == 'noShow' && newS == 'scheduled';
-        return match
+        return branch
           && affected().hasOnly(['status', 'confirmedPickupTime',
                'rescheduleProposal', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
@@ -1280,9 +1280,9 @@ service cloud.firestore {
                donationId);
       }
       function reqNoShowReport(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = (actor == 'donor' || actor == 'ngo')
+        let branch = (actor == 'donor' || actor == 'ngo')
           && oldS == 'scheduled' && newS == 'noShow';
-        return match
+        return branch
           && affected().hasOnly(['status', 'noShowReport', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || (isActiveNgoRole() && ngoUid == request.auth.uid))
@@ -1296,20 +1296,20 @@ service cloud.firestore {
                .get('reportedById', '') == request.auth.uid;
       }
       function reqCollect(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = actor == 'ngo'
+        let branch = actor == 'ngo'
           && oldS == 'scheduled' && newS == 'collected';
-        let don = match
+        let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
-        let attempt = match
+        let attempt = branch
           && exists(/databases/$(database)/documents/pickupCodeAttempts/$(id))
           ? get(/databases/$(database)/documents/pickupCodeAttempts/$(id)).data
           : {};
-        let priv = match
+        let priv = branch
           && exists(/databases/$(database)/documents/pickupRequestPrivate/$(id))
           ? get(/databases/$(database)/documents/pickupRequestPrivate/$(id)).data
           : {};
-        return match
+        return branch
           && affected().hasOnly(['status', 'collectedQuantity',
                'collectedAt', 'handover', 'rescheduleProposal',
                'updatedAt'])
@@ -1346,9 +1346,9 @@ service cloud.firestore {
                 && priv.size() > 0));
       }
       function reqDeliver(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = actor == 'ngo'
+        let branch = actor == 'ngo'
           && oldS == 'collected' && newS == 'delivered';
-        return match
+        return branch
           && affected().hasOnly(['status', 'deliveredAt',
                'distributedQuantity', 'beneficiaryCount',
                'distributionNote', 'remainingAfterDistribution',
@@ -1394,10 +1394,10 @@ service cloud.firestore {
           && markerInactiveAfter(donationId, ngoUid);
       }
       function reqDisputeOpen(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = (actor == 'donor' || actor == 'ngo')
+        let branch = (actor == 'donor' || actor == 'ngo')
           && oldS in ['approved', 'scheduled', 'collected', 'noShow']
           && newS == 'disputed';
-        return match
+        return branch
           && affected().hasOnly(
                ['status', 'statusBeforeDispute', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
@@ -1406,14 +1406,14 @@ service cloud.firestore {
                == oldS;
       }
       function reqDisputeJoin(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = oldS == 'disputed' && newS == 'disputed';
-        return match
+        let branch = oldS == 'disputed' && newS == 'disputed';
+        return branch
           && affected().hasOnly(['updatedAt'])
           && (isParticipantOf(resource.data) || isAdmin());
       }
       function reqDisputeClose(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = oldS == 'disputed' && hasAdminClaim();
-        return match
+        let branch = oldS == 'disputed' && hasAdminClaim();
+        return branch
           && affected().hasOnly(['status', 'reason',
                'statusBeforeDispute', 'rescheduleProposal',
                'updatedAt'])
@@ -1431,13 +1431,13 @@ service cloud.firestore {
                 && markerInactiveAfter(donationId, ngoUid)));
       }
       function reqExpire(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let match = oldS in ['pending', 'approved', 'scheduled',
+        let branch = oldS in ['pending', 'approved', 'scheduled',
                              'noShow']
           && newS == 'expired';
-        let don = match
+        let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
-        return match
+        return branch
           && affected().hasOnly(['status', 'reason', 'expiredAt',
                'rescheduleProposal', 'updatedAt'])
           && (isParticipantOf(resource.data) || isAdmin())
