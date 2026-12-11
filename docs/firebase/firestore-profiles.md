@@ -63,10 +63,11 @@ records, admins only may read the audit log.
    next sign-in reports the suspension precisely.
 3. **Registration**: the app creates the Auth user, then writes
    the profile documents with **client-owned fields only** — no
-   role, no status, no verification. The session works for the
-   requested role; the **next** sign-in resolves the role from the
-   document. Until trusted provisioning fills the role in, that
-   sign-in fails closed (see the boundary below).
+   role, no status, no verification. Since the Phase 8 audit the
+   session is `provisioningPending` (setup screen, no dashboard —
+   the client-asserted role is never trusted); sign-in resolves
+   the role from the document. Until trusted provisioning fills
+   the role in, sign-in fails closed (see the boundary below).
 4. **Profile edits** (`updateProfile`, `updateNgoProfile`,
    `updateUser`): the session record updates immediately and the
    client-owned fields are written to Firestore (best effort).

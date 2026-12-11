@@ -1,4 +1,4 @@
-# FoodLink — Firestore Security Rules (Phases 4–6)
+# FoodLink — Firestore Security Rules (Phases 4–9)
 
 Source of truth: `firestore.rules` in the repo root. Deploy (owner
 only, after review):
@@ -8,8 +8,10 @@ firebase deploy --only firestore:rules
 ```
 
 Never edit the rules in the console without copying the change
-back here. Phase 6 rules are **written, not deployed** — see
-`pickup-requests.md` for the workflow and deployment blockers.
+back here. The rules (hardened in the Phase 8 audit,
+`security-audit.md`; Phase 9 adds `deviceTokens`/`pushDeliveries`)
+are **written, not deployed** — see `final-report.md` for the
+deployment checklist and blockers.
 
 ## What the rules enforce
 
@@ -197,10 +199,11 @@ Phase 6 commit.
 firebase emulators:start --only firestore
 ```
 
-With the emulator running, run the rules tests (to be added with
-the emulator setup — the static test above is the placeholder
-until then). At minimum, prove each of these against the emulator
-before the rules are deployed:
+The emulator rules suites live in `tests/rules/` (170 cases;
+see `tests/rules/README.md` for the exact Windows commands).
+They are written and syntax-checked but have not been run yet
+(no Firebase CLI/Java in the build VM). At minimum, prove each
+of these against the emulator before the rules are deployed:
 
 Phases 4–5:
 

@@ -1,45 +1,30 @@
 # FoodLink — Firebase Implementation Plan
 
-Status: **plan, except Firebase Core, Auth Phases 1–3, Firestore
-profiles (Phase 4), Firestore donations (Phase 5), pickup
-requests (Phase 6), donation photo Storage (Phase 7), the
-Phase 8 security rules/authorization audit + fixes
-(`security-audit.md`) and Phase 9 push notifications
-(`notifications.md`: client token registration, trusted
-Functions delivery source — NOT operational until deployed) —
-all code/rules/Functions source only, not deployed.** The Firebase project
-`foodlink-donor-app-2026` is configured in the repo (FlutterFire, 86bd693
-"Configure Firebase for FoodLink"; `lib/firebase_options.dart` and
-`android/app/google-services.json` committed per DEC-13; `firebase_core
-^5.2.0` added) and Core initialization is merged on main (PR #2, main
-`aea6abe22`): `main()` awaits `Firebase.initializeApp` before `runApp`.
-Firebase Auth Phases 1–3 are on main (async `AuthRepository`,
-`FirebaseAuthRepository`, auth gate, email verification + password
-reset). Phase 4 is implemented in code (Firestore profile documents
-in `users/{uid}` + `ngoProfiles/{uid}`, `firestore.rules`, Cloud
-Functions source in `functions/`) but **not deployed**: the rules and
-the Functions need owner approval, and the Functions need Blaze
-billing (DEC-05). Phase 5 persists donations in `donations/{id}`
-(direct client writes under ownership rules — the callable-Function
-route above stays the target once Functions deploy), removes the
-production demo preview (DEC-18) and in-app Admin creation
-(DEC-06). Phase 6 adds pickup requests/allocations, the duplicate
-lock, private address/code documents, events, notifications and
-distribution records in client code, `firestore.rules` and
-Functions source (see `pickup-requests.md`), but none of it is
-deployed: rules deployment is owner-only and Functions still need
-Blaze (DEC-05) and DEC-09. Phase 7 adds donation photo uploads to Firebase Storage
-(`donations/{donorUid}/{donationId}/images/…`, DEC-19 limits,
-`storage.rules`; see `storage.md`), also not deployed. Phase 9
-adds FCM client registration + trusted delivery source (see
-`notifications.md`), also not deployed; App Check is still
-plan only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
-billing or Functions deploy without explicit owner approval), DEC-06
-(owner-only Admin provisioning), DEC-10 (Option C — `users/{uid}.role` is the
-source of truth, mirrored into custom claims), DEC-13 (client config stays
-committed). Still blocking: DEC-09 (Functions language/region); DEC-05
-remnants (backup approach, deployment owner); Blaze approval for the
-registration function.
+Status: **final (Phase 10, 2026-12-11) — Phases 0–9 implemented
+in code, rules and Functions source and pushed to `main`
+(HEAD `1252978b`); Phase 10 acceptance verification complete in
+the build VM. Nothing is deployed.** Final status per
+`final-report.md`: **BLOCKED BY OWNER APPROVAL OR BILLING** —
+Firestore/Storage rules undeployed, Cloud Functions undeployed
+(Blaze + DEC-09 pending explicit owner approval), trusted role
+provisioning therefore not operational (registered users cannot
+sign back in after logout until provisioned), FCM delivery not
+operational, emulator rules tests written but not yet run
+(Windows). The Firebase project `foodlink-donor-app-2026` is
+configured in the repo (FlutterFire; `lib/firebase_options.dart`
+and `android/app/google-services.json` committed per DEC-13);
+whether it serves as Dev or Prod is still to confirm (DEC-05
+remnant, with backup approach and deployment owner). Decided
+2026-12-11: DEC-05 (separate dev/prod; no Blaze/Functions deploy
+without owner approval), DEC-06 (owner-only Admin provisioning),
+DEC-10 (Option C — `users/{uid}.role` source of truth, claim
+mirror), DEC-13 (client config committed), DEC-18 (demo removed).
+See `final-report.md` for the 17-item report, workflow coverage
+verdicts, pending decisions, and the owner deployment checklist
+in order. Sections below are the original plan; where they differ
+from the as-built docs (`firestore-profiles.md`,
+`pickup-requests.md`, `storage.md`, `security-audit.md`,
+`notifications.md`), the as-built docs win.
 
 ## 1. Environments
 
