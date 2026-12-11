@@ -22,13 +22,10 @@ class FirebaseDonationImageStore implements DonationImageStore {
 
   final FirebaseStorage? _storage;
   final String Function()? _idGenerator;
-  int _counter = 0;
 
   FirebaseStorage get _store => _storage ?? FirebaseStorage.instance;
 
-  String _nextId() =>
-      _idGenerator?.call() ??
-      'img-${DateTime.now().microsecondsSinceEpoch}-${_counter++}';
+  String _nextId() => _idGenerator?.call() ?? newDonationImageId();
 
   @override
   Future<String> uploadImage({
@@ -56,7 +53,10 @@ class FirebaseDonationImageStore implements DonationImageStore {
     try {
       final task = _store
           .ref(ref)
-          .putData(bytes, SettableMetadata(contentType: type.mimeType));
+          .putData(
+            sanitizeDonationImageBytes(bytes, type),
+            SettableMetadata(contentType: type.mimeType),
+          );
       if (onProgress != null) {
         task.snapshotEvents.listen((snapshot) {
           final total = snapshot.totalBytes;
@@ -112,8 +112,10 @@ class FirebaseDonationImageStore implements DonationImageStore {
     required String ref,
   }) async {
     if (actorUid != donorUid) {
-      throw StateError('Only the donor who owns this donation can '
-          'change its photos.');
+      throw StateError(
+        'Only the donor who owns this donation can '
+        'change its photos.',
+      );
     }
     if (!isOwnedDonationImageRef(ref, donorUid: donorUid)) {
       throw StateError('That photo does not belong to this donor.');
@@ -134,23 +136,42 @@ class FirebaseDonationImageStore implements DonationImageStore {
     required String donationId,
     required List<String> refs,
   }) async {
+    // Continue on error so one failure does not strand the rest;
+    // the first error surfaces after every ref was attempted.
+    Object? firstError;
     for (final ref in refs) {
-      if (!isOwnedDonationImageRef(
-        ref,
-        donorUid: donorUid,
-        donationId: donationId,
-      )) {
-        throw StateError('That photo does not belong to this donation.');
+      try {
+        if (!isOwnedDonationImageRef(
+          ref,
+          donorUid: donorUid,
+          donationId: donationId,
+        )) {
+          throw StateError('That photo does not belong to this donation.');
+        }
+        await deleteImage(actorUid: actorUid, donorUid: donorUid, ref: ref);
+      } catch (e) {
+        firstError ??= e;
       }
-      await deleteImage(actorUid: actorUid, donorUid: donorUid, ref: ref);
     }
+    if (firstError != null) throw firstError;
   }
 
   @override
-  Future<String> downloadUrl(String ref) async {
+  Future<Uint8List> downloadBytes(String ref) async {
     try {
-      return await _store.ref(ref).getDownloadURL();
+      // Authenticated byte download (Phase 8): rules are checked
+      // on every display and no bearer token URL is minted.
+      final bytes = await _store.ref(ref).getData(5 * 1024 * 1024);
+      if (bytes == null) {
+        throw StateError('That photo could not be found.');
+      }
+      return bytes;
     } on FirebaseException catch (e) {
+      // Collapse not-found/unauthorized into one message so the
+      // error is not an existence oracle.
+      if (e.code == 'object-not-found' || e.code == 'unauthorized') {
+        throw StateError('That photo could not be found.');
+      }
       throw StateError(_friendlyMessage(e));
     }
   }

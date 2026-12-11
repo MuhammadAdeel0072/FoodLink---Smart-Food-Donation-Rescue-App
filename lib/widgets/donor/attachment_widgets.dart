@@ -129,18 +129,16 @@ class StoredPhoto extends StatelessWidget {
           height: size,
           child: imageStore == null
               ? _unavailable()
-              : FutureBuilder<String>(
-                  future: imageStore.downloadUrl(imageRef),
+              : FutureBuilder<Uint8List>(
+                  future: imageStore.downloadBytes(imageRef),
                   builder: (context, snapshot) {
                     if (snapshot.hasError) return _unavailable();
-                    final url = snapshot.data;
-                    if (url == null) {
-                      return const ColoredBox(
-                        color: DonorColors.surfaceAlt,
-                      );
+                    final bytes = snapshot.data;
+                    if (bytes == null) {
+                      return const ColoredBox(color: DonorColors.surfaceAlt);
                     }
-                    return Image.network(
-                      url,
+                    return Image.memory(
+                      bytes,
                       fit: BoxFit.cover,
                       gaplessPlayback: true,
                       errorBuilder: (_, _, _) => _unavailable(),
@@ -209,10 +207,7 @@ class DonationPhotoStrip extends StatelessWidget {
         separatorBuilder: (_, _) => const SizedBox(width: DonorSpace.sm),
         itemBuilder: (_, i) => i < imageRefs.length
             ? StoredPhoto(imageRef: imageRefs[i], size: size, store: store)
-            : LocalPhoto(
-                attachment: photos[i - imageRefs.length],
-                size: size,
-              ),
+            : LocalPhoto(attachment: photos[i - imageRefs.length], size: size),
       ),
     );
   }

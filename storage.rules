@@ -1,31 +1,29 @@
-// FoodLink — Firebase Storage security rules (Phase 7, DEC-19).
+// FoodLink — Firebase Storage security rules (Phase 7, DEC-19;
+// Phase 8 security audit).
 //
 // Deny by default: nothing grants access except the explicit rules
 // below, and the catch-all at the end denies every other path.
 //
 // Layout: donations/{donorUid}/{donationId}/images/{imageId}
-// (implementation plan §5 sketched donations/{donationId}/images/…;
-// the donor UID segment lets these rules prove ownership from the
-// path alone, with no cross-service read on every write).
 //
-// Writes: only the owning donor, under their own UID path, JPEG/PNG
-// only, at most 5 MB (DEC-19 — the same limits the app validates
-// before upload; the count limit, at most 5 per donation, cannot be
-// expressed in Storage rules and is enforced by the app/repository
-// and, after deployment, by trusted logic).
+// Writes (Phase 8): only an active trusted Donor, under their own
+// UID path, for a donation document that exists, belongs to them,
+// and is draft/available (create/update) or draft/available/
+// cancelled (delete cleanup). JPEG/PNG only, 1 byte..5 MB, file
+// extension matching the declared content type, and no
+// client-set download-token/custom metadata (a token URL would
+// bypass these rules for anyone holding it). The count limit (at
+// most 5 per donation) cannot be expressed in Storage rules and
+// stays app/repository-enforced until trusted logic deploys.
 //
-// Reads mirror the Firestore donation read model (firestore.rules):
-// the owner, an admin (mirrored custom claim, DEC-10 — closed until
-// Functions mirror it, fail closed), or a verified active NGO while
-// the listing is open. The NGO/donation checks read the trusted
-// Firestore documents through the cross-service firestore.get().
-// Known interim boundary: a verified NGO participant whose listing
-// has left the open states (the Firestore hasDonationLock branch)
-// cannot be expressed cheaply here — the lock document key is
-// {donationId}_{ngoUid}, which IS expressible, so it is included;
-// what is NOT mirrored is any future read branch added to
-// firestore.rules without a matching change here. Keep the two
-// files in step (Phase 8 audit).
+// Reads mirror the Firestore donation read model: the owner, an
+// admin (mirrored claim + trusted active Admin document), or a
+// verified active NGO while the listing is open or while it holds
+// an ACTIVE pickup lock (a released lock grants nothing). NGO and
+// admin reads are bound to the real donation: its donorUid must
+// match the path and the object path must be listed in imageRefs,
+// so removed/orphan objects are not readable. `get` and `list`
+// are split: NGOs never list; only owner/admin may.
 //
 // Deploy (owner only, after review):
 //   firebase deploy --only storage
@@ -37,10 +35,6 @@ service firebase.storage {
   match /b/{bucket}/o {
 
     function isSignedIn() { return request.auth != null; }
-    // Mirrored custom claim (DEC-10); never a client-supplied role.
-    function isAdmin() {
-      return isSignedIn() && request.auth.token.get('role', '') == 'Admin';
-    }
     function userData(uid) {
       return firestore.get(
         /databases/(default)/documents/users/$(uid)).data;
@@ -53,48 +47,110 @@ service firebase.storage {
       return firestore.get(
         /databases/(default)/documents/donations/$(id)).data;
     }
-    // Verified, active NGO from trusted fields only (mirrors
-    // firestore.rules isVerifiedNgo; missing docs fail closed).
-    function isVerifiedNgo() {
+    function hasActiveRole(role) {
       return isSignedIn()
         && firestore.exists(
              /databases/(default)/documents/users/$(request.auth.uid))
-        && userData(request.auth.uid).get('role', '') == 'NGO'
-        && userData(request.auth.uid).get('accountStatus', '') == 'active'
+        && userData(request.auth.uid).get('role', '') == role
+        && userData(request.auth.uid).get('accountStatus', '')
+             == 'active';
+    }
+    // Mirrored custom claim (DEC-10) plus trusted document, so a
+    // suspended/demoted admin loses access with a stale claim.
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.get('role', '') == 'Admin'
+        && hasActiveRole('Admin');
+    }
+    function isVerifiedNgo() {
+      return hasActiveRole('NGO')
         && firestore.exists(
              /databases/(default)/documents/ngoProfiles/$(request.auth.uid))
         && ngoProfileData(request.auth.uid)
              .get('verificationStatus', '') == 'verified';
     }
-    function isOpenDonation(donationId) {
+    function donationExists(donationId) {
       return firestore.exists(
-               /databases/(default)/documents/donations/$(donationId))
+        /databases/(default)/documents/donations/$(donationId));
+    }
+    function isOpenDonation(donationId) {
+      return donationExists(donationId)
         && donationData(donationId).get('status', '') in
              ['available', 'partiallyReserved', 'partiallyCollected'];
     }
-    function hasDonationLock(donationId) {
+    function hasActiveDonationLock(donationId) {
       return firestore.exists(
-        /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid));
+          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
+        && firestore.get(
+          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
+             .data.get('status', '') == 'active'
+        && firestore.get(
+          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
+             .data.get('donationId', '') == donationId
+        && firestore.get(
+          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
+             .data.get('ngoUid', '') == request.auth.uid;
     }
-    // DEC-19: JPEG/PNG only, at most 5 MB.
-    function isValidDonationImage() {
-      return request.resource.size <= 5 * 1024 * 1024
-        && request.resource.contentType in ['image/jpeg', 'image/png'];
+    // The object must be a referenced photo of the real donation
+    // owned by the path donor (Phase 8 read binding).
+    function isReferencedImage(donorUid, donationId, imageId) {
+      return donationExists(donationId)
+        && donationData(donationId).get('donorUid', '') == donorUid
+        && ('donations/' + donorUid + '/' + donationId
+              + '/images/' + imageId)
+             in donationData(donationId).get('imageRefs', []);
+    }
+    // DEC-19: JPEG/PNG only, at most 5 MB, extension matching the
+    // declared type, no custom metadata (download tokens etc.).
+    function isValidDonationImage(imageId) {
+      return request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && ((request.resource.contentType == 'image/jpeg'
+              && imageId.matches('.*\\.jpg$'))
+            || (request.resource.contentType == 'image/png'
+              && imageId.matches('.*\\.png$')))
+        && !('firebaseStorageDownloadTokens'
+               in request.resource.metadata)
+        && request.resource.metadata.size() == 0;
+    }
+    function isOwnDonation(donorUid, donationId) {
+      return hasActiveRole('Donor')
+        && request.auth.uid == donorUid
+        && donationExists(donationId)
+        && donationData(donationId).get('donorUid', '') == donorUid;
+    }
+
+    // Folder listing (owner/admin only; NGOs get exact refs).
+    match /donations/{donorUid}/{donationId}/images {
+      allow list: if (isSignedIn() && request.auth.uid == donorUid
+                       && hasActiveRole('Donor'))
+        || isAdmin();
     }
 
     match /donations/{donorUid}/{donationId}/images/{imageId} {
-      allow read: if (isSignedIn() && request.auth.uid == donorUid)
-        || isAdmin()
+      allow get: if (isSignedIn() && request.auth.uid == donorUid
+                      && hasActiveRole('Donor'))
+        || (isAdmin()
+            && isReferencedImage(donorUid, donationId, imageId))
         || (isVerifiedNgo()
+            && isReferencedImage(donorUid, donationId, imageId)
             && (isOpenDonation(donationId)
-                || hasDonationLock(donationId)));
-      // Create and replace (update) are the same owner-only,
-      // DEC-19-validated write. No other donor, NGO, admin or
-      // guest can write here — admin moderation never edits photos.
-      allow create, update: if isSignedIn()
-        && request.auth.uid == donorUid
-        && isValidDonationImage();
-      allow delete: if isSignedIn() && request.auth.uid == donorUid;
+                || hasActiveDonationLock(donationId)));
+      // Listing object names is owner/admin only; NGOs receive
+      // exact references from the donation document.
+      allow list: if (isSignedIn() && request.auth.uid == donorUid
+                       && hasActiveRole('Donor'))
+        || isAdmin();
+      // Create/replace only while the listing is editable, so
+      // moderation/dispute evidence cannot be overwritten.
+      allow create, update: if isOwnDonation(donorUid, donationId)
+        && donationData(donationId).get('status', '')
+             in ['draft', 'available']
+        && isValidDonationImage(imageId);
+      // Delete for edit removal and cancel cleanup.
+      allow delete: if isOwnDonation(donorUid, donationId)
+        && donationData(donationId).get('status', '')
+             in ['draft', 'available', 'cancelled'];
     }
 
     // Everything else (including NGO verification documents, whose

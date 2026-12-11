@@ -6,8 +6,9 @@
  * or `ngoProfiles/{uid}.verificationStatus` — `firestore.rules`
  * denies it, and the app has no API for it. Everything below runs
  * with the Admin SDK, which bypasses the rules, and re-checks the
- * caller's authority from the custom claim or the role document
- * (both trusted reads — never a role the client supplies).
+ * caller's authority from the trusted role document, account
+ * status, Auth disabled/revocation state and custom claim
+ * (Phase 8 — never a role the client supplies).
  *
  * Functions:
  * - `completeRegistration` — a new user claims their role (Donor
@@ -61,8 +62,28 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import {
   parseRequestedRole,
   canonicalRoleLabel,
+  parseVerificationDecision,
+  parseAccountStatus,
   validateVerificationDecision,
+  validateNgoReviewTarget,
   validateAccountStatusChange,
+  validateAdminAuthority,
+  validateRegistrationInput,
+  planCompleteRegistration,
+  validateAdminPassword,
+  planProvisionAdmin,
+  validateBoundedText,
+  validatePickupPrivateDetails,
+  effectiveFailedCodeAttempts,
+  expirableDonationStatuses,
+  expiryChunkSize,
+  expiryPageSize,
+  expiryMaxPages,
+  maxDisplayNameLength,
+  maxDonationNameLength,
+  maxNgoContactLength,
+  maxOrganizationNameLength,
+  maxPhoneLength,
   isOwnerUid,
   ValidationError,
   checkActiveLock,
@@ -88,7 +109,6 @@ import {
   type DonationWindow,
   type RequestStatus,
   type VerificationState,
-  type VerificationDecision,
 } from "./validation";
 
 initializeApp();
@@ -118,22 +138,44 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Requires the caller to be an administrator. The mirrored custom
- * claim is checked first; the role document is the fallback (an
- * admin provisioned before the mirror existed, or whose token
- * predates the claim, is still an admin — the document is the
- * source of truth, DEC-10).
+ * Requires the caller to be an administrator (Phase 8): the
+ * trusted role document must say Admin AND accountStatus active,
+ * the Auth user must not be disabled, a disagreeing custom claim
+ * fails closed, and a token issued before the last revocation is
+ * refused. Claim-only or document-only authority is not enough
+ * when the other source contradicts it.
  */
-async function requireAdmin(uid: string): Promise<void> {
-  const user = await auth.getUser(uid);
+async function requireAdmin(
+  uid: string, tokenAuthTimeSec?: number | null): Promise<void> {
+  const [user, doc] = await Promise.all([
+    auth.getUser(uid),
+    db.collection("users").doc(uid).get(),
+  ]);
   const claims = (user.customClaims ?? {}) as Record<string, unknown>;
-  if (claims.role === "Admin") return;
-  const doc = await db.collection("users").doc(uid).get();
-  if (doc.data()?.role === "Admin") return;
-  throw new HttpsError(
-    "permission-denied",
-    "Only an administrator can perform this operation.",
-  );
+  const data = doc.data() as Record<string, unknown> | undefined;
+  const revokedMs = user.tokensValidAfterTime
+    ? Date.parse(user.tokensValidAfterTime) : null;
+  try {
+    validateAdminAuthority({
+      claimRole: claims.role,
+      documentRole: data?.role,
+      accountStatus: data?.accountStatus,
+      authDisabled: user.disabled,
+      tokenAuthTimeSec: tokenAuthTimeSec ?? null,
+      tokensValidAfterMs:
+        revokedMs != null && !Number.isNaN(revokedMs) ? revokedMs : null,
+    });
+  } catch (error) {
+    throw toHttpsError(error);
+  }
+}
+
+/** auth_time (seconds) from a callable request token, if present. */
+function tokenAuthTime(request: {
+  auth?: { token?: Record<string, unknown> } | null;
+}): number | null {
+  const v = request.auth?.token?.auth_time;
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 function requiredString(value: unknown, message: string): string {
@@ -165,41 +207,47 @@ export const completeRegistration = onCall(async (request) => {
     const data = (request.data ?? {}) as Record<string, unknown>;
     const requested = parseRequestedRole(data.role);
     const label = canonicalRoleLabel(requested);
-    const displayName = requiredString(
-      data.displayName,
-      "A name is required to complete registration.",
-    );
-    const phone = typeof data.phone === "string" ? data.phone.trim() : "";
-    const donorType =
-      typeof data.donorType === "string" && data.donorType.trim() !== ""
-        ? data.donorType.trim()
-        : "Household";
+    const profile = validateRegistrationInput({
+      role: requested,
+      displayName: data.displayName,
+      phone: data.phone,
+      donorType: data.donorType,
+    });
 
     const userRef = db.collection("users").doc(uid);
     const ngoRef = db.collection("ngoProfiles").doc(uid);
     const now = FieldValue.serverTimestamp();
     const fbUser = await auth.getUser(uid);
 
-    await db.runTransaction(async (tx) => {
-      const existing = await tx.get(userRef);
-      const existingRole = existing.data()?.role;
-      if (typeof existingRole === "string" && existingRole !== "") {
-        throw new HttpsError(
-          "already-exists",
-          "This account already has a role.",
-        );
-      }
+    const plan = await db.runTransaction(async (tx) => {
+      const [existing, existingNgo] = await Promise.all([
+        tx.get(userRef), tx.get(ngoRef)]);
+      const existingData = existing.data() as
+        Record<string, unknown> | undefined;
+      const ngoData = existingNgo.data() as
+        Record<string, unknown> | undefined;
+      // Preserve a prior suspension / NGO verification state; a
+      // disabled Auth account without a matching suspension is
+      // refused. createdAt is never overwritten.
+      const plan = planCompleteRegistration({
+        role: requested,
+        existingRole: existingData?.role,
+        existingAccountStatus: existingData?.accountStatus,
+        existingVerificationStatus: ngoData?.verificationStatus,
+        authDisabled: fbUser.disabled,
+      });
       tx.set(
         userRef,
         {
-          displayName,
-          phone,
+          displayName: profile.displayName,
+          phone: profile.phone,
           email: fbUser.email ?? "",
           role: label,
-          accountStatus: "active",
+          accountStatus: plan.accountStatus,
           emailVerified: fbUser.emailVerified,
-          donorType,
-          createdAt: now,
+          donorType: profile.donorType,
+          ...(existingData?.createdAt == null
+            ? { createdAt: now } : {}),
           updatedAt: now,
         },
         { merge: true },
@@ -208,10 +256,11 @@ export const completeRegistration = onCall(async (request) => {
         tx.set(
           ngoRef,
           {
-            organizationName: displayName,
-            phone,
-            verificationStatus: "notSubmitted",
-            createdAt: now,
+            organizationName: profile.displayName,
+            phone: profile.phone,
+            verificationStatus: plan.verificationStatus,
+            ...(ngoData?.createdAt == null
+              ? { createdAt: now } : {}),
             updatedAt: now,
           },
           { merge: true },
@@ -225,16 +274,23 @@ export const completeRegistration = onCall(async (request) => {
         entityId: uid,
         timestamp: now,
         reason: "",
-        metadata: {},
+        metadata: { accountStatus: plan.accountStatus },
       });
+      return plan;
     });
 
+    // A pre-suspended account stays disabled with tokens revoked;
+    // registration never reactivates it.
+    if (plan.enforceDisabled) {
+      await auth.updateUser(uid, { disabled: true });
+      await auth.revokeRefreshTokens(uid);
+    }
     // Outside the transaction: if this fails after the documents
     // committed, the role is still authoritative in the document
     // (the client and requireAdmin both read it), and the claim is
     // repaired by the next role write.
     await auth.setCustomUserClaims(uid, { role: label });
-    return { uid, role: label };
+    return { uid, role: label, accountStatus: plan.accountStatus };
   });
 });
 
@@ -250,39 +306,35 @@ export const reviewNGOVerification = onCall(async (request) => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Sign in to review NGOs.");
     }
-    await requireAdmin(request.auth.uid);
+    await requireAdmin(request.auth.uid, tokenAuthTime(request));
     const data = (request.data ?? {}) as Record<string, unknown>;
     const ngoUid = requiredString(data.ngoUid, "An NGO is required.");
-    const decision = requiredString(
-      data.decision,
-      "A decision is required.",
-    ) as VerificationDecision;
-    if (
-      decision !== "verified" &&
-      decision !== "rejected" &&
-      decision !== "suspended"
-    ) {
-      throw new ValidationError(
-        "invalid-argument",
-        "The decision must be verified, rejected or suspended.",
-      );
-    }
-    const reason = typeof data.reason === "string" ? data.reason : "";
+    const decision = parseVerificationDecision(data.decision);
     const profileRef = db.collection("ngoProfiles").doc(ngoUid);
+    const userRef = db.collection("users").doc(ngoUid);
     const now = FieldValue.serverTimestamp();
 
     await db.runTransaction(async (tx) => {
-      const snap = await tx.get(profileRef);
+      const [snap, userSnap] = await Promise.all([
+        tx.get(profileRef), tx.get(userRef)]);
       if (!snap.exists) {
         throw new HttpsError("not-found", "NGO profile not found.");
       }
+      // The target must be an NGO account (not merely own a stray
+      // ngoProfiles document); granting verification additionally
+      // requires the account to be active.
+      validateNgoReviewTarget({
+        role: userSnap.data()?.role,
+        accountStatus: userSnap.data()?.accountStatus,
+        decision,
+      });
       const from = snap.data()?.verificationStatus as
         | VerificationState
         | undefined;
-      validateVerificationDecision(
+      const reason = validateVerificationDecision(
         from ?? "notSubmitted",
         decision,
-        reason,
+        data.reason ?? "",
       );
       tx.update(profileRef, {
         verificationStatus: decision,
@@ -293,7 +345,7 @@ export const reviewNGOVerification = onCall(async (request) => {
         status: decision,
         reviewerUid: request.auth?.uid ?? "",
         reviewedAt: now,
-        decisionReason: reason.trim(),
+        decisionReason: reason,
       });
       tx.set(db.collection("auditLogs").doc(), {
         actorUid: request.auth?.uid ?? "",
@@ -302,7 +354,7 @@ export const reviewNGOVerification = onCall(async (request) => {
         entityType: "verification",
         entityId: ngoUid,
         timestamp: now,
-        reason: reason.trim(),
+        reason,
         metadata: { decision },
       });
     });
@@ -324,47 +376,47 @@ export const setAccountStatus = onCall(async (request) => {
       throw new HttpsError("unauthenticated", "Sign in to manage accounts.");
     }
     const callerUid = request.auth.uid;
-    await requireAdmin(callerUid);
     const data = (request.data ?? {}) as Record<string, unknown>;
     const targetUid = requiredString(data.uid, "An account is required.");
-    const newStatus = requiredString(
-      data.status,
-      "An account status is required.",
-    );
-    const reason = typeof data.reason === "string" ? data.reason : "";
-
-    const targetDoc = await db.collection("users").doc(targetUid).get();
-    if (!targetDoc.exists) {
-      throw new HttpsError("not-found", "Account not found.");
-    }
-    const targetRole = (targetDoc.data()?.role as string | undefined) ?? "";
-    const targetStatus = (targetDoc.data()?.accountStatus as string | undefined) ?? "";
-    const admins = await db
-      .collection("users")
-      .where("role", "==", "Admin")
-      .where("accountStatus", "==", "active")
-      .get();
-    const activeAdminCount = admins.docs.filter(
-      (doc) => doc.id !== targetUid,
-    ).length;
-
-    validateAccountStatusChange({
-      targetUid,
-      callerUid,
-      targetRole,
-      targetStatus:
-        targetStatus === "suspended" ? "suspended" : "active",
-      newStatus: newStatus === "suspended" ? "suspended" : "active",
-      activeAdminCount,
-      reason,
-    });
-    // validateAccountStatusChange rejects any other status value
-    // above; the cast below is safe after it.
-    const status = newStatus as "active" | "suspended";
+    // Strict enum + reason, validated before any write — an
+    // invalid status is refused, never coerced then stored raw.
+    const status = parseAccountStatus(data.status);
+    const reason = validateReason(data.reason, true);
+    await requireAdmin(callerUid, tokenAuthTime(request));
     const now = FieldValue.serverTimestamp();
     const userRef = db.collection("users").doc(targetUid);
 
-    await db.runTransaction(async (tx) => {
+    // Target and the active-admin set are re-read INSIDE the
+    // transaction, so concurrent suspensions contend and retry
+    // against fresh counts: the last-Admin and self-suspension
+    // guards cannot be raced past.
+    const alreadyInState = await db.runTransaction(async (tx) => {
+      const [targetDoc, admins] = await Promise.all([
+        tx.get(userRef),
+        tx.get(db.collection("users")
+          .where("role", "==", "Admin")
+          .where("accountStatus", "==", "active")),
+      ]);
+      if (!targetDoc.exists) {
+        throw new HttpsError("not-found", "Account not found.");
+      }
+      const target = targetDoc.data() as Record<string, unknown>;
+      if (target.accountStatus === status) {
+        // Idempotent repair: the document already holds the
+        // requested state (e.g. a prior Auth sync failed); the
+        // Auth sync below re-runs and no duplicate audit is cut.
+        return true;
+      }
+      validateAccountStatusChange({
+        targetUid,
+        callerUid,
+        targetRole: typeof target.role === "string" ? target.role : "",
+        targetStatus: target.accountStatus as string,
+        newStatus: status,
+        activeAdminCount: admins.docs.filter(
+          (doc) => doc.id !== targetUid).length,
+        reason,
+      });
       tx.update(userRef, { accountStatus: status, updatedAt: now });
       tx.set(db.collection("auditLogs").doc(), {
         actorUid: callerUid,
@@ -376,18 +428,23 @@ export const setAccountStatus = onCall(async (request) => {
         entityType: "user",
         entityId: targetUid,
         timestamp: now,
-        reason: reason.trim(),
+        reason,
         metadata: {},
       });
+      return false;
     });
 
+    // Document first (it is what rules/Functions enforce), then
+    // the Auth mirror; a failure here is repaired by repeating
+    // the same call, which lands in the idempotent path above.
     if (status === "suspended") {
       await auth.updateUser(targetUid, { disabled: true });
       await auth.revokeRefreshTokens(targetUid);
     } else {
       await auth.updateUser(targetUid, { disabled: false });
     }
-    return { uid: targetUid, accountStatus: status };
+    return { uid: targetUid, accountStatus: status,
+      idempotent: alreadyInState };
   });
 });
 
@@ -421,20 +478,35 @@ export const provisionAdmin = onCall(async (request) => {
         "Only the project owner can provision administrators.",
       );
     }
+    const owner = await auth.getUser(request.auth.uid);
+    if (owner.disabled) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the project owner can provision administrators.",
+      );
+    }
     const data = (request.data ?? {}) as Record<string, unknown>;
     const email = requiredString(
       data.email,
       "An email address is required.",
     ).toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (email.length > 254 ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw new ValidationError(
         "invalid-argument",
         "Please enter a valid email address.",
       );
     }
-    const displayName =
-      typeof data.displayName === "string" ? data.displayName.trim() : "";
-    const phone = typeof data.phone === "string" ? data.phone.trim() : "";
+    const displayName = validateBoundedText(
+      data.displayName ?? "", "A name", maxDisplayNameLength, false);
+    const phone = validateBoundedText(
+      data.phone ?? "", "Phone number", maxPhoneLength, false);
+    // A supplied password is validated up front even if the
+    // account turns out to exist, so a weak one is never silently
+    // accepted as the intended creation password.
+    const suppliedPassword = data.password == null ||
+        data.password === ""
+      ? null : validateAdminPassword(data.password);
 
     let userRecord: UserRecord;
     let created = false;
@@ -443,51 +515,88 @@ export const provisionAdmin = onCall(async (request) => {
     } catch (error) {
       const code = (error as { code?: string }).code;
       if (code !== "auth/user-not-found") throw error;
-      const password = data.password;
-      if (typeof password !== "string" || password.length < 8) {
+      if (suppliedPassword === null) {
         throw new ValidationError(
           "invalid-argument",
-          "A password of at least 8 characters is required to create " +
-            "the administrator account.",
+          "A password of at least 8 characters with a letter and " +
+            "a number is required to create the administrator account.",
         );
+      }
+      if (displayName === "") {
+        throw new ValidationError(
+          "invalid-argument",
+          "A name is required to create the administrator account.");
       }
       userRecord = await auth.createUser({
         email,
-        password,
-        displayName: displayName === "" ? undefined : displayName,
+        password: suppliedPassword,
+        displayName,
       });
       created = true;
     }
 
     const now = FieldValue.serverTimestamp();
-    await db
-      .collection("users")
-      .doc(userRecord.uid)
-      .set(
+    const userRef = db.collection("users").doc(userRecord.uid);
+    // Role document + audit in one transaction. Provisioning a
+    // suspended/disabled account is refused rather than silently
+    // reactivating it; createdAt and unsupplied profile fields
+    // are preserved. If the transaction fails after createUser,
+    // the orphan Auth account has no role and a retry promotes it
+    // through this same path (Auth + Firestore cannot commit
+    // atomically together).
+    await db.runTransaction(async (tx) => {
+      const existing = await tx.get(userRef);
+      const existingData = existing.data() as
+        Record<string, unknown> | undefined;
+      const plan = planProvisionAdmin({
+        created,
+        existingAccountStatus: existingData?.accountStatus,
+        authDisabled: userRecord.disabled,
+      });
+      const name = displayName !== "" ? displayName
+        : (typeof existingData?.displayName === "string" &&
+            existingData.displayName !== ""
+          ? existingData.displayName
+          : (userRecord.displayName ?? ""));
+      if (name === "" || name.length > maxDisplayNameLength) {
+        throw new ValidationError(
+          "invalid-argument",
+          "A name is required to provision the administrator account.");
+      }
+      tx.set(
+        userRef,
         {
-          displayName:
-            displayName !== "" ? displayName : (userRecord.displayName ?? ""),
-          phone,
+          displayName: name,
+          phone: phone !== "" ? phone
+            : (typeof existingData?.phone === "string"
+              ? existingData.phone : ""),
           email,
           role: "Admin",
           accountStatus: "active",
           emailVerified: userRecord.emailVerified,
-          createdAt: now,
+          donorType: "",
+          ...(plan.preserveCreatedAt &&
+              existingData?.createdAt != null
+            ? {} : { createdAt: now }),
           updatedAt: now,
         },
         { merge: true },
       );
-    await auth.setCustomUserClaims(userRecord.uid, { role: "Admin" });
-    await db.collection("auditLogs").doc().set({
-      actorUid: request.auth.uid,
-      actorRole: "Admin",
-      action: created ? "adminAccountCreated" : "adminAccountPromoted",
-      entityType: "user",
-      entityId: userRecord.uid,
-      timestamp: now,
-      reason: "",
-      metadata: {},
+      tx.set(db.collection("auditLogs").doc(), {
+        actorUid: request.auth?.uid ?? "",
+        actorRole: "Admin",
+        action: created ? "adminAccountCreated" : "adminAccountPromoted",
+        entityType: "user",
+        entityId: userRecord.uid,
+        timestamp: now,
+        reason: "",
+        metadata: {},
+      });
     });
+    // Claim mirror after the document (the source of truth); a
+    // failure leaves a document-admin requireAdmin still accepts
+    // and a retry re-mirrors.
+    await auth.setCustomUserClaims(userRecord.uid, { role: "Admin" });
     return { uid: userRecord.uid, role: "Admin", created };
   });
 });
@@ -688,17 +797,19 @@ function writeDonationCounters(tx: Transaction,
   donationRef: DocumentReference, donation: Doc,
   counters: { allocated: number; reserved: number; collected: number },
   flags: { allDelivered?: boolean; closedByExpiry?: boolean;
-    justRefused?: boolean;
+    justRefused?: boolean; preserveStatus?: boolean;
     justCollected?: boolean; expiring?: boolean } = {},
   extra: Doc = {}): DonationStatus {
   const total = num(donation.totalQuantity);
   const derived = deriveDonationCounters(total, counters.allocated,
     counters.reserved, counters.collected);
-  const status = deriveDonationStatus({
-    currentStatus: str(donation.status) as DonationStatus,
-    totalQuantity: total, allocatedQuantity: counters.allocated,
-    reservedQuantity: counters.reserved,
-    collectedQuantity: counters.collected, ...flags });
+  const status = flags.preserveStatus
+    ? str(donation.status) as DonationStatus
+    : deriveDonationStatus({
+        currentStatus: str(donation.status) as DonationStatus,
+        totalQuantity: total, allocatedQuantity: counters.allocated,
+        reservedQuantity: counters.reserved,
+        collectedQuantity: counters.collected, ...flags });
   tx.update(donationRef, { ...derived, status, ...extra,
     updatedAt: FieldValue.serverTimestamp() });
   return status;
@@ -771,6 +882,7 @@ export const submitPickupRequest = onCall(async (request) => {
         role: actor.role,
         accountStatus: str((userSnap.data() as Doc | undefined)?.accountStatus),
         emailVerified: fbUser.emailVerified,
+        authDisabled: fbUser.disabled,
         ngoVerificationStatus:
           str((ngoSnap.data() as Doc | undefined)?.verificationStatus),
         ngoUid, donorUid });
@@ -787,11 +899,17 @@ export const submitPickupRequest = onCall(async (request) => {
           "The request unit does not match the donation.");
       }
       const userDoc = userSnap.data() as Doc | undefined;
-      const ngoName = str((ngoSnap.data() as Doc | undefined)
-        ?.organizationName) || actor.name;
+      const ngoName = validateBoundedText(
+        str((ngoSnap.data() as Doc | undefined)?.organizationName) ||
+          actor.name,
+        "NGO name", maxOrganizationNameLength, true);
+      validateBoundedText(str(donation.foodName), "Donation name",
+        maxDonationNameLength, true);
       const phone = str(userDoc?.phone).trim();
       const email = str(userDoc?.email).trim() || (fbUser.email ?? "");
-      const ngoContact = phone === "" ? email : `${email} • ${phone}`;
+      const ngoContact = validateBoundedText(
+        phone === "" ? email : `${email} • ${phone}`,
+        "NGO contact", maxNgoContactLength, false);
       const now = FieldValue.serverTimestamp();
       // Exact Dart request encoder shape; never pickupInstructions
       // or pickupCode here.
@@ -910,6 +1028,7 @@ export const decidePickupRequest = onCall(async (request) => {
         accountStatus:
           str((ngoUserSnap.data() as Doc | undefined)?.accountStatus),
         emailVerified: ngoAuth.emailVerified,
+        authDisabled: ngoAuth.disabled,
         ngoVerificationStatus:
           str((ngoProfileSnap.data() as Doc | undefined)?.verificationStatus),
         ngoUid, donorUid });
@@ -978,32 +1097,45 @@ export const confirmPickup = onCall(async (request) => {
     const callerUid = request.auth.uid;
     const data = (request.data ?? {}) as Doc;
     const requestId = requiredString(data.requestId, "A request is required.");
-    const instructions = str(data.pickupInstructions).trim();
-    if (instructions === "") {
+    const instructionsInput = str(data.pickupInstructions).trim();
+    if (instructionsInput === "") {
       throw new ValidationError("invalid-argument",
         "Please add the pickup address and instructions for the NGO.");
     }
-    if (instructions.length > 500) {
-      throw new ValidationError("invalid-argument",
-        "Pickup instructions must be 500 characters or fewer.");
+    // NGO identity for the Auth recheck comes from the stored
+    // request (re-read and re-verified inside the transaction).
+    const preSnap = await db.collection("pickupRequests").doc(requestId).get();
+    if (!preSnap.exists) {
+      throw new HttpsError("not-found", "Pickup request not found.");
     }
-    const exactAddress = str(data.exactAddress).trim() || instructions;
+    const preNgoUid = str((preSnap.data() as Doc).ngoUid);
+    const [ngoAuth, callerAuth] = await Promise.all([
+      auth.getUser(preNgoUid), auth.getUser(callerUid)]);
     const nowMs = Date.now();
     return db.runTransaction(async (tx) => {
       const { requestRef, request: req, donationId, donation } =
         await loadRequestDonation(tx, requestId);
       const donorUid = str(req.donorUid);
       const ngoUid = str(req.ngoUid);
-      const [callerSnap, allocationSnap, privateSnap,
-        donationPrivateSnap, markerSnap] = await Promise.all([
+      if (ngoUid !== preNgoUid) {
+        throw new HttpsError("failed-precondition",
+          "This pickup request changed; please retry.");
+      }
+      const [callerSnap, ngoUserSnap, ngoProfileSnap, allocationSnap,
+        privateSnap, attemptsSnap, donationPrivateSnap, markerSnap] =
+        await Promise.all([
         tx.get(db.collection("users").doc(callerUid)),
+        tx.get(db.collection("users").doc(ngoUid)),
+        tx.get(db.collection("ngoProfiles").doc(ngoUid)),
         tx.get(db.collection("allocations").doc(requestId)),
         tx.get(db.collection("pickupRequestPrivate").doc(requestId)),
+        tx.get(db.collection("pickupCodeAttempts").doc(requestId)),
         tx.get(db.collection("donationPrivate").doc(donationId)),
         tx.get(approvedNgoRef(donationId, ngoUid)),
       ]);
       const actor = actorFrom(callerUid, callerSnap.data() as Doc | undefined);
-      if (str((callerSnap.data() as Doc | undefined)?.accountStatus) !==
+      if (callerAuth.disabled ||
+          str((callerSnap.data() as Doc | undefined)?.accountStatus) !==
           "active") {
         throw new HttpsError("permission-denied",
           "This account is not active.");
@@ -1012,6 +1144,18 @@ export const confirmPickup = onCall(async (request) => {
         throw new HttpsError("permission-denied",
           "Only the donor on this pickup can confirm it.");
       }
+      // Recheck NGO eligibility at confirm time: an NGO suspended
+      // or unverified after approval gets no private address/code.
+      validatePickupEligibility({
+        role: str((ngoUserSnap.data() as Doc | undefined)?.role),
+        accountStatus:
+          str((ngoUserSnap.data() as Doc | undefined)?.accountStatus),
+        emailVerified: ngoAuth.emailVerified,
+        authDisabled: ngoAuth.disabled,
+        ngoVerificationStatus:
+          str((ngoProfileSnap.data() as Doc | undefined)
+            ?.verificationStatus),
+        ngoUid, donorUid });
       if (str(donation.status) === "cancelled" ||
           str(donation.status) === "expired") {
         throw new HttpsError("failed-precondition",
@@ -1032,25 +1176,45 @@ export const confirmPickup = onCall(async (request) => {
       const existingCode = str(priv?.pickupCode);
       const pickupCode = existingCode !== "" ? existingCode
         : String(randomInt(0, 1000000)).padStart(6, "0");
+      // Failed attempts survive rescheduling on BOTH records: the
+      // effective count is the max across the two documents.
+      const failedAttempts = effectiveFailedCodeAttempts(
+        priv?.failedCodeAttempts,
+        attemptsSnap.exists
+          ? (attemptsSnap.data() as Doc).attemptCount : null);
       const callerDoc = callerSnap.data() as Doc | undefined;
-      const donorContact = str(data.donorContact).trim() ||
-        str(callerDoc?.phone).trim() || str(callerDoc?.email).trim();
+      const details = validatePickupPrivateDetails({
+        exactAddress: str(data.exactAddress).trim() || instructionsInput,
+        pickupInstructions: instructionsInput,
+        donorContact: str(data.donorContact).trim() ||
+          str(callerDoc?.phone).trim() || str(callerDoc?.email).trim(),
+      });
       const now = FieldValue.serverTimestamp();
       tx.update(requestRef, { status: "scheduled",
         confirmedPickupTime: Timestamp.fromMillis(confirmedMs),
         updatedAt: now });
       tx.set(db.collection("donationPrivate").doc(donationId), {
-        donorUid, exactAddress, pickupInstructions: instructions,
-        donorContact,
+        donorUid, exactAddress: details.exactAddress,
+        pickupInstructions: details.pickupInstructions,
+        donorContact: details.donorContact,
         createdAt: (donationPrivateSnap.exists
           ? (donationPrivateSnap.data() as Doc).createdAt : undefined)
           ?? now,
         updatedAt: now });
       tx.set(db.collection("pickupRequestPrivate").doc(requestId), {
         donationId, donorUid, ngoUid, pickupCode,
-        failedCodeAttempts: num(priv?.failedCodeAttempts),
-        pickupInstructions: instructions,
+        failedCodeAttempts: Math.min(5, failedAttempts),
+        pickupInstructions: details.pickupInstructions,
         createdAt: priv?.createdAt ?? now, updatedAt: now });
+      if (attemptsSnap.exists || failedAttempts > 0) {
+        const prior = attemptsSnap.exists
+          ? attemptsSnap.data() as Doc : null;
+        tx.set(db.collection("pickupCodeAttempts").doc(requestId), {
+          donationId, donorUid, ngoUid,
+          attemptedCode: str(prior?.attemptedCode),
+          attemptCount: Math.min(5, failedAttempts),
+          updatedAt: now });
+      }
       writeMarker(tx, donationId, ngoUid, requestId, true,
         markerSnap.exists ? markerSnap.data() as Doc : null);
       const eventType = from === "scheduled"
@@ -1345,15 +1509,17 @@ export const confirmCollection = onCall(async (request) => {
     const callerUid = request.auth.uid;
     const data = (request.data ?? {}) as Doc;
     const requestId = requiredString(data.requestId, "A request is required.");
+    const callerAuth = await auth.getUser(callerUid);
 
     const outcome = await db.runTransaction(async (tx) => {
       const { requestRef, request: req, donationRef, donationId, donation } =
         await loadRequestDonation(tx, requestId);
       const donorUid = str(req.donorUid);
       const ngoUid = str(req.ngoUid);
-      const [callerSnap, allocationSnap, privateSnap, attemptsSnap,
-        markerSnap, lockSnap] = await Promise.all([
+      const [callerSnap, ngoProfileSnap, allocationSnap, privateSnap,
+        attemptsSnap, markerSnap, lockSnap] = await Promise.all([
           tx.get(db.collection("users").doc(callerUid)),
+          tx.get(db.collection("ngoProfiles").doc(ngoUid)),
           tx.get(db.collection("allocations").doc(requestId)),
           tx.get(db.collection("pickupRequestPrivate").doc(requestId)),
           tx.get(db.collection("pickupCodeAttempts").doc(requestId)),
@@ -1370,6 +1536,20 @@ export const confirmCollection = onCall(async (request) => {
         throw new HttpsError("permission-denied",
           "Only the NGO on this pickup can confirm collection.");
       }
+      // Recheck NGO eligibility at collect time (trusted role,
+      // active account, verified NGO, verified email, not
+      // disabled): suspension/unverification after scheduling
+      // stops the handover.
+      validatePickupEligibility({
+        role: actor.role,
+        accountStatus:
+          str((callerSnap.data() as Doc | undefined)?.accountStatus),
+        emailVerified: callerAuth.emailVerified,
+        authDisabled: callerAuth.disabled,
+        ngoVerificationStatus:
+          str((ngoProfileSnap.data() as Doc | undefined)
+            ?.verificationStatus),
+        ngoUid, donorUid });
       const from = str(req.status) as RequestStatus;
       validateRequestTransition(from, "collected");
       if (str(donation.status) === "cancelled" ||
@@ -1402,27 +1582,32 @@ export const confirmCollection = onCall(async (request) => {
       }
       const collectedQuantity = validateCollectionQuantity(
         data.collectedQuantity, num(allocation.reservedQuantity));
+      // Single source of truth: guesses spent on the client path
+      // (pickupCodeAttempts) and this path (pickupRequestPrivate)
+      // draw from the same budget — the effective count is the
+      // max of the two records, written back to both.
+      const effectiveAttempts = effectiveFailedCodeAttempts(
+        priv.failedCodeAttempts,
+        attemptsSnap.exists
+          ? (attemptsSnap.data() as Doc).attemptCount : null);
       const attempt = evaluateCollectionAttempt({
         pickupCode: data.pickupCode,
         expectedCode: str(priv.pickupCode),
-        failedCodeAttempts: num(priv.failedCodeAttempts),
+        failedCodeAttempts: effectiveAttempts,
         donorConfirmedRecorded: donorConfirmed });
       const now = FieldValue.serverTimestamp();
       const enteredCode = str(data.pickupCode).trim().slice(0, 6);
-      const priorAttempts = attemptsSnap.exists
-        ? num((attemptsSnap.data() as Doc).attemptCount) : 0;
       if (!attempt.ok) {
         // Commit the attempt increment, then refuse below. The
         // guessed code lives only in pickupCodeAttempts (the
         // Dart schema); events/audit carry counts only.
         tx.set(db.collection("pickupRequestPrivate").doc(requestId),
-          { failedCodeAttempts: attempt.failedCodeAttempts,
+          { failedCodeAttempts: Math.min(5, attempt.failedCodeAttempts),
             updatedAt: now },
           { merge: true });
         tx.set(db.collection("pickupCodeAttempts").doc(requestId), {
           donationId, donorUid, ngoUid, attemptedCode: enteredCode,
-          attemptCount: Math.min(5, Math.max(
-            priorAttempts + 1, attempt.failedCodeAttempts)),
+          attemptCount: Math.min(5, attempt.failedCodeAttempts),
           updatedAt: now });
         writeEvent(tx, { donationId, requestId, donorUid, ngoUid, actor,
           eventType: "pickupCodeFailed",
@@ -1435,10 +1620,12 @@ export const confirmCollection = onCall(async (request) => {
             codeLocked: attempt.codeLocked });
         return { ok: false as const, message: attempt.message };
       }
-      if (attempt.method === "pickupCode") {
+      // Collection clears the guessed code from the attempts
+      // record (both handover methods); the count is preserved.
+      if (attemptsSnap.exists || attempt.method === "pickupCode") {
         tx.set(db.collection("pickupCodeAttempts").doc(requestId), {
-          donationId, donorUid, ngoUid, attemptedCode: enteredCode,
-          attemptCount: Math.min(5, priorAttempts + 1),
+          donationId, donorUid, ngoUid, attemptedCode: "",
+          attemptCount: Math.min(5, effectiveAttempts),
           updatedAt: now });
       }
       tx.update(db.collection("allocations").doc(requestId),
@@ -1455,9 +1642,12 @@ export const confirmCollection = onCall(async (request) => {
         handover: donorConfirmed ? req.handover : {
           method: "pickupCode", confirmedAt: Timestamp.now(),
           confirmedById: callerUid, reason: "" } });
-      // One-time code: clear it so it can never be replayed.
+      // One-time code: clear it (and sync the attempt count) so
+      // it can never be replayed.
       tx.set(db.collection("pickupRequestPrivate").doc(requestId),
-        { pickupCode: "", updatedAt: now }, { merge: true });
+        { pickupCode: "",
+          failedCodeAttempts: Math.min(5, effectiveAttempts),
+          updatedAt: now }, { merge: true });
       writeLock(tx, donationId, donorUid, ngoUid, requestId,
         "active", lockSnap.exists ? lockSnap.data() as Doc : null);
       if (markerSnap.exists) {
@@ -1615,65 +1805,141 @@ export const recordDistribution = onCall(async (request) => {
  * user's uid); the admin notification is role-addressed
  * (recipientUid null, recipientRole "Admin") and only sent when
  * approved pickups were closed. Idempotent: a donation with
- * `expiredAt` already set, or in a final status, is skipped and
- * a re-run writes nothing.
+ * `expiryFinalizedAt` already set is skipped and a re-run writes
+ * nothing; a donation interrupted mid-chunking (expiredAt set,
+ * not finalized) resumes where it stopped.
  */
 export const expireDonations = onSchedule("every 15 minutes", async () => {
   const nowMs = Date.now();
-  const due = await db.collection("donations")
-    .where("safeUseDeadline", "<", Timestamp.fromMillis(nowMs))
-    .limit(100).get();
   const system: Actor = { uid: null, role: "System", name: "FoodLink" };
-  for (const dueDoc of due.docs) {
-    const donationId = dueDoc.id;
-    try {
-      await db.runTransaction(async (tx) => {
+  const pendingWhy = "The donation passed its safe-use deadline.";
+  const pickupWhy = "Not collected before the safe-use " +
+    "deadline; the reservation was released.";
+
+  // One donation, expired in bounded chunks: each transaction
+  // closes at most expiryChunkSize requests (<=7 writes each,
+  // under Firestore's 500-write transaction cap), adjusting the
+  // counters and stamping expiredAt on the first chunk so the
+  // listing closes immediately. A final transaction derives the
+  // closing status and stamps expiryFinalizedAt, so a crash
+  // mid-chunking resumes on the next run without duplicating the
+  // closing event/notification, and a finalized donation (even
+  // one left partiallyCollected by a dispute) is never revisited.
+  const expireOne = async (donationId: string): Promise<void> => {
+    let closedPickups = 0;
+    // Safety bound: 1000 chunks x 50 requests per donation/run.
+    for (let chunk = 0; chunk < 1000; chunk++) {
+      const step = await db.runTransaction(async (tx) => {
         const donationRef = db.collection("donations").doc(donationId);
-        const [donationSnap, requestsSnap, allocationsSnap] =
-          await Promise.all([
-            tx.get(donationRef),
-            tx.get(db.collection("pickupRequests")
-              .where("donationId", "==", donationId)),
-            tx.get(db.collection("allocations")
-              .where("donationId", "==", donationId)),
-          ]);
-        if (!donationSnap.exists) return;
+        const donationSnap = await tx.get(donationRef);
+        if (!donationSnap.exists) return { done: true, closed: 0 };
         const donation = donationSnap.data() as Doc;
-        if (donation.expiredAt != null) return;
+        if (donation.expiryFinalizedAt != null) {
+          return { done: true, closed: 0 };
+        }
         const deadlineMs = toMs(donation.safeUseDeadline) ?? 0;
-        if (!isDonationExpirable(str(donation.status) as DonationStatus,
-            nowMs, deadlineMs)) return;
+        if (nowMs <= deadlineMs) return { done: true, closed: 0 };
+        const status = str(donation.status) as DonationStatus;
         const donorUid = str(donation.donorUid);
-        const pendingWhy =
-          "The donation passed its safe-use deadline.";
-        const pickupWhy = "Not collected before the safe-use " +
-          "deadline; the reservation was released.";
         const now = FieldValue.serverTimestamp();
-        const activeAllocations = new Map(allocationsSnap.docs
-          .filter((d) => str((d.data() as Doc).status) === "active")
-          .map((d) => [d.id, d.data() as Doc]));
-        const expirable = requestsSnap.docs.filter((d) =>
-          isRequestExpirable(str((d.data() as Doc).status) as RequestStatus,
+        if (!isDonationExpirable(status, nowMs, deadlineMs)) {
+          // Closed by another path (collected/completed/cancelled)
+          // while chunking: finalize once, notifying only when
+          // expiry had already closed the listing.
+          if (donation.expiredAt != null) {
+            tx.update(donationRef,
+              { expiryFinalizedAt: now, updatedAt: now });
+            if (status === "collected" || status === "completed") {
+              writeEvent(tx, { donationId, requestId: "", donorUid,
+                ngoUid: "", actor: system, eventType: "donationExpired",
+                description: "Listing expired at its safe-use deadline.",
+                fromStatus: status, toStatus: status, reason: pendingWhy });
+              writeAudit(tx, system, "donationExpired", donationId,
+                pendingWhy, {}, "donation");
+              notify(tx, donorUid, system, "donationExpired",
+                "Donation expired",
+                "Your donation passed its safe-use deadline. " +
+                "Uncollected pickups were closed.",
+                donationId, "");
+            }
+          }
+          return { done: true, closed: 0 };
+        }
+        const expirableSnap = await tx.get(
+          db.collection("pickupRequests")
+            .where("donationId", "==", donationId)
+            .where("status", "in",
+              ["pending", "approved", "scheduled", "noShow"])
+            .limit(expiryChunkSize));
+        const expirable = expirableSnap.docs.filter((d) =>
+          isRequestExpirable(
+            str((d.data() as Doc).status) as RequestStatus,
             nowMs, deadlineMs));
-        const [markerSnaps, lockSnaps] = await Promise.all([
-          Promise.all(expirable.map((d) =>
-            tx.get(approvedNgoRef(donationId,
-              str((d.data() as Doc).ngoUid))))),
-          Promise.all(expirable.map((d) =>
-            tx.get(lockRef(donationId,
-              str((d.data() as Doc).ngoUid))))),
-        ]);
+        if (expirable.length === 0) {
+          // Finalize: no uncollected work remains. Collected /
+          // disputed siblings keep the donation from completing.
+          const blockingSnap = await tx.get(
+            db.collection("pickupRequests")
+              .where("donationId", "==", donationId)
+              .where("status", "in",
+                ["approved", "scheduled", "collected", "noShow",
+                  "disputed"])
+              .limit(1));
+          const c = storedCounters(donation);
+          const donationStatus = writeDonationCounters(
+            tx, donationRef, donation, c,
+            { expiring: true, allDelivered: blockingSnap.empty },
+            { expiredAt: donation.expiredAt ?? now,
+              expiryFinalizedAt: now });
+          writeEvent(tx, { donationId, requestId: "", donorUid,
+            ngoUid: "", actor: system, eventType: "donationExpired",
+            description: "Listing expired at its safe-use deadline.",
+            fromStatus: status, toStatus: donationStatus,
+            reason: pendingWhy });
+          writeAudit(tx, system, "donationExpired", donationId,
+            pendingWhy, {}, "donation");
+          notify(tx, donorUid, system, "donationExpired",
+            "Donation expired",
+            closedPickups === 0
+              ? "Your donation passed its safe-use deadline and is " +
+                "no longer shown to NGOs."
+              : "Your donation passed its safe-use deadline. " +
+                "Uncollected pickups were closed.",
+            donationId, "");
+          if (closedPickups > 0) {
+            notifyAdmins(tx, system, "pickupExpired",
+              "Pickups expired",
+              "A donation passed its safe-use deadline with " +
+              "uncollected pickups.",
+              donationId, "");
+          }
+          return { done: true, closed: 0 };
+        }
+        const [allocationSnaps, markerSnaps, lockSnaps] =
+          await Promise.all([
+            Promise.all(expirable.map((d) =>
+              tx.get(db.collection("allocations").doc(d.id)))),
+            Promise.all(expirable.map((d) =>
+              tx.get(approvedNgoRef(donationId,
+                str((d.data() as Doc).ngoUid))))),
+            Promise.all(expirable.map((d) =>
+              tx.get(lockRef(donationId,
+                str((d.data() as Doc).ngoUid))))),
+          ]);
         let releasedReserved = 0;
         let releasedAllocated = 0;
-        let closedPickups = 0;
+        let closed = 0;
         for (const [index, reqDoc] of expirable.entries()) {
           const req = reqDoc.data() as Doc;
           const from = str(req.status) as RequestStatus;
           const pending = from === "pending";
           const ngoUid = str(req.ngoUid);
-          const allocation = activeAllocations.get(reqDoc.id);
+          const allocation = allocationSnaps[index].exists &&
+              str((allocationSnaps[index].data() as Doc).status) ===
+                "active"
+            ? allocationSnaps[index].data() as Doc : null;
           if (allocation) {
-            closedPickups++;
+            closed++;
             releasedReserved += num(allocation.reservedQuantity);
             releasedAllocated += donation.divisible === true
               ? num(req.requestedQuantity)
@@ -1699,8 +1965,7 @@ export const expireDonations = onSchedule("every 15 minutes", async () => {
             description: pending
               ? "Pickup request expired at the safe-use deadline."
               : "Approved pickup expired before collection.",
-            fromStatus: str(donation.status) as DonationStatus,
-            toStatus: str(donation.status) as DonationStatus,
+            fromStatus: status, toStatus: status,
             requestFromStatus: from, requestToStatus: "expired",
             reason, quantity: num(req.requestedQuantity) });
           writeAudit(tx, system, eventType, reqDoc.id, reason);
@@ -1714,42 +1979,46 @@ export const expireDonations = onSchedule("every 15 minutes", async () => {
             donationId, reqDoc.id);
         }
         const c = storedCounters(donation);
-        const siblingBlocking = requestsSnap.docs.some((d) =>
-          ["approved", "scheduled", "collected", "noShow", "disputed"]
-            .includes(str((d.data() as Doc).status)) &&
-          !expirable.some((e) => e.id === d.id));
-        const donationStatus = writeDonationCounters(
+        writeDonationCounters(
           tx, donationRef, donation, {
             allocated: c.allocated - releasedAllocated,
             reserved: c.reserved - releasedReserved,
             collected: c.collected },
-          { expiring: true, allDelivered: !siblingBlocking },
-          { expiredAt: now });
-        writeEvent(tx, { donationId, requestId: "", donorUid, ngoUid: "",
-          actor: system, eventType: "donationExpired",
-          description: "Listing expired at its safe-use deadline.",
-          fromStatus: str(donation.status) as DonationStatus,
-          toStatus: donationStatus, reason: pendingWhy });
-        writeAudit(tx, system, "donationExpired", donationId,
-          pendingWhy, {}, "donation");
-        notify(tx, donorUid, system, "donationExpired",
-          "Donation expired",
-          closedPickups === 0
-            ? "Your donation passed its safe-use deadline and is " +
-              "no longer shown to NGOs."
-            : "Your donation passed its safe-use deadline. " +
-              "Uncollected pickups were closed.",
-          donationId, "");
-        if (closedPickups > 0) {
-          notifyAdmins(tx, system, "pickupExpired",
-            "Pickups expired",
-            "A donation passed its safe-use deadline with " +
-            "uncollected pickups.",
-            donationId, "");
-        }
+          { preserveStatus: true },
+          { expiredAt: donation.expiredAt ?? now });
+        return { done: false, closed };
       });
-    } catch (error) {
-      console.error(`expireDonations: ${donationId} failed`, error);
+      closedPickups += step.closed;
+      if (step.done) return;
     }
+    console.error(
+      `expireDonations: ${donationId} exceeded chunk bound; ` +
+      "the next run resumes it.");
+  };
+
+  // Status-filtered, oldest-deadline-first pages: terminal
+  // donations can never starve the sweep, and each run's work is
+  // bounded (the next run continues where this one stopped).
+  // Needs the composite index status + safeUseDeadline at deploy.
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  for (let page = 0; page < expiryMaxPages; page++) {
+    let query = db.collection("donations")
+      .where("status", "in", [...expirableDonationStatuses])
+      .where("safeUseDeadline", "<",
+        Timestamp.fromMillis(nowMs))
+      .orderBy("safeUseDeadline", "asc")
+      .limit(expiryPageSize);
+    if (cursor) query = query.startAfter(cursor);
+    const due = await query.get();
+    if (due.empty) return;
+    cursor = due.docs[due.docs.length - 1];
+    for (const dueDoc of due.docs) {
+      try {
+        await expireOne(dueDoc.id);
+      } catch (error) {
+        console.error(`expireDonations: ${dueDoc.id} failed`, error);
+      }
+    }
+    if (due.size < expiryPageSize) return;
   }
 });

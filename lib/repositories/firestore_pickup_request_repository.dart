@@ -184,7 +184,8 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
             toStatus == PickupRequestStatus.approved ||
             toStatus == PickupRequestStatus.rejected ||
             toStatus == PickupRequestStatus.cancelled ||
-            toStatus == PickupRequestStatus.expired;
+            toStatus == PickupRequestStatus.expired ||
+            toStatus == PickupRequestStatus.delivered;
         if (needsLock) {
           final lockSnapshot = await transaction.get(
             _lockRef(after.donationId, after.ngoId),
@@ -216,7 +217,9 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
             toStatus == PickupRequestStatus.approved ||
             toStatus == PickupRequestStatus.scheduled ||
             toStatus == PickupRequestStatus.cancelled ||
-            toStatus == PickupRequestStatus.expired;
+            toStatus == PickupRequestStatus.expired ||
+            toStatus == PickupRequestStatus.delivered ||
+            toStatus == PickupRequestStatus.rejected;
         if (needsMarker) {
           final markerSnapshot = await transaction.get(
             _markerRef(after.donationId, after.ngoId),
@@ -354,11 +357,28 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
       }
       for (final id in donationWrites) {
         // Workflow fields only: a pickup batch never rewrites
-        // listing content.
+        // listing content. Phase 8: name the single causing
+        // request so rules can verify the exact counter delta;
+        // moderation fields are written only when they change.
+        final beforeDonation = state.donations[id];
+        final afterDonation = planned.donations[id]!;
+        final moderationTouched =
+            beforeDonation == null ||
+            beforeDonation.moderationReason != afterDonation.moderationReason ||
+            beforeDonation.statusBeforeReview !=
+                afterDonation.statusBeforeReview ||
+            beforeDonation.cancelledByAdmin != afterDonation.cancelledByAdmin;
+        final causing = batch.requestChanges
+            .where((c) => c.after.donationId == id)
+            .toList();
         transaction.update(
           _donationRef(id),
           _donationWorkflowToDocument(
-            planned.donations[id]!,
+            afterDonation,
+            includeModeration: moderationTouched,
+            lastWorkflowRequestId: causing.length == 1
+                ? causing.single.after.id
+                : null,
             // Phase 7: only a cancel clears image references in a
             // workflow write; every other workflow update leaves
             // imageRefs to the owner's content writes, so it can
@@ -840,7 +860,8 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
           : CollectionRejection(
               reason: CollectionRejectionReason.values.firstWhere(
                 (r) => r.name == rejection['reason'],
-                orElse: () => CollectionRejectionReason.other,
+                orElse: () =>
+                    throw const FormatException('Unknown rejection reason.'),
               ),
               recordedAt: _readDate(rejection['recordedAt']) ?? DateTime.now(),
               note: rejection['note'] as String? ?? '',
@@ -851,7 +872,9 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
           ? null
           : DistributionException.values.firstWhere(
               (e) => e.name == data['distributionException'],
-              orElse: () => DistributionException.other,
+              orElse: () => throw const FormatException(
+                'Unknown distribution exception.',
+              ),
             ),
       statusBeforeDispute: data['statusBeforeDispute'] == null
           ? null
@@ -861,7 +884,8 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
           : HandoverConfirmation(
               method: HandoverMethod.values.firstWhere(
                 (m) => m.name == handover['method'],
-                orElse: () => HandoverMethod.donorConfirmed,
+                orElse: () =>
+                    throw const FormatException('Unknown handover method.'),
               ),
               confirmedAt: _readDate(handover['confirmedAt']) ?? DateTime.now(),
               confirmedById: handover['confirmedById'] as String? ?? '',
@@ -873,6 +897,8 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
   Map<String, dynamic> _donationWorkflowToDocument(
     DonationModel d, {
     bool clearImageRefs = false,
+    bool includeModeration = false,
+    String? lastWorkflowRequestId,
   }) {
     return {
       if (clearImageRefs) 'imageRefs': <String>[],
@@ -882,10 +908,11 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
       'collectedQuantity': d.collectedQuantity,
       'remainingQuantity': d.remainingQuantity,
       'expiredAt': _timestamp(d.expiredAt),
-      'moderationReason': d.moderationReason,
-      'statusBeforeReview': d.statusBeforeReview?.name,
-      'cancelledByAdmin': d.cancelledByAdmin,
+      if (includeModeration) 'moderationReason': d.moderationReason,
+      if (includeModeration) 'statusBeforeReview': d.statusBeforeReview?.name,
+      if (includeModeration) 'cancelledByAdmin': d.cancelledByAdmin,
       'cancellationReason': d.cancellationReason,
+      'lastWorkflowRequestId': lastWorkflowRequestId,
       'updatedAt': FieldValue.serverTimestamp(),
     };
   }

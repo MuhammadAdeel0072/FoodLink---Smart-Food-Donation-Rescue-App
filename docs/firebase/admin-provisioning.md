@@ -51,18 +51,15 @@ writes: `users/{uid}.role = "Admin"`, custom claim
 it needs the owner's credentials, so the owner writes (or asks
 for) it when the first Admin is needed.
 
-### 2. What the in-app `createAdminAccount` does — and its removal
+### 2. In-app Admin creation: removed (Phase 5, DEC-06)
 
-`DonorState.createAdminAccount` still exists in the app (Phase 4)
-and still works against the in-memory session: an admin creates
-another admin's Auth user and session profile. But it **cannot
-provision a durable Admin**: the Firestore document it writes
-carries no role (the rules forbid it), so the new admin cannot
-sign in until the owner provisions them through path A or B
-above. The method is removed in Phase 5 (DEC-06), when the
-trusted path is the only path. Until then it is a convenience for
-the demo flow, not a provisioning mechanism — do not mistake a
-successful in-app creation for a provisioned Admin.
+There is no in-app Admin creation. `DonorState.createAdminAccount`
+was removed in Phase 5; the repository-level `addUser` path
+requires a signed-in active Admin (Phase 8 guard) and still
+writes a role-less profile document — the new account cannot
+sign in until the owner provisions the role through path A or B
+above. A session-cache role never grants Admin by itself: rules
+require the mirrored claim **and** the active Admin document.
 
 ### 3. NGO approval: still any Admin (open question)
 

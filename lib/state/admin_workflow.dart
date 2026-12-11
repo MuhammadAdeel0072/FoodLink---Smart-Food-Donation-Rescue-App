@@ -537,9 +537,7 @@ extension AdminWorkflow on DonorState {
       to,
       (r) => r.copyWith(
         clearStatusBeforeDispute: true,
-        decisionReason: cancelPickup
-            ? 'Cancelled by an administrator after a dispute: $decision'
-            : null,
+        decisionReason: cancelPickup ? decision : null,
       ),
     );
     if (donation != null) _syncDonationStatus(donation.id);

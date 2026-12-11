@@ -74,7 +74,10 @@ void main() {
         loginAsSampleDonor(s);
         s.respondToReschedule('req-3', accept: false);
         final confirmed = req(s, 'req-3').confirmedPickupTime;
-        final newTime = DateTime.now().add(const Duration(hours: 3));
+        final newTime = don(
+          s,
+          'don-3',
+        ).pickupStart.add(const Duration(minutes: 90));
         s.proposeReschedule(
           'req-3',
           newTime: newTime,
@@ -126,7 +129,10 @@ void main() {
       expect(
         () => s.confirmPickup(
           'req-3',
-          pickupTime: DateTime.now().add(const Duration(hours: 4)),
+          pickupTime: don(
+            s,
+            'don-3',
+          ).pickupStart.add(const Duration(minutes: 90)),
           instructions: 'Back entrance.',
         ),
         throwsA(
@@ -167,12 +173,15 @@ void main() {
       s.respondToReschedule('req-3', accept: false);
       s.proposeReschedule(
         'req-3',
-        newTime: DateTime.now().add(const Duration(hours: 3)),
+        newTime: don(s, 'don-3').pickupStart.add(const Duration(minutes: 90)),
       );
       expect(
         () => s.confirmPickup(
           'req-3',
-          pickupTime: DateTime.now().add(const Duration(hours: 4)),
+          pickupTime: don(
+            s,
+            'don-3',
+          ).pickupStart.add(const Duration(minutes: 100)),
           instructions: 'Back entrance.',
         ),
         throwsA(
@@ -190,7 +199,10 @@ void main() {
       loginAsSampleDonor(s);
       s.respondToReschedule('req-3', accept: false);
       final previous = req(s, 'req-3').confirmedPickupTime!;
-      final newTime = DateTime.now().add(const Duration(hours: 4));
+      final newTime = don(
+        s,
+        'don-3',
+      ).pickupStart.add(const Duration(minutes: 90));
       s.confirmPickup('req-3', pickupTime: newTime, instructions: 'Gate 2.');
       expect(req(s, 'req-3').confirmedPickupTime, newTime);
       final h = s.history.last;

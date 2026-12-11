@@ -18,9 +18,12 @@ on every write.
 
 The donation document's `imageRefs` holds these storage **paths**,
 never image binaries and never download URLs: a download URL carries
-a token that bypasses Storage rules for anyone holding it, while a
-path is resolved through the image store under the viewer's own
-auth, so the rules read model still applies at display time.
+a token that bypasses Storage rules for anyone holding it (Phase 8
+finding). Display downloads the bytes through the image store
+(`getData`, 5 MB cap) under the viewer's own auth, so the rules
+read model applies on every display and no bearer URL exists.
+Uploads strip JPEG APP1 (EXIF/XMP) segments and PNG eXIf chunks
+so geotagged photos cannot leak the exact pickup location.
 
 ## Limits (DEC-19)
 
@@ -33,23 +36,31 @@ Enforced in three places:
 2. The image store (`validateDonationImageUpload`): ownership
    (`actorUid == donorUid`), type, size, sniffed-type match, count —
    all before any bytes move.
-3. `storage.rules`: owner-only write under the owner's UID path,
-   `image/jpeg|png`, ≤5 MB. The count limit cannot be expressed in
-   Storage rules; it is enforced by (1) and (2), and by trusted
-   logic after Functions deploy.
+3. `storage.rules` (Phase 8): active trusted Donor only, own
+   donation in `draft`/`available` for create/update
+   (`cancelled` also allowed for delete cleanup), extension must
+   match content type, custom metadata and download tokens
+   denied, ≤5 MB. The count limit cannot be expressed in
+   Storage rules; it is enforced by (1) and (2), by the ≤5
+   `imageRefs` bound in `firestore.rules`, and by trusted logic
+   after Functions deploy.
 
 ## Read model
 
-Mirrors the Firestore donation read model: the owner, an admin
-(mirrored custom claim, DEC-10 — closed until Functions mirror it),
-or a verified active NGO while the listing is open or while it holds
-the pickup lock. The NGO/donation checks read the trusted Firestore
-documents via the cross-service `firestore.get()`.
+Mirrors the Firestore donation read model (Phase 8 audit aligned
+the pair): the active owner, an admin (mirrored claim **and**
+active Admin document — closed until Functions mirror the claim),
+or a verified active NGO while the listing is open or while it
+holds an **active** pickup lock. Admin/NGO reads are bound to an
+image actually referenced by the donation's `imageRefs`;
+unreferenced/orphan objects are unreadable, and listing object
+names is owner/Admin only (NGOs never list). The checks read the
+trusted Firestore documents via cross-service `firestore.get()`.
 
 Interim boundary: any future read branch added to `firestore.rules`
-must be mirrored in `storage.rules` by hand (Phase 8 audit checks
-the pair). NGO verification documents have no Storage path yet —
-their upload phase has not landed, and the catch-all denies them.
+must be mirrored in `storage.rules` by hand. NGO verification
+documents have no Storage path yet — their upload phase has not
+landed, and the catch-all denies them.
 
 ## Orphan cleanup
 

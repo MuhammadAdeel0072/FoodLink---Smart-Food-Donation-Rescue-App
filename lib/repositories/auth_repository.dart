@@ -303,7 +303,10 @@ abstract class AuthRepository {
         updated.role != existing.role ||
         updated.status != existing.status ||
         updated.verificationStatus != existing.verificationStatus ||
-        updated.emailVerified != existing.emailVerified) {
+        updated.emailVerified != existing.emailVerified ||
+        (updated.verificationIsDemo && !existing.verificationIsDemo) ||
+        updated.isSampleAccount != existing.isSampleAccount ||
+        updated.provisioningPending != existing.provisioningPending) {
       throw ArgumentError(
         'Email, role, account status, NGO verification and email '
         'verification cannot be changed through updateUser.',
@@ -324,7 +327,10 @@ abstract class AuthRepository {
     if (updated.id != existing.id ||
         updated.email.toLowerCase() != existing.email.toLowerCase() ||
         updated.role != existing.role ||
-        updated.emailVerified != existing.emailVerified) {
+        updated.emailVerified != existing.emailVerified ||
+        updated.verificationIsDemo != existing.verificationIsDemo ||
+        updated.isSampleAccount != existing.isSampleAccount ||
+        updated.provisioningPending != existing.provisioningPending) {
       throw ArgumentError(
         'Email, role and email verification cannot be changed '
         'through updateTrustedFields.',

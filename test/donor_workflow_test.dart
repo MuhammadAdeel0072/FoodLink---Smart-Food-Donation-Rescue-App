@@ -344,7 +344,11 @@ void main() {
       state.respondToReschedule('req-3', accept: false);
       state.confirmPickup(
         'req-3',
-        pickupTime: DateTime.now().add(const Duration(hours: 5)),
+        // Inside don-3's pickup window (Phase 8).
+        pickupTime: state.donationRepository
+            .getById('don-3')!
+            .pickupStart
+            .add(const Duration(minutes: 90)),
         instructions: 'Back entrance.',
       );
       expect(state.notificationsFor('ngo-3').first.type, 'pickupUpdated');

@@ -66,16 +66,30 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
   /// away into Welcome before the user could read it.
   bool _unresolvableRole = false;
 
+  /// True when the auth stream itself errored (Phase 8): show a
+  /// retryable error instead of hanging on loading forever.
+  bool _streamError = false;
+
   @override
   void initState() {
     super.initState();
-    _subscription = _state.auth.authStateChanges.listen(_onAuthEvent);
+    _subscription = _state.auth.authStateChanges.listen(
+      _onAuthEvent,
+      onError: (Object _) {
+        if (!mounted) return;
+        setState(() {
+          _resolved = true;
+          _streamError = true;
+        });
+      },
+    );
   }
 
   void _onAuthEvent(UserModel? user) {
     if (!mounted) return;
     final wasSignedIn = _user != null;
-    if (user != null && !_isKnownRole(user.role)) {
+    if (user != null &&
+        (!_isKnownRole(user.role) || user.status == AccountStatus.suspended)) {
       // The Firebase session is real but the app has no profile — and
       // therefore no role — for it (Phase 1 profiles are session-only;
       // Phase 4 persists them). Never route an account without an
@@ -112,6 +126,7 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
     setState(() {
       _user = user;
       _resolved = true;
+      _streamError = false;
       _signingOutUnresolved = false;
       // A fresh sign-in with an established role clears the error
       // state; a plain sign-out never reaches here while it is set.
@@ -165,6 +180,14 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_streamError && _user == null) {
+      return _UnresolvableRoleScreen(
+        onBackToWelcome: _clearRoleError,
+        message:
+            'We could not check your session. Check your connection '
+            'and try again.',
+      );
+    }
     if (!_resolved) {
       return const _AuthLoadingScreen();
     }
@@ -174,6 +197,11 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
     final user = _user;
     if (user == null) {
       return const WelcomeScreen();
+    }
+    if (user.provisioningPending) {
+      // Phase 8: a just-registered account has no trusted role
+      // yet; no dashboard until provisioning lands.
+      return _ProvisioningPendingScreen(state: _state);
     }
     // Phase 3 (FR-03): an unverified user still reaches their
     // dashboard — only NGO pickup requests are gated on verification,
@@ -226,9 +254,15 @@ class _AuthLoadingScreen extends StatelessWidget {
 /// shown and the session has been ended — the user only gets back to
 /// Welcome by tapping the action, which clears this state in the gate.
 class _UnresolvableRoleScreen extends StatelessWidget {
-  const _UnresolvableRoleScreen({required this.onBackToWelcome});
+  const _UnresolvableRoleScreen({
+    required this.onBackToWelcome,
+    this.message =
+        "We couldn't establish a role for your account, so no "
+        'dashboard can be shown. Your session has been ended.',
+  });
 
   final VoidCallback onBackToWelcome;
+  final String message;
 
   @override
   Widget build(BuildContext context) {
@@ -247,15 +281,60 @@ class _UnresolvableRoleScreen extends StatelessWidget {
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 8),
-              const Text(
-                "We couldn't establish a role for your account, so no "
-                'dashboard can be shown. Your session has been ended.',
-                textAlign: TextAlign.center,
-              ),
+              Text(message, textAlign: TextAlign.center),
               const SizedBox(height: 24),
               FilledButton(
                 onPressed: onBackToWelcome,
                 child: const Text('Back to Welcome'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Pending-provisioning state (Phase 8): registration succeeded but
+/// trusted logic has not written the role document yet, so no
+/// dashboard is shown. Refresh re-reads the document; once the
+/// role lands the gate routes normally.
+class _ProvisioningPendingScreen extends StatelessWidget {
+  const _ProvisioningPendingScreen({required this.state});
+
+  final DonorState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.hourglass_top_outlined, size: 48),
+              const SizedBox(height: 16),
+              const Text(
+                'Your account is being set up.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'We are finishing your account setup. Please check '
+                'again in a little while.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: () =>
+                    state.auth.refreshCurrentUser().catchError((_) => null),
+                child: const Text('Check again'),
+              ),
+              TextButton(
+                onPressed: () => state.auth.logout().catchError((_) {}),
+                child: const Text('Sign out'),
               ),
             ],
           ),

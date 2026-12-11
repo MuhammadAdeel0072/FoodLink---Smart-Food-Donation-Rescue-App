@@ -84,7 +84,7 @@ void main() {
     expect(rules, contains('match /ngoProfiles/{uid}'));
     expect(
       rules,
-      contains('allow read: if resource == null || isOwner(uid) || isAdmin();'),
+      contains('allow read: if (resource == null && isSignedIn())'),
     );
   });
 
@@ -269,10 +269,10 @@ void main() {
     // Admin writes on a request are dispute close, closing
     // pending requests when removing the donation, and expiry —
     // never approve/reject/collect/deliver.
-    expect(requests, contains('Admin dispute write'));
+    expect(requests, contains('Admin closes dispute'));
     expect(requests, contains("oldStatus() == 'disputed'"));
     expect(requests, contains("oldStatus() == 'pending'"));
-    expect('isAdmin()'.allMatches(requests).length, 4);
+    expect('isAdmin()'.allMatches(requests).length, 5);
     // No admin approval/collection/delivery transitions exist.
     expect(
       requests.contains("isAdmin()\n            && oldStatus() == 'pending'"),
@@ -285,7 +285,7 @@ void main() {
     // Phase 4/5 ones); events deny update+delete together.
     expect(
       'allow delete: if false;'.allMatches(rules).length,
-      greaterThanOrEqualTo(12),
+      greaterThanOrEqualTo(11),
     );
   });
 
@@ -303,7 +303,7 @@ void main() {
       isFalse,
     );
     // Collect: donorConfirmed map shape, quantity may be zero.
-    expect(rules, contains(".get('method', '') == 'donorConfirmed'"));
+    expect(rules, contains("'donorConfirmed',"));
     expect(rules.contains('donorConfirmed\', false'), isFalse);
     // Approval: non-divisible full-lot delta.
     expect(rules, contains(".get('divisible', true) == false"));
@@ -334,10 +334,7 @@ void main() {
       'match /allocations/{requestId}',
       'match /donationPrivate/{donationId}',
     );
-    expect(
-      allocations,
-      contains("'active', 'collected', 'delivered', 'released', 'refused'"),
-    );
+    expect(allocations, contains("newStatus() == 'delivered'"));
     expect(allocations.contains("'completed'"), isFalse);
     // Probing a not-yet-existing document inside a transaction
     // must not error-deny.

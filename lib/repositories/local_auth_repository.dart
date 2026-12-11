@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../models/user_model.dart';
 import '../models/user_role.dart';
 import 'auth_repository.dart';
@@ -166,6 +168,10 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   /// the demo preview was removed in Phase 5 (DEC-18), and these
   /// methods exist only on this fake, not on [AuthRepository].
   UserModel _loginAsSample(String id) {
+    // Phase 8: sample sign-in is debug/test only, never release.
+    if (!kDebugMode) {
+      throw StateError('Sample accounts are not available.');
+    }
     final user = _users.firstWhere(
       (u) => u.id == id,
       orElse: () => throw StateError('Sample account $id is not seeded.'),

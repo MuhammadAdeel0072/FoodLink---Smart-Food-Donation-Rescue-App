@@ -463,18 +463,20 @@ void main() {
         'moderationReason': 'Checked',
         'statusBeforeReview': 'available',
       });
-      final edited = donationModel(quantity: 12)
-          .copyWith(foodName: 'Vegetable Biryani');
+      // Phase 8: quantity is frozen once allocated; edit content only.
+      final edited = donationModel().copyWith(
+        foodName: 'Vegetable Biryani',
+      );
       final saved = await donationRepo.updateDonation(
         edited,
         actorUid: donor.id,
       );
       expect(saved.allocatedQuantity, 4);
-      expect(saved.remainingQuantity, 8);
+      expect(saved.remainingQuantity, 6);
       expect(saved.moderationReason, 'Checked');
       data = await doc('donations', donation.id);
       expect(data!['allocatedQuantity'], 4);
-      expect(data['remainingQuantity'], 8);
+      expect(data['remainingQuantity'], 6);
       expect(data['moderationReason'], 'Checked');
       expect(data['foodName'], 'Vegetable Biryani');
     });
@@ -1827,7 +1829,7 @@ void main() {
 
       await repo.applyChanges(
         PickupSyncBatch(
-          actor: ngo,
+          actor: donor,
           requestChanges: [
             PickupRequestChange(before: scheduled, after: expiredApproved),
             PickupRequestChange(before: pendingRequest, after: expiredPending),
@@ -1849,17 +1851,17 @@ void main() {
               'pickupExpired',
               donation,
               expiredApproved,
-              ngo,
+              donor,
             ),
             notification(
               ngo2.id,
               'requestExpired',
               donation,
               expiredPending,
-              ngo,
+              donor,
             ),
-            notification(donor.id, 'donationExpired', donation, null, ngo),
-            notification('role:Admin', 'pickupExpired', donation, null, ngo),
+            notification(donor.id, 'donationExpired', donation, null, donor),
+            notification('role:Admin', 'pickupExpired', donation, null, donor),
           ],
         ),
       );
@@ -1881,7 +1883,7 @@ void main() {
       );
       expect(system, hasLength(3));
       expect(system.first.data()['actorRole'], 'System');
-      expect(system.first.data()['actorUid'], ngo.id);
+      expect(system.first.data()['actorUid'], donor.id);
       // The expired NGO no longer loads instructions.
       final ngoSnapshot = await repo.loadForUser(ngo);
       expect(ngoSnapshot.requests.single.pickupInstructions, isEmpty);
@@ -1903,10 +1905,9 @@ void main() {
         afterApprove,
         requester: ngo,
       );
-      final past = DateTime.now().subtract(const Duration(hours: 1));
       final scheduled = approved.copyWith(
         status: PickupRequestStatus.scheduled,
-        confirmedPickupTime: past,
+        confirmedPickupTime: DateTime.now().add(const Duration(minutes: 90)),
         pickupInstructions: 'House 12, Street 3.',
         pickupCode: '123456',
       );
@@ -1986,7 +1987,16 @@ void main() {
         ),
       );
 
-      final noShow = declined.copyWith(
+      // Time passes: the confirmed instant is now in the past
+      // (stored document and model agree), so a no-show may be
+      // reported. Phase 8 confirm validation forbids confirming
+      // directly into the past.
+      final past = DateTime.now().subtract(const Duration(hours: 1));
+      await firestore.collection('pickupRequests').doc(declined.id).update({
+        'confirmedPickupTime': Timestamp.fromDate(past),
+      });
+      final declinedPast = declined.copyWith(confirmedPickupTime: past);
+      final noShow = declinedPast.copyWith(
         status: PickupRequestStatus.noShow,
         noShowReport: NoShowReport(
           reportedByRole: 'Donor',
@@ -1999,7 +2009,7 @@ void main() {
         PickupSyncBatch(
           actor: donor,
           requestChanges: [
-            PickupRequestChange(before: declined, after: noShow),
+            PickupRequestChange(before: declinedPast, after: noShow),
           ],
           events: [event(donation, noShow, 'noShowReported', donor)],
           notifications: [

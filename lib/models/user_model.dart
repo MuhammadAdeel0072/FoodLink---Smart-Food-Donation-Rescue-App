@@ -109,6 +109,7 @@ class UserModel {
     this.serviceArea = '',
     this.isSampleAccount = false,
     this.emailVerified = false,
+    this.provisioningPending = false,
   });
 
   /// The stable user ID: the Firebase UID for real accounts, the seeded
@@ -167,6 +168,14 @@ class UserModel {
   /// verification, and NGO verification never implies it.
   final bool emailVerified;
 
+  /// True only for a just-registered Firebase account whose trusted
+  /// role has not been provisioned yet (Phase 8). The requested
+  /// role is carried for display, but the auth gate shows a
+  /// pending-provisioning state instead of a dashboard and the
+  /// security rules deny privileged writes until trusted logic
+  /// writes `users/{uid}.role` + `accountStatus`.
+  final bool provisioningPending;
+
   /// [copyWith] has no `role` parameter on purpose (Phase 1 interim
   /// hardening, SRS §8.3): a role change never happens by copying a
   /// record. [AuthRepository.updateUser] additionally refuses any record
@@ -188,6 +197,7 @@ class UserModel {
     String? organizationAddress,
     String? serviceArea,
     bool? emailVerified,
+    bool? provisioningPending,
   }) {
     return UserModel(
       id: id ?? this.id,
@@ -208,6 +218,7 @@ class UserModel {
       serviceArea: serviceArea ?? this.serviceArea,
       isSampleAccount: isSampleAccount,
       emailVerified: emailVerified ?? this.emailVerified,
+      provisioningPending: provisioningPending ?? this.provisioningPending,
     );
   }
 
@@ -233,28 +244,41 @@ class UserModel {
       'serviceArea': serviceArea,
       'isSampleAccount': isSampleAccount,
       'emailVerified': emailVerified,
+      'provisioningPending': provisioningPending,
     };
   }
 
   factory UserModel.fromMap(Map<String, dynamic> map) {
+    // Fail closed (Phase 8): an unknown/missing role, status or
+    // verification state is never defaulted to Donor/active.
+    final role = map['role'];
+    if (role is! String ||
+        (role != 'Donor' && role != 'NGO' && role != 'Admin')) {
+      throw const FormatException('Unknown or missing role.');
+    }
     return UserModel(
       id: map['id'] as String? ?? '',
       name: map['name'] as String? ?? '',
       email: map['email'] as String? ?? '',
       phone: map['phone'] as String? ?? '',
-      role: map['role'] as String? ?? 'Donor',
+      role: role,
       donorType: map['donorType'] as String? ?? 'Household',
       ngoDescription: map['ngoDescription'] as String? ?? '',
       workingArea: map['workingArea'] as String? ?? '',
       communitiesServed: map['communitiesServed'] as String? ?? '',
-      status: AccountStatus.values.firstWhere(
-        (s) => s.name == map['status'],
-        orElse: () => AccountStatus.active,
-      ),
-      verificationStatus: NgoVerificationStatus.values.firstWhere(
-        (s) => s.name == map['verificationStatus'],
-        orElse: () => NgoVerificationStatus.notSubmitted,
-      ),
+      status: switch (map['status']) {
+        'active' => AccountStatus.active,
+        'suspended' => AccountStatus.suspended,
+        _ => throw const FormatException('Unknown account status.'),
+      },
+      verificationStatus: switch (map['verificationStatus']) {
+        'notSubmitted' => NgoVerificationStatus.notSubmitted,
+        'pending' => NgoVerificationStatus.pending,
+        'verified' => NgoVerificationStatus.verified,
+        'rejected' => NgoVerificationStatus.rejected,
+        'suspended' => NgoVerificationStatus.suspended,
+        _ => throw const FormatException('Unknown verification status.'),
+      },
       verificationIsDemo: map['verificationIsDemo'] as bool? ?? false,
       contactPerson: map['contactPerson'] as String? ?? '',
       officialEmail: map['officialEmail'] as String? ?? '',
@@ -262,6 +286,7 @@ class UserModel {
       serviceArea: map['serviceArea'] as String? ?? '',
       isSampleAccount: map['isSampleAccount'] as bool? ?? false,
       emailVerified: map['emailVerified'] as bool? ?? false,
+      provisioningPending: map['provisioningPending'] as bool? ?? false,
     );
   }
 

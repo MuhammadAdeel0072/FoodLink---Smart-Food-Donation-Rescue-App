@@ -349,6 +349,24 @@ void main() {
     }, SetOptions(merge: true));
   }
 
+  /// Phase 8: trusted-field changes and addUser require a signed-in
+  /// active admin. Registers an account, provisions it as Admin
+  /// (trusted write), and signs back in as that admin.
+  Future<UserModel> signInFakeAdmin(
+    FirebaseAuthRepository repo,
+    String email,
+  ) async {
+    final created = await repo.register(
+      name: 'Fake Admin',
+      email: email,
+      phone: '',
+      password: 'AdminPass1',
+    );
+    await provisionFakeProfile(created.id, role: 'Admin');
+    await repo.logout();
+    return repo.login(email: email, password: 'AdminPass1');
+  }
+
   group('FirebaseAuthRepository (fake platform)', () {
     test('registration uses the Firebase UID as the stable ID', () async {
       final repo = repository();
@@ -538,11 +556,16 @@ void main() {
 
     test('a suspended profile cannot log in', () async {
       final repo = repository();
-      final created = await repo.register(
-        name: 'To Suspend',
-        email: 'suspend@foodlink.demo',
-        phone: '',
-        password: 'secret1',
+      await signInFakeAdmin(repo, 'boss-suspend@foodlink.demo');
+      final created = await repo.addUser(
+        const UserModel(
+          id: 'local',
+          name: 'To Suspend',
+          email: 'suspend@foodlink.demo',
+          phone: '',
+          role: 'Donor',
+        ),
+        password: 'Secret12',
       );
       await provisionFakeProfile(created.id);
       // Phase 4: a suspension is a trusted-field change — it goes
@@ -552,7 +575,7 @@ void main() {
       );
       await repo.logout();
       await expectLater(
-        repo.login(email: 'suspend@foodlink.demo', password: 'secret1'),
+        repo.login(email: 'suspend@foodlink.demo', password: 'Secret12'),
         throwsA(
           isA<ArgumentError>().having(
             (e) => e.message,
@@ -729,6 +752,7 @@ void main() {
 
     test('addUser creates an admin with a Firebase UID', () async {
       final repo = repository();
+      final creator = await signInFakeAdmin(repo, 'boss-add@foodlink.demo');
       final admin = await repo.addUser(
         const UserModel(
           id: 'admin-local',
@@ -743,8 +767,9 @@ void main() {
       expect(admin.id, isNot('admin-local'));
       expect(admin.role, 'Admin');
       // addUser never signs the new account in (owner provisioning
-      // path only; no in-app Admin creation, DEC-06).
-      expect(repo.currentUser, isNull);
+      // path only; no in-app Admin creation, DEC-06); the creating
+      // admin's session is untouched.
+      expect(repo.currentUser?.id, creator.id);
       expect(repo.getUserById(admin.id)?.email, 'admin2@foodlink.demo');
       // Phase 4 (DEC-06): the new admin's document carries no role
       // until the owner provisions them — provision it here, as the
@@ -1041,11 +1066,16 @@ void main() {
 
     test('a suspension applied in-session survives a re-login', () async {
       final repo = repository();
-      final created = await repo.register(
-        name: 'Session Suspended',
-        email: 'sesssusp@foodlink.demo',
-        phone: '',
-        password: 'secret1',
+      await signInFakeAdmin(repo, 'boss-sess@foodlink.demo');
+      final created = await repo.addUser(
+        const UserModel(
+          id: 'local',
+          name: 'Session Suspended',
+          email: 'sesssusp@foodlink.demo',
+          phone: '',
+          role: 'Donor',
+        ),
+        password: 'Secret12',
       );
       await provisionFakeProfile(created.id);
       // The admin suspends in-session: the session record changes,
@@ -1060,7 +1090,7 @@ void main() {
       expect(docData['accountStatus'], 'active');
       await repo.logout();
       await expectLater(
-        repo.login(email: 'sesssusp@foodlink.demo', password: 'secret1'),
+        repo.login(email: 'sesssusp@foodlink.demo', password: 'Secret12'),
         throwsA(
           isA<ArgumentError>().having(
             (e) => e.message,
@@ -1074,11 +1104,16 @@ void main() {
     test('updateTrustedFields never writes trusted fields to the '
         'document', () async {
       final repo = repository();
-      final created = await repo.register(
-        name: 'Trusted Fields',
-        email: 'trusted@foodlink.demo',
-        phone: '',
-        password: 'secret1',
+      await signInFakeAdmin(repo, 'boss-trusted@foodlink.demo');
+      final created = await repo.addUser(
+        const UserModel(
+          id: 'local',
+          name: 'Trusted Fields',
+          email: 'trusted@foodlink.demo',
+          phone: '',
+          role: 'Donor',
+        ),
+        password: 'Secret12',
       );
       await provisionFakeProfile(created.id);
       repo.updateTrustedFields(
@@ -1100,7 +1135,7 @@ void main() {
         name: 'Before Rename',
         email: 'rename@foodlink.demo',
         phone: '',
-        password: 'secret1',
+        password: 'Secret12',
       );
       await provisionFakeProfile(created.id);
       // The document changes elsewhere (another device, the owner
@@ -1115,6 +1150,7 @@ void main() {
 
     test('addUser writes a role-less profile document', () async {
       final repo = repository();
+      await signInFakeAdmin(repo, 'boss-doc@foodlink.demo');
       final admin = await repo.addUser(
         const UserModel(
           id: 'admin-local',

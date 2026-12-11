@@ -53,9 +53,19 @@
 //     cannot prove the text holds no private data. Clients must
 //     never embed address/code/contact; Functions validate later.
 //
-// Admin checks read the mirrored custom claim (DEC-10). Until the
-// Functions that mirror it deploy, nobody carries it and the admin
-// branches are closed — fail closed.
+// Admin checks read the mirrored custom claim (DEC-10) AND the
+// trusted users document (role Admin + accountStatus active), so a
+// suspended/demoted admin loses rule access immediately even with a
+// stale claim. Until the Functions that mirror the claim deploy,
+// nobody carries it and the admin branches are closed — fail closed.
+//
+// Phase 8 (security audit, docs/firebase/security-audit.md): every
+// workflow write is bound to the request transition that causes it
+// (per-branch field allowlists, lock/marker/allocation after-state
+// checks, donation counter deltas named by lastWorkflowRequestId),
+// role/accountStatus are rechecked on participant branches, and
+// guests get no existence oracle (resource == null reads require
+// sign-in).
 //
 // Deploy (owner only, after review):
 //   firebase deploy --only firestore:rules
@@ -71,14 +81,37 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
     // Mirrored custom claim (DEC-10); never a client-supplied role.
-    function isAdmin() {
+    function hasAdminClaim() {
       return isSignedIn() && request.auth.token.get('role', '') == 'Admin';
     }
+    // Trusted role + active status from users/{uid} (DEC-10 source
+    // of truth). Missing/malformed documents fail closed.
+    function hasActiveRole(role) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userData(request.auth.uid).get('role', '') == role
+        && userData(request.auth.uid).get('accountStatus', '') == 'active';
+    }
+    function isAdmin() {
+      return hasAdminClaim() && hasActiveRole('Admin');
+    }
+    function isActiveDonor() { return hasActiveRole('Donor'); }
+    function isActiveNgoRole() { return hasActiveRole('NGO'); }
     function oldStatus() { return resource.data.get('status', ''); }
     function newStatus() { return request.resource.data.get('status', ''); }
     function serverUpdatedAt() {
-      return request.resource.data.get('updatedAt', request.time)
-        == request.time;
+      return 'updatedAt' in request.resource.data
+        && request.resource.data.get('updatedAt', null) == request.time;
+    }
+    function serverCreatedAt() {
+      return 'createdAt' in request.resource.data
+        && request.resource.data.get('createdAt', null) == request.time;
+    }
+    function boundedString(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+    function optBoundedString(v, max) {
+      return v == null || boundedString(v, 0, max);
     }
     function affected() {
       return request.resource.data.diff(resource.data).affectedKeys();
@@ -102,7 +135,8 @@ service cloud.firestore {
     // (createdAt/eventAt/updatedAt/readAt) stay == request.time.
     function clientTimestamp(v) {
       return v is timestamp
-        && v <= request.time + duration.value(5, 'm');
+        && v <= request.time + duration.value(5, 'm')
+        && v >= request.time - duration.value(7, 'd');
     }
 
     // Cross-document accessors (get = pre-batch, getAfter = the
@@ -134,49 +168,112 @@ service cloud.firestore {
         && lockAfterData(donationId, request.auth.uid)
              .get('donationId', '') == donationId
         && lockAfterData(donationId, request.auth.uid)
-             .get('ngoUid', '') == request.auth.uid;
+             .get('ngoUid', '') == request.auth.uid
+        && lockAfterData(donationId, request.auth.uid)
+             .get('status', '') == 'active';
+    }
+    function lockData(donationId, ngoUid) {
+      return get(/databases/$(database)/documents/activePickupRequests/$(donationId + '_' + ngoUid)).data;
+    }
+    // Active duplicate lock for the caller on this donation, bound
+    // to its fields (a released lock grants nothing — Phase 8).
+    function hasActiveDonationLock(donationId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
+        && lockData(donationId, request.auth.uid)
+             .get('donationId', '') == donationId
+        && lockData(donationId, request.auth.uid)
+             .get('ngoUid', '') == request.auth.uid
+        && lockData(donationId, request.auth.uid)
+             .get('status', '') == 'active';
     }
 
     // users/{uid} — one document per account (SRS §9).
     match /users/{uid} {
-      allow read: if resource == null || isOwner(uid) || isAdmin();
+      allow read: if (resource == null && isSignedIn())
+        || isOwner(uid) || isAdmin();
       // Owner only, client-owned fields only, email must match the
-      // authenticated user. No trusted key may appear.
+      // authenticated user. No trusted key may appear. Field types
+      // and lengths are validated (Phase 8); donorType is the
+      // registration enum (empty for NGO/Admin shells).
       allow create: if isOwner(uid)
         && request.resource.data.keys().hasOnly([
           'displayName', 'phone', 'email', 'donorType',
           'createdAt', 'updatedAt',
         ])
-        && request.resource.data.get('email', '') == request.auth.token.email;
+        && request.resource.data.keys().hasAll([
+          'displayName', 'phone', 'email', 'donorType',
+          'createdAt', 'updatedAt',
+        ])
+        && boundedString(request.resource.data.get('displayName', null), 1, 100)
+        && boundedString(request.resource.data.get('phone', null), 0, 32)
+        && boundedString(request.resource.data.get('email', null), 3, 254)
+        && request.resource.data.get('donorType', null)
+             in ['', 'Household', 'Restaurant', 'Bakery', 'Supermarket']
+        && 'email' in request.auth.token
+        && request.resource.data.get('email', '') == request.auth.token.email
+        && serverCreatedAt() && serverUpdatedAt();
       allow update: if isOwner(uid)
         && affected().hasOnly(
-          ['displayName', 'phone', 'donorType', 'updatedAt']);
+          ['displayName', 'phone', 'donorType', 'updatedAt'])
+        && serverUpdatedAt()
+        && boundedString(request.resource.data.get('displayName', null), 1, 100)
+        && boundedString(request.resource.data.get('phone', null), 0, 32)
+        && request.resource.data.get('donorType', null)
+             in ['', 'Household', 'Restaurant', 'Bakery', 'Supermarket'];
       allow delete: if false;
     }
 
     // ngoProfiles/{uid} — one document per NGO organisation.
+    function validNgoProfileFields() {
+      return boundedString(request.resource.data.get('organizationName', null), 0, 150)
+        && boundedString(request.resource.data.get('contactPerson', null), 0, 100)
+        && boundedString(request.resource.data.get('officialEmail', null), 0, 254)
+        && boundedString(request.resource.data.get('phone', null), 0, 32)
+        && boundedString(request.resource.data.get('address', null), 0, 500)
+        && boundedString(request.resource.data.get('serviceArea', null), 0, 200)
+        && boundedString(request.resource.data.get('description', null), 0, 2000)
+        && boundedString(request.resource.data.get('workingArea', null), 0, 200)
+        && boundedString(request.resource.data.get('communitiesServed', null), 0, 500);
+    }
     match /ngoProfiles/{uid} {
-      allow read: if resource == null || isOwner(uid) || isAdmin();
+      allow read: if (resource == null && isSignedIn())
+        || isOwner(uid) || isAdmin();
+      // Create is the registration shell (no trusted role yet, so
+      // no role check is possible); verificationStatus can never
+      // be client-written, so a shell grants nothing. Once a
+      // trusted role exists it must be NGO (Phase 8).
       allow create: if isOwner(uid)
         && request.resource.data.keys().hasOnly([
           'organizationName', 'contactPerson', 'officialEmail',
           'phone', 'address', 'serviceArea', 'description',
           'workingArea', 'communitiesServed',
           'createdAt', 'updatedAt',
-        ]);
+        ])
+        && validNgoProfileFields()
+        && serverUpdatedAt()
+        && (!exists(/databases/$(database)/documents/users/$(uid))
+            || !('role' in userData(uid))
+            || userData(uid).get('role', '') == 'NGO');
       allow update: if isOwner(uid)
         && affected().hasOnly([
           'organizationName', 'contactPerson', 'officialEmail',
           'phone', 'address', 'serviceArea', 'description',
           'workingArea', 'communitiesServed', 'updatedAt',
-        ]);
+        ])
+        && validNgoProfileFields()
+        && serverUpdatedAt()
+        && (!exists(/databases/$(database)/documents/users/$(uid))
+            || !('role' in userData(uid))
+            || userData(uid).get('role', '') == 'NGO');
       allow delete: if false;
     }
 
     // Server-only collections: limited reads, no client writes.
     match /ngoVerifications/{id} {
       allow read: if isSignedIn()
-        && (resource.data.get('ngoUid', '') == request.auth.uid
+        && (resource == null
+          || resource.data.get('ngoUid', '') == request.auth.uid
           || isAdmin());
       allow create, update, delete: if false;
     }
@@ -225,8 +322,7 @@ service cloud.firestore {
         && request.auth.token.get('email_verified', false) == true;
     }
     function hasDonationLock(donationId) {
-      return isSignedIn()
-        && exists(/databases/$(database)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid));
+      return hasActiveDonationLock(donationId);
     }
 
     // Counter arithmetic: allocated = committed active + refused,
@@ -277,20 +373,224 @@ service cloud.firestore {
               'expired', 'cancelled']);
     }
 
+
+    // DEC-19 image references: at most 5 storage paths owned by
+    // this donor/donation, never URLs or foreign paths (Phase 8).
+    function validImageRef(ref, donorUid, donationId) {
+      return ref is string
+        && ref.matches('^donations/' + donorUid + '/' + donationId
+             + '/images/[^/]+\\.(jpg|png)$');
+    }
+    function validImageRefs(refs, donorUid, donationId) {
+      return refs is list && refs.size() <= 5
+        && (refs.size() < 1 || validImageRef(refs[0], donorUid, donationId))
+        && (refs.size() < 2 || validImageRef(refs[1], donorUid, donationId))
+        && (refs.size() < 3 || validImageRef(refs[2], donorUid, donationId))
+        && (refs.size() < 4 || validImageRef(refs[3], donorUid, donationId))
+        && (refs.size() < 5 || validImageRef(refs[4], donorUid, donationId));
+    }
+    // Donation content validation mirroring DonorState._validateListing
+    // and FoodInfo.validate. strict=false is the cancel path, where
+    // a legacy/past-deadline listing must still be cancellable.
+    function validDonationContent(d, donationId, strict) {
+      return boundedString(d.get('donorName', null), 0, 100)
+        && boundedString(d.get('foodName', null), 1, 80)
+        && boundedString(d.get('description', null), 0, 500)
+        && d.get('category', '') in [
+             'Cooked Food', 'Bakery', 'Fruits', 'Vegetables', 'Dairy',
+             'Beverages', 'Packaged Food', 'Other']
+        && d.get('totalQuantity', 0) is number
+        && d.get('totalQuantity', 0) > 0
+        && d.get('totalQuantity', 0) <= 1000000
+        && d.get('unit', '') in [
+             'portions', 'pieces', 'kg', 'litres', 'boxes', 'packets']
+        && d.get('divisible', null) is bool
+        && d.get('safeUseDeadline', null) is timestamp
+        && d.get('pickupStart', null) is timestamp
+        && d.get('pickupEnd', null) is timestamp
+        && d.get('pickupStart', request.time)
+             < d.get('pickupEnd', request.time)
+        && (!strict
+            || (d.get('safeUseDeadline', request.time) > request.time
+                && d.get('pickupEnd', request.time) > request.time
+                && d.get('declarationAccepted', false) == true))
+        && boundedString(d.get('generalArea', null), 1, 200)
+        && boundedString(d.get('foodType', null), 0, 200)
+        && boundedString(d.get('storageMethod', null), 0, 200)
+        && boundedString(d.get('packagingCondition', null), 0, 200)
+        && (d.get('preparedOrPackedAt', null) == null
+            || (d.get('preparedOrPackedAt', null) is timestamp
+                && d.get('preparedOrPackedAt', request.time)
+                     <= request.time + duration.value(5, 'm')))
+        && boundedString(d.get('ingredients', null), 0, 200)
+        && boundedString(d.get('allergens', null), 0, 200)
+        && d.get('declarationAccepted', null) is bool
+        && boundedString(d.get('cancellationReason', null), 0, 300)
+        && validImageRefs(d.get('imageRefs', null),
+                          d.get('donorUid', ''), donationId);
+    }
+    function donationStatusPlausible(d) {
+      return countersValid(d) && (
+        (d.get('status', '') == 'draft'
+          && d.get('allocatedQuantity', -1) == 0
+          && d.get('reservedQuantity', -1) == 0
+          && d.get('collectedQuantity', -1) == 0)
+        || (d.get('status', '') == 'available'
+          && d.get('reservedQuantity', -1) == 0
+          && d.get('collectedQuantity', -1) == 0)
+        || (d.get('status', '') == 'partiallyReserved'
+          && d.get('reservedQuantity', -1) > 0
+          && d.get('remainingQuantity', -1) > 0
+          && d.get('collectedQuantity', -1) == 0)
+        || (d.get('status', '') == 'reserved'
+          && d.get('reservedQuantity', -1) > 0
+          && d.get('remainingQuantity', -1) == 0
+          && d.get('collectedQuantity', -1) == 0)
+        || d.get('status', '') == 'partiallyCollected'
+        || (d.get('status', '') == 'collected'
+          && d.get('reservedQuantity', -1) == 0
+          && d.get('remainingQuantity', -1) == 0)
+        || (d.get('status', '') == 'completed'
+          && d.get('reservedQuantity', -1) == 0
+          && d.get('collectedQuantity', -1) > 0
+          && d.get('remainingQuantity', -1) == 0)
+        || d.get('status', '') in ['expired', 'cancelled', 'underReview']);
+    }
+    // Exact counter delta for the single request transition named
+    // by lastWorkflowRequestId (Phase 8). The named request must
+    // actually transition in this batch (pre vs after state), so a
+    // standalone counter rewrite naming an old request fails.
+    function namedWorkflowDeltaMatches(donationId) {
+      return request.resource.data.get('lastWorkflowRequestId', null)
+               is string
+        && exists(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('lastWorkflowRequestId', '')))
+        && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('lastWorkflowRequestId', '')))
+        && requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+             .get('donationId', '') == donationId
+        && requestAfterData(request.resource.data.get('lastWorkflowRequestId', ''))
+             .get('donationId', '') == donationId
+        && (isAdmin()
+            || request.auth.uid == resource.data.get('donorUid', '')
+            || request.auth.uid
+                 == requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                      .get('ngoUid', ''))
+        && (
+          // Approve: allocated += lot/requested, reserved += requested.
+          (requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'pending'
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'approved'
+            && request.resource.data.get('allocatedQuantity', -1)
+                 == resource.data.get('allocatedQuantity', 0)
+                    + (resource.data.get('divisible', true) == false
+                         ? resource.data.get('totalQuantity', 0)
+                         : requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0))
+            && request.resource.data.get('reservedQuantity', -1)
+                 == resource.data.get('reservedQuantity', 0)
+                    + requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0))
+          // Cancel/expire allocation-holding: release both counters.
+          || (requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '')
+                in ['approved', 'scheduled', 'noShow']
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '')
+                in ['cancelled', 'expired']
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', ''))
+                 .get('collectionRejection', null)
+               == requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                    .get('collectionRejection', null)
+            && request.resource.data.get('allocatedQuantity', -1)
+                 == resource.data.get('allocatedQuantity', 0)
+                    - (resource.data.get('divisible', true) == false
+                         ? resource.data.get('totalQuantity', 0)
+                         : requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0))
+            && request.resource.data.get('reservedQuantity', -1)
+                 == resource.data.get('reservedQuantity', 0)
+                    - requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0))
+          // Refuse at handover: allocated stays committed.
+          || (requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'scheduled'
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'cancelled'
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', ''))
+                 .get('collectionRejection', null) != null
+            && request.resource.data.get('allocatedQuantity', -1)
+                 == resource.data.get('allocatedQuantity', 0)
+            && request.resource.data.get('reservedQuantity', -1)
+                 == resource.data.get('reservedQuantity', 0)
+                    - requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0))
+          // Collect: reserved released, collected recorded.
+          || (requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'scheduled'
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'collected'
+            && request.resource.data.get('allocatedQuantity', -1)
+                 == resource.data.get('allocatedQuantity', 0)
+            && request.resource.data.get('reservedQuantity', -1)
+                 == resource.data.get('reservedQuantity', 0)
+                    - requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0)
+                    + requestAfterData(request.resource.data.get('lastWorkflowRequestId', ''))
+                        .get('collectedQuantity', 0))
+          // Dispute close cancelling: release allocated, and
+          // reserved or collected depending on interrupted status.
+          || (requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'disputed'
+            && requestAfterData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '') == 'cancelled'
+            && request.resource.data.get('allocatedQuantity', -1)
+                 == resource.data.get('allocatedQuantity', 0)
+                    - (resource.data.get('divisible', true) == false
+                         ? resource.data.get('totalQuantity', 0)
+                         : requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('requestedQuantity', 0))
+            && ((requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                   .get('statusBeforeDispute', '') == 'collected'
+                  && request.resource.data.get('reservedQuantity', -1)
+                       == resource.data.get('reservedQuantity', 0)
+                  && request.resource.data.get('collectedQuantity', -1)
+                       == resource.data.get('collectedQuantity', 0)
+                          - requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                              .get('collectedQuantity', 0))
+                || (requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                      .get('statusBeforeDispute', '') != 'collected'
+                  && request.resource.data.get('reservedQuantity', -1)
+                       == resource.data.get('reservedQuantity', 0)
+                          - requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                              .get('requestedQuantity', 0)
+                  && request.resource.data.get('collectedQuantity', -1)
+                       == resource.data.get('collectedQuantity', 0))))
+          // Zero-delta transitions (deliver, confirm, coordination,
+          // reject/withdraw/expire-pending, dispute open/restore):
+          // counters unchanged and the request really transitions
+          // or coordinates in this batch.
+          || (request.resource.data.get('allocatedQuantity', -1)
+                == resource.data.get('allocatedQuantity', 0)
+            && request.resource.data.get('reservedQuantity', -1)
+                 == resource.data.get('reservedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0)
+            && (requestData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '')
+                  != requestAfterData(request.resource.data.get('lastWorkflowRequestId', '')).get('status', '')
+                || requestAfterData(request.resource.data.get('lastWorkflowRequestId', ''))
+                     .get('updatedAt', null) == request.time))
+        );
+    }
+
     // donations/{id} — general pickup area only; no exact address,
     // instructions or donor contact ever appears here.
     match /donations/{id} {
       // Owner/admin; verified active NGO browsing open listings; a
       // verified NGO participant (lock exists) keeps reading after
       // the listing leaves the open states.
-      allow read: if resource == null || isDonationOwner() || isAdmin()
+      allow read: if (resource == null && isSignedIn())
+        || isDonationOwner() || isAdmin()
         || (isOpenDonation() && isVerifiedNgo())
         || (isVerifiedNgo() && hasDonationLock(id));
 
       // Donor as themselves, client keys only, draft/available,
       // counters initialised, workflow fields empty, server times.
-      allow create: if isSignedIn()
+      allow create: if isActiveDonor()
         && request.resource.data.get('donorUid', '') == request.auth.uid
+        && request.resource.data.get('donorName', '')
+             == userData(request.auth.uid).get('displayName', '')
+        && validDonationContent(request.resource.data, id, true)
         && request.resource.data.keys().hasOnly([
           'donorUid', 'donorName', 'foodName', 'description',
           'category', 'totalQuantity', 'unit', 'divisible',
@@ -301,8 +601,10 @@ service cloud.firestore {
           'cancellationReason', 'allocatedQuantity',
           'reservedQuantity', 'collectedQuantity', 'remainingQuantity',
           'expiredAt', 'moderationReason', 'statusBeforeReview',
-          'cancelledByAdmin', 'createdAt', 'updatedAt',
+          'cancelledByAdmin', 'lastWorkflowRequestId',
+          'createdAt', 'updatedAt',
         ])
+        && request.resource.data.get('lastWorkflowRequestId', null) == null
         && newStatus() in ['draft', 'available']
         && request.resource.data.get('foodName', '') is string
         && request.resource.data.get('foodName', '').size() > 0
@@ -318,8 +620,7 @@ service cloud.firestore {
             || request.resource.data.get('moderationReason', null) == '')
         && request.resource.data.get('statusBeforeReview', null) == null
         && request.resource.data.get('cancelledByAdmin', false) == false
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && serverCreatedAt()
         && serverUpdatedAt();
 
       // Owner content update: edit draft/available, publish, or
@@ -328,7 +629,16 @@ service cloud.firestore {
       // recomputed on a quantity edit, but allocated/reserved/
       // collected must equal the stored values (0 when absent)
       // and remaining must equal total - allocated.
-      allow update: if isDonationOwner()
+      allow update: if isDonationOwner() && isActiveDonor()
+        && validDonationContent(request.resource.data, id,
+             newStatus() != 'cancelled')
+        && (resource.data.get('allocatedQuantity', 0) == 0
+            || (request.resource.data.get('totalQuantity', 0)
+                  == resource.data.get('totalQuantity', 0)
+                && request.resource.data.get('unit', '')
+                     == resource.data.get('unit', '')
+                && request.resource.data.get('divisible', null)
+                     == resource.data.get('divisible', null)))
         && request.resource.data.get('donorUid', '') == resource.data.get('donorUid', '')
         && request.resource.data.get('createdAt', request.time)
              == resource.data.get('createdAt', request.time)
@@ -357,65 +667,176 @@ service cloud.firestore {
             || (oldStatus() in ['draft', 'available']
               && newStatus() == 'cancelled'));
 
-      // Workflow update: donor owner, NGO participant (lock
-      // exists, or is created in this same batch when a legacy
-      // donation gains counters at request creation), or admin
-      // (dispute-close / expiry counter release; still bound by
-      // the arithmetic and transition checks below, and never
-      // underReview / cancelledByAdmin here) moves
-      // counters/status. Only workflow keys change, never
-      // content. Legacy Phase 5 docs gain valid counters here.
-      allow update: if (isDonationOwner() || hasDonationLock(id)
-          || hasDonationLockAfter(id) || isAdmin())
-        && affected().hasOnly([
+      // Workflow update (Phase 8): counters/status move only with
+      // the request transition that causes them. The batch names
+      // that request in lastWorkflowRequestId and the exact delta
+      // is checked against its pre/after states
+      // (namedWorkflowDeltaMatches). Exceptions, each narrow:
+      // legacy counter initialisation at request creation, donor
+      // cancelling the listing (counters unchanged), and expiry
+      // after the deadline closing several requests at once
+      // (counters only decrease). Moderation fields never move
+      // here; admin moderation is the branch below.
+      allow update: if affected().hasOnly([
           'status', 'allocatedQuantity', 'reservedQuantity',
           'collectedQuantity', 'remainingQuantity', 'expiredAt',
-          'moderationReason', 'statusBeforeReview', 'cancelledByAdmin',
-          'cancellationReason', 'imageRefs', 'updatedAt',
+          'cancellationReason', 'imageRefs', 'lastWorkflowRequestId',
+          'updatedAt',
         ])
-        // Phase 7: a workflow write may only CLEAR imageRefs, and
-        // only the owner cancelling may do it — it can never add,
-        // resurrect or rewrite references (content writes do that).
-        && (!('imageRefs' in affected())
-            || (isDonationOwner()
-                && request.resource.data.get('imageRefs', []) == []))
         && serverUpdatedAt()
-        && countersValid(request.resource.data)
-        && optString(request.resource.data.get('moderationReason', null),
-                     1000)
-        && (request.resource.data.get('expiredAt', null) == null
-            || request.resource.data.get('expiredAt', null) is timestamp)
-        && donationTransitionLegal(oldStatus(), newStatus())
+        && donationStatusPlausible(request.resource.data)
+        && boundedString(
+             request.resource.data.get('cancellationReason', null), 0, 300)
+        && (request.resource.data.get('cancellationReason', '')
+              == resource.data.get('cancellationReason', '')
+            || newStatus() == 'cancelled')
+        && (!('imageRefs' in affected())
+            || (isDonationOwner() && isActiveDonor()
+                && newStatus() == 'cancelled'
+                && request.resource.data.get('imageRefs', []) == []))
+        && (request.resource.data.get('expiredAt', null)
+              == resource.data.get('expiredAt', null)
+            || (clientTimestamp(request.resource.data.get('expiredAt', null))
+                && resource.data.get('safeUseDeadline', request.time)
+                     <= request.time))
         && newStatus() != 'underReview'
-        && request.resource.data.get('cancelledByAdmin', false)
-             == resource.data.get('cancelledByAdmin', false);
+        && (
+          // Named single-request transition with exact delta.
+          // Actor: active donor owner, the request's NGO holding
+          // an active lock (pre-batch; collect/cancel release it
+          // in this batch), or admin dispute-close.
+          (namedWorkflowDeltaMatches(id)
+            && ((isDonationOwner() && isActiveDonor())
+                || (isActiveNgoRole() && hasDonationLock(id))
+                || (isAdmin()
+                    && requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                         .get('status', '') == 'disputed')))
+          // Legacy Phase 5 donation gains counters at request
+          // creation: exactly 0/0/0/total, status unchanged, the
+          // creating NGO's lock active in this batch.
+          || (!('allocatedQuantity' in resource.data)
+            && isActiveNgoRole() && hasDonationLockAfter(id)
+            && newStatus() == oldStatus()
+            && request.resource.data.get('allocatedQuantity', -1) == 0
+            && request.resource.data.get('reservedQuantity', -1) == 0
+            && request.resource.data.get('collectedQuantity', -1) == 0
+            && request.resource.data.get('remainingQuantity', -1)
+                 == resource.data.get('totalQuantity', 0))
+          // Donor cancels the listing (pending requests close in
+          // the same batch; counters unchanged, no reserved
+          // quantity may be stranded).
+          || (isDonationOwner() && isActiveDonor()
+            && oldStatus() in ['draft', 'available']
+            && newStatus() == 'cancelled'
+            && resource.data.get('reservedQuantity', 0) == 0
+            && request.resource.data.get('allocatedQuantity', -1)
+                 == resource.data.get('allocatedQuantity', 0)
+            && request.resource.data.get('reservedQuantity', -1)
+                 == resource.data.get('reservedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0))
+          // Expiry after the deadline (DEC-04), possibly closing
+          // several requests: counters only decrease, collected
+          // unchanged, status expired or a collected/completed
+          // listing keeping its status. Actor is the owner, an
+          // admin, or an NGO holding an active lock.
+          || (resource.data.get('safeUseDeadline', request.time)
+                <= request.time
+            && request.resource.data.get('expiredAt', null) != null
+            && (isDonationOwner() || isAdmin()
+                || (isActiveNgoRole() && hasDonationLock(id)))
+            && request.resource.data.get('allocatedQuantity', -1)
+                 <= resource.data.get('allocatedQuantity', 0)
+            && request.resource.data.get('reservedQuantity', -1)
+                 <= resource.data.get('reservedQuantity', 0)
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', 0)
+            && (newStatus() == 'expired'
+                || (newStatus() == oldStatus()
+                    && oldStatus() in ['collected', 'completed',
+                                       'partiallyCollected'])))
+        );
 
       // Admin moderation (FR-62): hide, restore to pre-review
-      // status, remove, or expire. No content edits, no counter
-      // changes, no approve/collect via donation update.
+      // status, remove, or expire. Mirrors the Dart preconditions
+      // (Phase 8): hide only an open listing with a reason,
+      // restore only to the recorded pre-review status, remove
+      // only available/underReview with nothing reserved and a
+      // reason, expire only after the deadline. No content edits,
+      // no counter changes (legacy counters may initialise to
+      // zero), no approve/collect via donation update.
       allow update: if isAdmin()
         && affected().hasOnly([
           'status', 'moderationReason', 'statusBeforeReview',
           'cancelledByAdmin', 'cancellationReason', 'expiredAt',
-          'updatedAt',
+          'allocatedQuantity', 'reservedQuantity',
+          'collectedQuantity', 'remainingQuantity',
+          'lastWorkflowRequestId', 'updatedAt',
         ])
         && serverUpdatedAt()
-        && (request.resource.data.get('expiredAt', null) == null
-            || request.resource.data.get('expiredAt', null) is timestamp)
+        && boundedString(
+             request.resource.data.get('moderationReason', null), 0, 300)
+        && boundedString(
+             request.resource.data.get('cancellationReason', null), 0, 300)
+        && request.resource.data.get('allocatedQuantity', 0)
+             == resource.data.get('allocatedQuantity', 0)
+        && request.resource.data.get('reservedQuantity', 0)
+             == resource.data.get('reservedQuantity', 0)
+        && request.resource.data.get('collectedQuantity', 0)
+             == resource.data.get('collectedQuantity', 0)
         && (!('remainingQuantity' in request.resource.data)
             || countersValid(request.resource.data))
-        && (newStatus() == oldStatus()
-            || (oldStatus() in ['available', 'partiallyReserved',
-                  'partiallyCollected', 'reserved', 'collected']
-                && newStatus() == 'underReview')
-            || (oldStatus() == 'underReview'
-                && (newStatus()
-                      == resource.data.get('statusBeforeReview', '')
-                    || newStatus() in ['expired', 'cancelled']))
-            || (oldStatus() in ['draft', 'available',
-                  'partiallyReserved', 'partiallyCollected', 'reserved',
-                  'collected']
-                && newStatus() in ['cancelled', 'expired']));
+        && (
+          // Hide an open listing.
+          (oldStatus() in ['available', 'partiallyReserved',
+                'partiallyCollected']
+            && newStatus() == 'underReview'
+            && request.resource.data.get('statusBeforeReview', '')
+                 == oldStatus()
+            && boundedString(
+                 request.resource.data.get('moderationReason', null), 1, 300)
+            && request.resource.data.get('cancelledByAdmin', false)
+                 == resource.data.get('cancelledByAdmin', false)
+            && request.resource.data.get('expiredAt', null)
+                 == resource.data.get('expiredAt', null))
+          // Restore to the recorded pre-review status.
+          || (oldStatus() == 'underReview'
+            && newStatus()
+                 == resource.data.get('statusBeforeReview', '')
+            && newStatus() in ['available', 'partiallyReserved',
+                               'partiallyCollected']
+            && request.resource.data.get('statusBeforeReview', null)
+                 == null
+            && boundedString(
+                 request.resource.data.get('moderationReason', null), 1, 300)
+            && request.resource.data.get('cancelledByAdmin', false)
+                 == resource.data.get('cancelledByAdmin', false)
+            && request.resource.data.get('expiredAt', null)
+                 == resource.data.get('expiredAt', null))
+          // Remove (soft-cancel) with nothing reserved.
+          || (oldStatus() in ['available', 'underReview']
+            && newStatus() == 'cancelled'
+            && resource.data.get('reservedQuantity', 0) == 0
+            && request.resource.data.get('cancelledByAdmin', false)
+                 == true
+            && request.resource.data.get('statusBeforeReview', null)
+                 == null
+            && (boundedString(
+                  request.resource.data.get('moderationReason', null), 1, 300)
+                || boundedString(
+                  request.resource.data.get('cancellationReason', null), 1, 300))
+            && request.resource.data.get('expiredAt', null)
+                 == resource.data.get('expiredAt', null))
+          // Expire after the deadline.
+          || (oldStatus() in ['available', 'partiallyReserved',
+                'partiallyCollected', 'reserved', 'underReview']
+            && newStatus() == 'expired'
+            && resource.data.get('safeUseDeadline', request.time)
+                 <= request.time
+            && clientTimestamp(request.resource.data.get('expiredAt', null))
+            && request.resource.data.get('cancelledByAdmin', false)
+                 == resource.data.get('cancelledByAdmin', false))
+        );
 
       allow delete: if false;
     }
@@ -428,8 +849,87 @@ service cloud.firestore {
 
     // pickupRequests/{id} — participant-visible only; never carries
     // pickupInstructions/pickupCode (hasOnly key list).
+
+    // Nested workflow maps: exact keys, types, caps, no private
+    // keys can hide inside them (Phase 8).
+    function validProposal(v, donationId) {
+      return v is map
+        && v.keys().hasOnly(['proposedTime', 'proposedByRole',
+             'proposedById', 'proposedByName', 'createdAt', 'reason'])
+        && v.get('proposedTime', null) is timestamp
+        && v.get('proposedTime', request.time)
+             >= request.time - duration.value(5, 'm')
+        && v.get('proposedTime', request.time)
+             >= donationData(donationId).get('pickupStart', request.time)
+        && v.get('proposedTime', request.time)
+             <= donationData(donationId).get('pickupEnd', request.time)
+        && v.get('proposedTime', request.time)
+             <= donationData(donationId).get('safeUseDeadline', request.time)
+        && v.get('proposedByRole', '') in ['Donor', 'NGO']
+        && boundedString(v.get('proposedById', null), 1, 128)
+        && boundedString(v.get('proposedByName', null), 0, 100)
+        && clientTimestamp(v.get('createdAt', null))
+        && boundedString(v.get('reason', null), 0, 300);
+    }
+    function validNoShowReport(v) {
+      return v is map
+        && v.keys().hasOnly(['reportedByRole', 'reportedById',
+             'reportedAt', 'notes'])
+        && v.get('reportedByRole', '') in ['Donor', 'NGO']
+        && boundedString(v.get('reportedById', null), 1, 128)
+        && clientTimestamp(v.get('reportedAt', null))
+        && boundedString(v.get('notes', null), 0, 300);
+    }
+    function validCollectionRejection(v) {
+      return v is map
+        && v.keys().hasOnly(['reason', 'recordedAt', 'note'])
+        && v.get('reason', '') in ['conditionMismatch',
+             'packagingConcern', 'temperatureStorage', 'other']
+        && clientTimestamp(v.get('recordedAt', null))
+        && boundedString(v.get('note', null), 0, 300);
+    }
+    function validHandover(v, method, uid) {
+      return v is map
+        && v.keys().hasOnly(['method', 'confirmedAt',
+             'confirmedById', 'reason'])
+        && v.get('method', '') == method
+        && clientTimestamp(v.get('confirmedAt', null))
+        && v.get('confirmedById', '') == uid
+        && boundedString(v.get('reason', null), 0, 300);
+    }
+    // Terminal-transition cleanup after-states (Phase 8): omitting
+    // the lock/marker/allocation write leaves the old active
+    // document in the after-state and fails here.
+    function lockReleasedAfter(donationId, ngoUid) {
+      return !existsAfter(/databases/$(database)/documents/activePickupRequests/$(donationId + '_' + ngoUid))
+        || lockAfterData(donationId, ngoUid).get('status', '')
+             == 'released';
+    }
+    function markerInactiveAfter(donationId, ngoUid) {
+      return !existsAfter(/databases/$(database)/documents/donationPrivate/$(donationId)/approvedNgos/$(ngoUid))
+        || getAfter(/databases/$(database)/documents/donationPrivate/$(donationId)/approvedNgos/$(ngoUid))
+             .data.get('active', true) == false;
+    }
+    function markerActiveAfter(donationId, ngoUid) {
+      return existsAfter(/databases/$(database)/documents/donationPrivate/$(donationId)/approvedNgos/$(ngoUid))
+        && getAfter(/databases/$(database)/documents/donationPrivate/$(donationId)/approvedNgos/$(ngoUid))
+             .data.get('active', false) == true;
+    }
+    function allocationAfterStatus(requestId, statuses) {
+      return !existsAfter(/databases/$(database)/documents/allocations/$(requestId))
+        || getAfter(/databases/$(database)/documents/allocations/$(requestId))
+             .data.get('status', '') in statuses;
+    }
+    function validPickupInstant(v, donationId) {
+      return v is timestamp
+        && v >= request.time - duration.value(5, 'm')
+        && v >= donationData(donationId).get('pickupStart', request.time)
+        && v <= donationData(donationId).get('pickupEnd', request.time)
+        && v <= donationData(donationId).get('safeUseDeadline', request.time);
+    }
+
     match /pickupRequests/{id} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || isParticipantOf(resource.data) || isAdmin();
 
       // Eligible NGO only (trusted role/accountStatus/verification
@@ -463,6 +963,17 @@ service cloud.firestore {
         && request.resource.data.get('donorUid', '')
              == donationData(request.resource.data.get('donationId', ''))
                   .get('donorUid', '')
+        && request.resource.data.get('donorUid', '') != request.auth.uid
+        && boundedString(request.resource.data.get('donationName', null), 1, 80)
+        && request.resource.data.get('donationName', '')
+             == donationData(request.resource.data.get('donationId', ''))
+                  .get('foodName', '')
+        && boundedString(request.resource.data.get('ngoName', null), 1, 150)
+        && request.resource.data.get('ngoName', '')
+             == userData(request.auth.uid).get('displayName', '')
+        && boundedString(request.resource.data.get('ngoContact', null), 0, 300)
+        && donationData(request.resource.data.get('donationId', ''))
+             .get('expiredAt', null) == null
         && donationData(request.resource.data.get('donationId', ''))
              .get('status', '')
              in ['available', 'partiallyReserved', 'partiallyCollected']
@@ -481,14 +992,19 @@ service cloud.firestore {
         && request.resource.data.get('unit', '')
              == donationData(request.resource.data.get('donationId', ''))
                   .get('unit', '')
-        && request.resource.data.get('proposedPickupTime', null)
-             is timestamp
-        && request.resource.data.get('proposedPickupTime', request.time)
-             <= donationData(request.resource.data.get('donationId', ''))
-                  .get('safeUseDeadline', request.time)
+        && validPickupInstant(
+             request.resource.data.get('proposedPickupTime', null),
+             request.resource.data.get('donationId', ''))
+        && (donationData(request.resource.data.get('donationId', ''))
+              .get('divisible', true) == true
+            || request.resource.data.get('requestedQuantity', 0)
+                 == donationData(request.resource.data.get('donationId', ''))
+                      .get('totalQuantity', 0))
         && newStatus() == 'pending'
-        && optString(request.resource.data.get('message', null), 300)
-        && optString(request.resource.data.get('reason', null), 1000)
+        && boundedString(request.resource.data.get('message', null), 0, 300)
+        && boundedString(request.resource.data.get('reason', null), 0, 300)
+        && boundedString(
+             request.resource.data.get('distributionNote', null), 0, 0)
         && request.resource.data.get('confirmedPickupTime', null) == null
         && nullOrZero(request.resource.data.get('collectedQuantity', null))
         && request.resource.data.get('collectedAt', null) == null
@@ -504,8 +1020,7 @@ service cloud.firestore {
         && request.resource.data.get('distributionException', null) == null
         && request.resource.data.get('statusBeforeDispute', null) == null
         && request.resource.data.get('handover', null) == null
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && serverCreatedAt()
         && serverUpdatedAt()
         && existsAfter(/databases/$(database)/documents/activePickupRequests/$(request.resource.data.get('donationId', '') + '_' + request.auth.uid))
         && lockAfterData(request.resource.data.get('donationId', ''),
@@ -522,10 +1037,14 @@ service cloud.firestore {
                          request.auth.uid).get('ngoUid', '')
              == request.auth.uid;
 
-      // Participant/admin branches; identity and request terms
-      // immutable (not in affected list). Admin appears only in
-      // dispute close, pending close on donation removal, and
-      // expiry — never approve/reject/collect/deliver.
+      // Participant/admin branches (Phase 8): identity and request
+      // terms immutable; each branch has its own affected-field
+      // allowlist mirroring the Dart planner, rechecks trusted
+      // role/accountStatus, validates nested maps, and requires
+      // the lock/marker/allocation cleanup in the same batch.
+      // Admin appears only in dispute close, pending close on
+      // donation removal, and expiry — never approve/reject/
+      // collect/deliver.
       allow update: if serverUpdatedAt()
         && affected().hasOnly([
           'confirmedPickupTime', 'status', 'message', 'reason',
@@ -536,24 +1055,34 @@ service cloud.firestore {
           'remainingAfterDistribution', 'distributionException',
           'statusBeforeDispute', 'handover', 'updatedAt',
         ])
+        && boundedString(request.resource.data.get('message', null), 0, 300)
+        && boundedString(request.resource.data.get('reason', null), 0, 300)
         && (
-          // Donor approves pending: NGO still eligible (trusted
-          // docs; Auth email_verified unreadable here), donation
-          // open and in date (not underReview/expired), same batch
-          // creates allocation and moves counters exactly: a
-          // divisible donation allocates the requested quantity, a
-          // non-divisible one allocates the full lot from zero;
-          // reserved always rises by the requested quantity.
-          (isSignedIn()
+          // Donor approves pending: active donor owner, NGO still
+          // eligible (trusted docs; Auth email_verified unreadable
+          // here), active lock naming this request, donation open
+          // and in date, same batch creates the active allocation
+          // and marker and moves counters exactly.
+          (isActiveDonor()
             && resource.data.get('donorUid', '') == request.auth.uid
             && oldStatus() == 'pending' && newStatus() == 'approved'
+            && affected().hasOnly(['status', 'updatedAt'])
             && isEligibleNgoUid(resource.data.get('ngoUid', ''))
+            && exists(/databases/$(database)/documents/activePickupRequests/$(resource.data.get('donationId', '') + '_' + resource.data.get('ngoUid', '')))
+            && lockData(resource.data.get('donationId', ''),
+                        resource.data.get('ngoUid', ''))
+                 .get('status', '') == 'active'
+            && lockData(resource.data.get('donationId', ''),
+                        resource.data.get('ngoUid', ''))
+                 .get('requestId', '') == id
             && donationData(resource.data.get('donationId', ''))
                  .get('status', '')
                  in ['available', 'partiallyReserved',
                      'partiallyCollected']
             && donationData(resource.data.get('donationId', ''))
                  .get('safeUseDeadline', request.time) > request.time
+            && donationData(resource.data.get('donationId', ''))
+                 .get('expiredAt', null) == null
             && existsAfter(/databases/$(database)/documents/allocations/$(id))
             && getAfter(/databases/$(database)/documents/allocations/$(id))
                  .data.get('donationId', '')
@@ -565,10 +1094,18 @@ service cloud.firestore {
                  .data.get('ngoUid', '')
                  == resource.data.get('ngoUid', '')
             && getAfter(/databases/$(database)/documents/allocations/$(id))
+                 .data.get('status', '') == 'active'
+            && getAfter(/databases/$(database)/documents/allocations/$(id))
                  .data.get('reservedQuantity', -1)
                  == resource.data.get('requestedQuantity', 0)
+            && getAfter(/databases/$(database)/documents/allocations/$(id))
+                 .data.get('collectedQuantity', -1) == 0
+            && markerActiveAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', ''))
             && countersValid(
                  donationAfterData(resource.data.get('donationId', '')))
+            && donationAfterData(resource.data.get('donationId', ''))
+                 .get('lastWorkflowRequestId', '') == id
             && (donationAfterData(resource.data.get('donationId', ''))
                   .get('allocatedQuantity', -1)
                   == donationData(resource.data.get('donationId', ''))
@@ -591,95 +1128,223 @@ service cloud.firestore {
                  .get('collectedQuantity', -1)
                  == donationData(resource.data.get('donationId', ''))
                       .get('collectedQuantity', 0))
-          // Donor rejects pending.
-          || (isSignedIn()
+          // Donor rejects pending, with a reason; lock released.
+          || (isActiveDonor()
             && resource.data.get('donorUid', '') == request.auth.uid
-            && oldStatus() == 'pending' && newStatus() == 'rejected')
-          // NGO withdraws pending.
-          || (isSignedIn()
+            && oldStatus() == 'pending' && newStatus() == 'rejected'
+            && affected().hasOnly(['status', 'reason', 'updatedAt'])
+            && boundedString(request.resource.data.get('reason', null), 1, 300)
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', '')))
+          // NGO withdraws pending, with a reason; lock released.
+          || (isActiveNgoRole()
             && resource.data.get('ngoUid', '') == request.auth.uid
-            && oldStatus() == 'pending' && newStatus() == 'cancelled')
-          // Donor cancelling / admin removing the donation closes
-          // its pending requests in the same batch.
-          || ((isSignedIn()
-                && resource.data.get('donorUid', '') == request.auth.uid)
-              || isAdmin())
             && oldStatus() == 'pending' && newStatus() == 'cancelled'
+            && affected().hasOnly(
+                 ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
+            && boundedString(request.resource.data.get('reason', null), 1, 300)
+            && request.resource.data.get('rescheduleProposal', null) == null
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', '')))
+          // Donor cancelling / admin removing the donation closes
+          // its pending requests in the same batch; lock released.
+          || (((isActiveDonor()
+                  && resource.data.get('donorUid', '') == request.auth.uid)
+                || isAdmin())
+            && oldStatus() == 'pending' && newStatus() == 'cancelled'
+            && affected().hasOnly(
+                 ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
+            && boundedString(request.resource.data.get('reason', null), 1, 300)
+            && request.resource.data.get('rescheduleProposal', null) == null
             && donationAfterData(resource.data.get('donationId', ''))
                  .get('status', '') == 'cancelled'
-          // Participant cancels allocation-holding, with reason.
-          || (isParticipantOf(resource.data)
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', '')))
+          // Participant cancels allocation-holding, with a reason,
+          // before the confirmed/proposed pickup time (DEC-04);
+          // lock, allocation and marker released in this batch.
+          || (((isActiveDonor()
+                  && resource.data.get('donorUid', '') == request.auth.uid)
+                || (isActiveNgoRole()
+                  && resource.data.get('ngoUid', '') == request.auth.uid))
             && oldStatus() in ['approved', 'scheduled', 'noShow']
             && newStatus() == 'cancelled'
-            && optString(request.resource.data.get('reason', null), 1000))
-          // NGO refuses at handover: scheduled -> cancelled with
-          // collectionRejection.
-          || (isSignedIn()
+            && affected().hasOnly(
+                 ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
+            && boundedString(request.resource.data.get('reason', null), 1, 300)
+            && request.resource.data.get('rescheduleProposal', null) == null
+            && request.resource.data.get('collectionRejection', null)
+                 == resource.data.get('collectionRejection', null)
+            && (resource.data.get('confirmedPickupTime', null) == null
+                || resource.data.get('confirmedPickupTime', request.time)
+                     >= request.time - duration.value(5, 'm'))
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', ''))
+            && allocationAfterStatus(id, ['released'])
+            && markerInactiveAfter(resource.data.get('donationId', ''),
+                                   resource.data.get('ngoUid', '')))
+          // NGO refuses at handover: scheduled -> cancelled with a
+          // validated collectionRejection; cleanup in this batch.
+          || (isActiveNgoRole()
             && resource.data.get('ngoUid', '') == request.auth.uid
             && oldStatus() == 'scheduled' && newStatus() == 'cancelled'
-            && request.resource.data.get('collectionRejection', null)
-                 != null
-            && request.resource.data.get('collectedQuantity', -1) == 0)
-          // Confirm pickup time (donor confirm, or participant
-          // accepting a reschedule): approved/noShow -> scheduled,
-          // confirmed time by the deadline.
-          || (isParticipantOf(resource.data)
-            && oldStatus() in ['approved', 'noShow']
-            && newStatus() == 'scheduled'
-            && request.resource.data.get('confirmedPickupTime', null)
-                 is timestamp
-            && request.resource.data.get('confirmedPickupTime',
-                   request.time)
-                 <= donationData(resource.data.get('donationId', ''))
-                      .get('safeUseDeadline', request.time))
-          // Same-status coordination (reschedule proposal/accept,
-          // donor re-confirmation, handover fallback). Only the
-          // donor writes handover, in the donorConfirmed shape —
-          // the NGO cannot confirm its own handover.
-          || (isParticipantOf(resource.data)
+            && affected().hasOnly(['status', 'reason',
+                 'rescheduleProposal', 'collectionRejection',
+                 'collectedQuantity', 'updatedAt'])
+            && boundedString(request.resource.data.get('reason', null), 1, 300)
+            && request.resource.data.get('rescheduleProposal', null) == null
+            && validCollectionRejection(
+                 request.resource.data.get('collectionRejection', null))
+            && request.resource.data.get('collectedQuantity', -1) == 0
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', ''))
+            && allocationAfterStatus(id, ['refused'])
+            && markerInactiveAfter(resource.data.get('donationId', ''),
+                                   resource.data.get('ngoUid', '')))
+          // Donor confirms pickup time: approved/noShow ->
+          // scheduled, or same-status scheduled update. Private
+          // address/code documents and the marker land in this
+          // batch; NGO eligibility is rechecked.
+          || (isActiveDonor()
+            && resource.data.get('donorUid', '') == request.auth.uid
+            && ((oldStatus() in ['approved', 'noShow']
+                  && newStatus() == 'scheduled')
+                || (oldStatus() == 'scheduled'
+                  && newStatus() == 'scheduled'))
+            && affected().hasOnly(['status', 'confirmedPickupTime',
+                 'rescheduleProposal', 'updatedAt'])
+            && isEligibleNgoUid(resource.data.get('ngoUid', ''))
+            && donationData(resource.data.get('donationId', ''))
+                 .get('status', '')
+                 not in ['cancelled', 'expired', 'underReview']
+            && (request.resource.data.get('confirmedPickupTime', null)
+                  == resource.data.get('confirmedPickupTime', null)
+                || validPickupInstant(
+                     request.resource.data.get('confirmedPickupTime', null),
+                     resource.data.get('donationId', '')))
+            && (request.resource.data.get('rescheduleProposal', null) == null
+                || request.resource.data.get('rescheduleProposal', null)
+                     == resource.data.get('rescheduleProposal', null))
+            && markerActiveAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', ''))
+            && existsAfter(/databases/$(database)/documents/donationPrivate/$(resource.data.get('donationId', '')))
+            && getAfter(/databases/$(database)/documents/donationPrivate/$(resource.data.get('donationId', '')))
+                 .data.get('donorUid', '')
+                 == resource.data.get('donorUid', '')
+            && existsAfter(/databases/$(database)/documents/pickupRequestPrivate/$(id)))
+          // Same-status coordination: reschedule proposal/response
+          // by either participant, or the donor handover fallback
+          // (scheduled only, donorConfirmed shape naming the
+          // donor). No other field moves.
+          || (((isActiveDonor()
+                  && resource.data.get('donorUid', '') == request.auth.uid)
+                || (isActiveNgoRole()
+                  && resource.data.get('ngoUid', '') == request.auth.uid))
             && newStatus() == oldStatus()
-            && oldStatus() in ['pending', 'approved', 'scheduled',
-                               'noShow', 'collected']
-            && affected().hasOnly([
-              'message', 'reason', 'rescheduleProposal', 'noShowReport',
-              'handover', 'distributionNote', 'confirmedPickupTime',
-              'updatedAt',
-            ])
-            && (!affected().hasAny(['confirmedPickupTime'])
-                || (request.resource.data.get('confirmedPickupTime', null)
-                      is timestamp
-                    && request.resource.data.get('confirmedPickupTime',
-                           request.time)
-                         <= donationData(resource.data.get('donationId', ''))
-                              .get('safeUseDeadline', request.time)))
-            && (!affected().hasAny(['handover'])
-                || (resource.data.get('donorUid', '')
-                      == request.auth.uid
-                    && request.resource.data.get('handover', null) is map
-                    && request.resource.data.get('handover', {})
-                         .get('method', '') == 'donorConfirmed'
-                    && request.resource.data.get('handover', {})
-                         .get('confirmedById', '') == request.auth.uid
-                    && request.resource.data.get('handover', {})
-                         .get('confirmedAt', null) is timestamp
-                    && request.resource.data.get('handover', {})
-                         .get('reason', '') is string
-                    && request.resource.data.get('handover', {})
-                         .get('reason', '').size() > 0)))
-          // Participant reports no-show.
-          || (isParticipantOf(resource.data)
-            && oldStatus() in ['approved', 'scheduled']
-            && newStatus() == 'noShow'
-            && request.resource.data.get('noShowReport', null) != null)
-          // NGO collects: scheduled -> collected (quantity may be
-          // 0), only with the donor's handover confirmation
-          // already present in the {method: 'donorConfirmed',
-          // confirmedById: donorUid} shape, or a pre-recorded
-          // code attempt (<=5) matching the donor-only private
-          // code. collectedAt is the client-recorded instant.
-          || (isSignedIn()
+            && oldStatus() in ['approved', 'scheduled', 'noShow']
+            && affected().hasOnly(['rescheduleProposal',
+                 'confirmedPickupTime', 'handover', 'updatedAt'])
+            && (
+              // Propose: no open proposal, proposal names the
+              // proposer, confirmed time unchanged.
+              (resource.data.get('rescheduleProposal', null) == null
+                && validProposal(
+                     request.resource.data.get('rescheduleProposal', null),
+                     resource.data.get('donationId', ''))
+                && request.resource.data.get('rescheduleProposal', {})
+                     .get('proposedById', '') == request.auth.uid
+                && request.resource.data.get('confirmedPickupTime', null)
+                     == resource.data.get('confirmedPickupTime', null)
+                && request.resource.data.get('handover', null)
+                     == resource.data.get('handover', null))
+              // Respond: only the other party; accept sets the
+              // confirmed time to the proposed time, decline keeps
+              // it. Proposal clears either way.
+              || (resource.data.get('rescheduleProposal', null) != null
+                && request.resource.data.get('rescheduleProposal', null)
+                     == null
+                && resource.data.get('rescheduleProposal', {})
+                     .get('proposedById', '') != request.auth.uid
+                && (request.resource.data.get('confirmedPickupTime', null)
+                      == resource.data.get('confirmedPickupTime', null)
+                    || (request.resource.data.get('confirmedPickupTime', null)
+                          == resource.data.get('rescheduleProposal', {})
+                               .get('proposedTime', null)
+                        && validPickupInstant(
+                             request.resource.data.get('confirmedPickupTime', null),
+                             resource.data.get('donationId', ''))))
+                && request.resource.data.get('handover', null)
+                     == resource.data.get('handover', null))
+              // Donor handover fallback on a scheduled pickup.
+              || (oldStatus() == 'scheduled'
+                && resource.data.get('donorUid', '') == request.auth.uid
+                && resource.data.get('handover', null) == null
+                && validHandover(
+                     request.resource.data.get('handover', null),
+                     'donorConfirmed', request.auth.uid)
+                && boundedString(request.resource.data.get('handover', {})
+                     .get('reason', null), 1, 300)
+                && request.resource.data.get('rescheduleProposal', null)
+                     == resource.data.get('rescheduleProposal', null)
+                && request.resource.data.get('confirmedPickupTime', null)
+                     == resource.data.get('confirmedPickupTime', null))
+            ))
+          // Participant accepts a reschedule after a no-show:
+          // noShow -> scheduled at the proposed time, proposal
+          // cleared, other party only.
+          || (((isActiveDonor()
+                  && resource.data.get('donorUid', '') == request.auth.uid)
+                || (isActiveNgoRole()
+                  && resource.data.get('ngoUid', '') == request.auth.uid))
+            && oldStatus() == 'noShow' && newStatus() == 'scheduled'
+            && affected().hasOnly(['status', 'confirmedPickupTime',
+                 'rescheduleProposal', 'updatedAt'])
+            && resource.data.get('rescheduleProposal', null) != null
+            && request.resource.data.get('rescheduleProposal', null)
+                 == null
+            && resource.data.get('rescheduleProposal', {})
+                 .get('proposedById', '') != request.auth.uid
+            && request.resource.data.get('confirmedPickupTime', null)
+                 == resource.data.get('rescheduleProposal', {})
+                      .get('proposedTime', null)
+            && validPickupInstant(
+                 request.resource.data.get('confirmedPickupTime', null),
+                 resource.data.get('donationId', '')))
+          // Participant reports no-show, only after the confirmed
+          // pickup time, report naming the reporter, once.
+          || (((isActiveDonor()
+                  && resource.data.get('donorUid', '') == request.auth.uid)
+                || (isActiveNgoRole()
+                  && resource.data.get('ngoUid', '') == request.auth.uid))
+            && oldStatus() == 'scheduled' && newStatus() == 'noShow'
+            && affected().hasOnly(['status', 'noShowReport', 'updatedAt'])
+            && resource.data.get('noShowReport', null) == null
+            && resource.data.get('confirmedPickupTime', null) is timestamp
+            && resource.data.get('confirmedPickupTime', request.time)
+                 < request.time
+            && validNoShowReport(
+                 request.resource.data.get('noShowReport', null))
+            && request.resource.data.get('noShowReport', {})
+                 .get('reportedById', '') == request.auth.uid)
+          // NGO collects: scheduled -> collected, eligibility
+          // rechecked, donation collectable and in date at
+          // request.time (a backdated collectedAt cannot revive
+          // expired food), only with the donor's stored handover
+          // confirmation or a pre-recorded code attempt (<=5)
+          // matching the donor-only private code. Allocation
+          // moves to collected in this batch.
+          || (isEligibleNgoSelf()
             && resource.data.get('ngoUid', '') == request.auth.uid
             && oldStatus() == 'scheduled' && newStatus() == 'collected'
+            && affected().hasOnly(['status', 'collectedQuantity',
+                 'collectedAt', 'handover', 'rescheduleProposal',
+                 'updatedAt'])
+            && request.resource.data.get('rescheduleProposal', null) == null
+            && donationData(resource.data.get('donationId', ''))
+                 .get('status', '')
+                 not in ['cancelled', 'expired', 'underReview', 'draft']
+            && donationData(resource.data.get('donationId', ''))
+                 .get('safeUseDeadline', request.time) >= request.time
             && request.resource.data.get('collectedQuantity', -1)
                  is number
             && request.resource.data.get('collectedQuantity', -1) >= 0
@@ -690,15 +1355,18 @@ service cloud.firestore {
             && request.resource.data.get('collectedAt', request.time)
                  <= donationData(resource.data.get('donationId', ''))
                       .get('safeUseDeadline', request.time)
+            && allocationAfterStatus(id, ['collected'])
             && ((resource.data.get('handover', null) is map
-                  && resource.data.get('handover', {})
-                       .get('method', '') == 'donorConfirmed'
-                  && resource.data.get('handover', {})
-                       .get('confirmedById', '')
-                       == resource.data.get('donorUid', '')
+                  && validHandover(resource.data.get('handover', null),
+                       'donorConfirmed',
+                       resource.data.get('donorUid', ''))
                   && request.resource.data.get('handover', null)
                        == resource.data.get('handover', null))
-                || (exists(/databases/$(database)/documents/pickupCodeAttempts/$(id))
+                || (resource.data.get('handover', null) == null
+                  && validHandover(
+                       request.resource.data.get('handover', null),
+                       'pickupCode', request.auth.uid)
+                  && exists(/databases/$(database)/documents/pickupCodeAttempts/$(id))
                   && exists(/databases/$(database)/documents/pickupRequestPrivate/$(id))
                   && get(/databases/$(database)/documents/pickupCodeAttempts/$(id))
                        .data.get('ngoUid', '') == request.auth.uid
@@ -710,14 +1378,18 @@ service cloud.firestore {
                        .data.get('attemptedCode', '')
                        == get(/databases/$(database)/documents/pickupRequestPrivate/$(id))
                             .data.get('pickupCode', ''))))
-          // NGO delivers: collected -> delivered, deliveredAt is
-          // the client-recorded instant, quantities reconcile as
-          // distributed + remaining <= collected (the state model
-          // allows an unaccounted shortfall only with an
-          // exception or note), beneficiaryCount is nullable.
-          || (isSignedIn()
+          // NGO delivers: collected -> delivered. collectedQuantity
+          // is immutable here; quantities reconcile against the
+          // stored collected quantity; distribution record, lock
+          // release and marker deactivation land in this batch so
+          // the exact address is not retained after delivery.
+          || (isActiveNgoRole()
             && resource.data.get('ngoUid', '') == request.auth.uid
             && oldStatus() == 'collected' && newStatus() == 'delivered'
+            && affected().hasOnly(['status', 'deliveredAt',
+                 'distributedQuantity', 'beneficiaryCount',
+                 'distributionNote', 'remainingAfterDistribution',
+                 'distributionException', 'updatedAt'])
             && clientTimestamp(
                  request.resource.data.get('deliveredAt', null))
             && (!(resource.data.get('collectedAt', null) is timestamp)
@@ -729,8 +1401,13 @@ service cloud.firestore {
             && request.resource.data.get('distributedQuantity', -1) >= 0
             && request.resource.data.get('distributedQuantity', -1)
                  <= resource.data.get('collectedQuantity', 0)
-            && nullOrNonNegNumber(
-                 request.resource.data.get('beneficiaryCount', null))
+            && (request.resource.data.get('beneficiaryCount', null) == null
+                || (request.resource.data.get('beneficiaryCount', -1) is int
+                    && request.resource.data.get('beneficiaryCount', -1) >= 0
+                    && request.resource.data.get('beneficiaryCount', -1)
+                         <= 1000000))
+            && boundedString(
+                 request.resource.data.get('distributionNote', null), 0, 500)
             && request.resource.data.get('remainingAfterDistribution', -1)
                  is number
             && request.resource.data.get('remainingAfterDistribution', -1)
@@ -746,35 +1423,74 @@ service cloud.firestore {
             && (request.resource.data.get('distributedQuantity', -1)
                   == resource.data.get('collectedQuantity', 0)
                 || request.resource.data.get('distributionException', null)
-                     != null
-                || (request.resource.data.get('distributionNote', '')
-                      is string
-                    && request.resource.data.get('distributionNote', '')
-                         .size() > 0)))
+                     != null)
+            && existsAfter(/databases/$(database)/documents/distributionRecords/$(id))
+            && allocationAfterStatus(id, ['delivered'])
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', ''))
+            && markerInactiveAfter(resource.data.get('donationId', ''),
+                                   resource.data.get('ngoUid', '')))
           // Participant opens dispute, recording interrupted status.
-          || (isParticipantOf(resource.data)
+          || (((isActiveDonor()
+                  && resource.data.get('donorUid', '') == request.auth.uid)
+                || (isActiveNgoRole()
+                  && resource.data.get('ngoUid', '') == request.auth.uid))
             && oldStatus() in ['approved', 'scheduled', 'collected',
                                'noShow']
             && newStatus() == 'disputed'
+            && affected().hasOnly(
+                 ['status', 'statusBeforeDispute', 'updatedAt'])
             && request.resource.data.get('statusBeforeDispute', '')
                  == oldStatus())
+          // A second report joins an open dispute: no field moves.
+          || ((isParticipantOf(resource.data) || isAdmin())
+            && oldStatus() == 'disputed' && newStatus() == 'disputed'
+            && affected().hasOnly(['updatedAt']))
           // Admin closes dispute: restore interrupted status or
-          // cancel. Admin dispute write; no approve/collect/deliver.
+          // cancel with cleanup. No other field moves.
           || (isAdmin()
             && oldStatus() == 'disputed'
-            && (newStatus()
-                  == resource.data.get('statusBeforeDispute', '')
-                || newStatus() == 'cancelled'))
+            && affected().hasOnly(['status', 'reason',
+                 'statusBeforeDispute', 'rescheduleProposal',
+                 'updatedAt'])
+            && request.resource.data.get('statusBeforeDispute', null)
+                 == null
+            && ((newStatus()
+                   == resource.data.get('statusBeforeDispute', '')
+                  && newStatus() in ['approved', 'scheduled',
+                                     'collected', 'noShow'])
+                || (newStatus() == 'cancelled'
+                  && request.resource.data.get('rescheduleProposal', null)
+                       == null
+                  && lockReleasedAfter(resource.data.get('donationId', ''),
+                                       resource.data.get('ngoUid', ''))
+                  && allocationAfterStatus(id, ['released'])
+                  && markerInactiveAfter(
+                       resource.data.get('donationId', ''),
+                       resource.data.get('ngoUid', '')))))
           // Participant or admin expires after the deadline
-          // (DEC-04); expiredAt is the client-recorded instant.
+          // (DEC-04); cleanup in this batch. Expiry is system-like:
+          // a suspended participant's request still expires, so
+          // this branch checks participation, not accountStatus.
           || ((isParticipantOf(resource.data) || isAdmin())
             && oldStatus() in ['pending', 'approved', 'scheduled',
                                'noShow']
             && newStatus() == 'expired'
+            && affected().hasOnly(['status', 'reason', 'expiredAt',
+                 'rescheduleProposal', 'updatedAt'])
+            && boundedString(request.resource.data.get('reason', null), 1, 300)
+            && request.resource.data.get('rescheduleProposal', null) == null
             && donationData(resource.data.get('donationId', ''))
                  .get('safeUseDeadline', request.time) <= request.time
             && clientTimestamp(
-                 request.resource.data.get('expiredAt', null)))
+                 request.resource.data.get('expiredAt', null))
+            && lockReleasedAfter(resource.data.get('donationId', ''),
+                                 resource.data.get('ngoUid', ''))
+            && (oldStatus() == 'pending'
+                || (allocationAfterStatus(id, ['released'])
+                    && markerInactiveAfter(
+                         resource.data.get('donationId', ''),
+                         resource.data.get('ngoUid', '')))))
         );
 
       allow delete: if false;
@@ -784,10 +1500,10 @@ service cloud.firestore {
     // An active lock's requestId can never be swapped; a released
     // lock reactivates only for a new request in the same batch.
     match /activePickupRequests/{lockId} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || isParticipantOf(resource.data) || isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isEligibleNgoSelf()
         && request.resource.data.keys().hasOnly([
           'donationId', 'donorUid', 'ngoUid', 'requestId', 'status',
           'createdAt', 'updatedAt',
@@ -796,9 +1512,9 @@ service cloud.firestore {
         && lockId == request.resource.data.get('donationId', '')
              + '_' + request.auth.uid
         && newStatus() == 'active'
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && serverCreatedAt()
         && serverUpdatedAt()
+        && !exists(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
         && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
         && requestAfterData(request.resource.data.get('requestId', ''))
              .get('donationId', '')
@@ -814,16 +1530,23 @@ service cloud.firestore {
       allow update: if serverUpdatedAt()
         && affected().hasOnly(['status', 'requestId', 'updatedAt'])
         && (
-          // Participant or admin releases (admin: release only,
-          // never activate), requestId unchanged.
+          // Release only when the named request is terminal in
+          // the after-state (Phase 8: no early release, so the
+          // duplicate lock cannot be bypassed mid-workflow).
           ((isParticipantOf(resource.data) || isAdmin())
             && oldStatus() == 'active' && newStatus() == 'released'
             && request.resource.data.get('requestId', '')
-                 == resource.data.get('requestId', ''))
-          // NGO reactivates a released lock for a same-batch request.
-          || (isSignedIn()
+                 == resource.data.get('requestId', '')
+            && existsAfter(/databases/$(database)/documents/pickupRequests/$(resource.data.get('requestId', '')))
+            && requestAfterData(resource.data.get('requestId', ''))
+                 .get('status', '')
+                 in ['rejected', 'cancelled', 'expired', 'delivered'])
+          // NGO reactivates a released lock only for a request
+          // created in this same batch (not an older request).
+          || (isEligibleNgoSelf()
             && resource.data.get('ngoUid', '') == request.auth.uid
             && oldStatus() == 'released' && newStatus() == 'active'
+            && !exists(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
             && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
             && requestAfterData(request.resource.data.get('requestId', ''))
                  .get('donationId', '')
@@ -834,9 +1557,8 @@ service cloud.firestore {
             && requestAfterData(request.resource.data.get('requestId', ''))
                  .get('ngoUid', '') == request.auth.uid
             && requestAfterData(request.resource.data.get('requestId', ''))
-                 .get('status', '')
-                 in ['pending', 'approved', 'scheduled', 'noShow',
-                     'collected', 'disputed'])
+                 .get('status', '') == 'pending')
+          // Same-status touch by a participant (batch re-write).
           || (isParticipantOf(resource.data)
             && newStatus() == oldStatus()
             && request.resource.data.get('requestId', '')
@@ -849,10 +1571,10 @@ service cloud.firestore {
     // allocations/{requestId} — quantity committed to one request,
     // created by the donor in the approval batch.
     match /allocations/{requestId} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || isParticipantOf(resource.data) || isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isActiveDonor()
         && request.resource.data.keys().hasOnly([
           'donationId', 'donorUid', 'ngoUid', 'reservedQuantity',
           'collectedQuantity', 'status', 'createdAt', 'updatedAt',
@@ -865,42 +1587,84 @@ service cloud.firestore {
              == request.auth.uid
         && requestAfterData(requestId).get('ngoUid', '')
              == request.resource.data.get('ngoUid', '')
-        && requestAfterData(requestId).get('status', '')
-             in ['approved', 'scheduled']
+        && requestData(requestId).get('status', '') == 'pending'
+        && requestAfterData(requestId).get('status', '') == 'approved'
         && request.resource.data.get('reservedQuantity', -1)
              == requestAfterData(requestId).get('requestedQuantity', 0)
         && request.resource.data.get('collectedQuantity', -1) == 0
-        && newStatus() in [
-          'active', 'collected', 'delivered', 'released', 'refused',
-        ]
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && newStatus() == 'active'
+        && serverCreatedAt()
         && serverUpdatedAt();
 
-      // Participants move quantities/status within the requested
-      // amount. Admins only release/cancel, quantities unchanged.
+      // Allocation moves only in the same batch as the matching
+      // request transition, with the exact status/quantity mapping
+      // (Phase 8). Reserved quantity never changes after approval.
       allow update: if serverUpdatedAt()
         && affected().hasOnly([
-          'reservedQuantity', 'collectedQuantity', 'status', 'updatedAt',
+          'collectedQuantity', 'status', 'updatedAt',
         ])
-        && newStatus() in [
-          'active', 'collected', 'delivered', 'released', 'refused',
-        ]
-        && request.resource.data.get('reservedQuantity', -1) is number
-        && request.resource.data.get('reservedQuantity', -1) >= 0
-        && request.resource.data.get('collectedQuantity', -1) is number
-        && request.resource.data.get('collectedQuantity', -1) >= 0
-        && request.resource.data.get('collectedQuantity', -1)
-             <= request.resource.data.get('reservedQuantity', -1)
         && request.resource.data.get('reservedQuantity', -1)
-             <= requestData(requestId).get('requestedQuantity', 0)
-        && (isParticipantOf(resource.data)
-            || (isAdmin()
-                && newStatus() == 'released'
-                && request.resource.data.get('reservedQuantity', -1)
-                     == resource.data.get('reservedQuantity', -2)
-                && request.resource.data.get('collectedQuantity', -1)
-                     == resource.data.get('collectedQuantity', -2)));
+             == resource.data.get('reservedQuantity', -2)
+        && exists(/databases/$(database)/documents/pickupRequests/$(requestId))
+        && existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
+        && (
+          // Collect: active -> collected, quantity from request.
+          (isActiveNgoRole()
+            && resource.data.get('ngoUid', '') == request.auth.uid
+            && oldStatus() == 'active' && newStatus() == 'collected'
+            && requestData(requestId).get('status', '') == 'scheduled'
+            && requestAfterData(requestId).get('status', '')
+                 == 'collected'
+            && request.resource.data.get('collectedQuantity', -1)
+                 == requestAfterData(requestId)
+                      .get('collectedQuantity', -2))
+          // Deliver: collected -> delivered, quantities unchanged.
+          || (isActiveNgoRole()
+            && resource.data.get('ngoUid', '') == request.auth.uid
+            && oldStatus() == 'collected' && newStatus() == 'delivered'
+            && requestData(requestId).get('status', '') == 'collected'
+            && requestAfterData(requestId).get('status', '')
+                 == 'delivered'
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', -2))
+          // Release on cancel/expire/dispute-cancel.
+          || ((isParticipantOf(resource.data) || isAdmin())
+            && oldStatus() in ['active', 'collected']
+            && newStatus() == 'released'
+            && requestAfterData(requestId).get('status', '')
+                 in ['cancelled', 'expired']
+            && requestData(requestId).get('status', '')
+                 not in ['cancelled', 'expired', 'delivered',
+                         'rejected']
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', -2))
+          // Refuse at handover.
+          || (isActiveNgoRole()
+            && resource.data.get('ngoUid', '') == request.auth.uid
+            && oldStatus() == 'active' && newStatus() == 'refused'
+            && requestData(requestId).get('status', '') == 'scheduled'
+            && requestAfterData(requestId).get('status', '')
+                 == 'cancelled'
+            && requestAfterData(requestId)
+                 .get('collectionRejection', null) != null
+            && request.resource.data.get('collectedQuantity', -1) == 0)
+          // Dispute restore to collected/active.
+          || (isAdmin()
+            && requestData(requestId).get('status', '') == 'disputed'
+            && requestAfterData(requestId).get('status', '')
+                 in ['approved', 'scheduled', 'noShow', 'collected']
+            && ((requestAfterData(requestId).get('status', '')
+                   == 'collected' && newStatus() == 'collected')
+                || (requestAfterData(requestId).get('status', '')
+                      != 'collected' && newStatus() == 'active'))
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', -2))
+          // Same-status touch by a participant (batch re-write).
+          || (isParticipantOf(resource.data)
+            && newStatus() == oldStatus()
+            && request.resource.data.get('collectedQuantity', -1)
+                 == resource.data.get('collectedQuantity', -2))
+        );
 
       allow delete: if false;
     }
@@ -908,15 +1672,15 @@ service cloud.firestore {
     // donationPrivate/{donationId} — exact address, instructions,
     // donor contact. NGO reads only while its marker is active.
     match /donationPrivate/{donationId} {
-      allow read: if resource == null || isAdmin()
+      allow read: if (resource == null && isSignedIn()) || isAdmin()
         || (isSignedIn()
             && resource.data.get('donorUid', '') == request.auth.uid)
-        || (isSignedIn()
+        || (isVerifiedNgo()
             && exists(/databases/$(database)/documents/donationPrivate/$(donationId)/approvedNgos/$(request.auth.uid))
             && get(/databases/$(database)/documents/donationPrivate/$(donationId)/approvedNgos/$(request.auth.uid))
                  .data.get('active', false) == true);
 
-      allow create: if isSignedIn()
+      allow create: if isActiveDonor()
         && request.resource.data.keys().hasOnly([
           'donorUid', 'exactAddress', 'pickupInstructions',
           'donorContact', 'createdAt', 'updatedAt',
@@ -928,26 +1692,25 @@ service cloud.firestore {
         && request.resource.data.get('exactAddress', '') is string
         && request.resource.data.get('exactAddress', '').size() > 0
         && request.resource.data.get('exactAddress', '').size() <= 500
-        && optString(request.resource.data.get('pickupInstructions', null),
-                     2000)
-        && optString(request.resource.data.get('donorContact', null), 200)
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && boundedString(
+             request.resource.data.get('pickupInstructions', null), 0, 500)
+        && boundedString(
+             request.resource.data.get('donorContact', null), 0, 200)
+        && serverCreatedAt()
         && serverUpdatedAt();
 
-      allow update: if isSignedIn()
+      allow update: if isActiveDonor()
         && resource.data.get('donorUid', '') == request.auth.uid
         && affected().hasOnly([
           'exactAddress', 'pickupInstructions', 'donorContact',
           'updatedAt',
         ])
         && serverUpdatedAt()
-        && request.resource.data.get('exactAddress', '') is string
-        && request.resource.data.get('exactAddress', '').size() > 0
-        && request.resource.data.get('exactAddress', '').size() <= 500
-        && optString(request.resource.data.get('pickupInstructions', null),
-                     2000)
-        && optString(request.resource.data.get('donorContact', null), 200);
+        && boundedString(request.resource.data.get('exactAddress', null), 1, 500)
+        && boundedString(
+             request.resource.data.get('pickupInstructions', null), 0, 500)
+        && boundedString(
+             request.resource.data.get('donorContact', null), 0, 200);
 
       allow delete: if false;
 
@@ -956,13 +1719,13 @@ service cloud.firestore {
       // holding an allocation; deactivation on terminal transition
       // by donor, the NGO, or admin.
       match /approvedNgos/{ngoUid} {
-        allow read: if resource == null || isAdmin()
+        allow read: if (resource == null && isSignedIn()) || isAdmin()
           || (isSignedIn() && ngoUid == request.auth.uid)
           || (isSignedIn()
               && donationData(donationId).get('donorUid', '')
                    == request.auth.uid);
 
-        allow create: if isSignedIn()
+        allow create: if isActiveDonor()
           && request.resource.data.keys().hasOnly([
             'requestId', 'active', 'approvedAt', 'updatedAt',
           ])
@@ -978,16 +1741,16 @@ service cloud.firestore {
                .get('ngoUid', '') == ngoUid
           && requestAfterData(request.resource.data.get('requestId', ''))
                .get('status', '')
-               in ['approved', 'scheduled', 'collected', 'delivered',
+               in ['approved', 'scheduled', 'collected',
                    'noShow', 'disputed']
-          && request.resource.data.get('approvedAt', null) is timestamp
+          && clientTimestamp(request.resource.data.get('approvedAt', null))
           && serverUpdatedAt();
 
         allow update: if serverUpdatedAt()
           && affected().hasOnly(
             ['requestId', 'active', 'approvedAt', 'updatedAt'])
           && (
-            (isSignedIn()
+            (isActiveDonor()
               && request.resource.data.get('active', false) == true
               && donationData(donationId).get('donorUid', '')
                    == request.auth.uid
@@ -1001,13 +1764,12 @@ service cloud.firestore {
               && requestAfterData(request.resource.data.get('requestId', ''))
                    .get('status', '')
                    in ['approved', 'scheduled', 'collected',
-                       'delivered', 'noShow', 'disputed']
-              && request.resource.data.get('approvedAt', null)
-                   is timestamp)
-            // Deactivation on a terminal transition. 'delivered'
-            // is permitted here but the planner never writes it:
-            // delivery keeps the marker active so the NGO keeps
-            // the pickup instructions.
+                       'noShow', 'disputed']
+              && clientTimestamp(
+                   request.resource.data.get('approvedAt', null)))
+            // Deactivation on a terminal transition, including
+            // delivery (Phase 8: the exact address is not retained
+            // after the pickup completes).
             || (request.resource.data.get('active', true) == false
               && request.resource.data.get('requestId', '')
                    == resource.data.get('requestId', '')
@@ -1028,11 +1790,11 @@ service cloud.firestore {
     // pickupRequestPrivate/{requestId} — 6-digit code + per-request
     // instructions. Donor/admin read ONLY, never the NGO.
     match /pickupRequestPrivate/{requestId} {
-      allow read: if resource == null || isAdmin()
+      allow read: if (resource == null && isSignedIn()) || isAdmin()
         || (isSignedIn()
             && resource.data.get('donorUid', '') == request.auth.uid);
 
-      allow create: if isSignedIn()
+      allow create: if isActiveDonor()
         && request.resource.data.keys().hasOnly([
           'donationId', 'donorUid', 'ngoUid', 'pickupCode',
           'failedCodeAttempts', 'pickupInstructions',
@@ -1046,33 +1808,32 @@ service cloud.firestore {
              == request.resource.data.get('ngoUid', '')
         && requestAfterData(requestId).get('donationId', '')
              == request.resource.data.get('donationId', '')
+        && requestAfterData(requestId).get('status', '')
+             in ['approved', 'scheduled', 'noShow']
         && request.resource.data.get('pickupCode', '') is string
         && request.resource.data.get('pickupCode', '')
              .matches('^[0-9]{6}$')
         && request.resource.data.get('failedCodeAttempts', -1) is int
         && request.resource.data.get('failedCodeAttempts', -1) >= 0
         && request.resource.data.get('failedCodeAttempts', -1) <= 5
-        && optString(request.resource.data.get('pickupInstructions', null),
-                     2000)
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && boundedString(
+             request.resource.data.get('pickupInstructions', null), 0, 500)
+        && serverCreatedAt()
         && serverUpdatedAt();
 
-      allow update: if isSignedIn()
+      // The code and failed-attempt count are immutable once
+      // created (Phase 8: no rotation/reset after lockout); only
+      // the instructions may be updated by the donor while the
+      // pickup is still coordinatable.
+      allow update: if isActiveDonor()
         && resource.data.get('donorUid', '') == request.auth.uid
-        && affected().hasOnly([
-          'pickupCode', 'failedCodeAttempts', 'pickupInstructions',
-          'updatedAt',
-        ])
+        && affected().hasOnly(['pickupInstructions', 'updatedAt'])
         && serverUpdatedAt()
-        && request.resource.data.get('pickupCode', '') is string
-        && request.resource.data.get('pickupCode', '')
-             .matches('^[0-9]{6}$')
-        && request.resource.data.get('failedCodeAttempts', -1) is int
-        && request.resource.data.get('failedCodeAttempts', -1) >= 0
-        && request.resource.data.get('failedCodeAttempts', -1) <= 5
-        && optString(request.resource.data.get('pickupInstructions', null),
-                     2000);
+        && existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
+        && requestAfterData(requestId).get('status', '')
+             in ['approved', 'scheduled', 'noShow', 'disputed']
+        && boundedString(
+             request.resource.data.get('pickupInstructions', null), 0, 500);
 
       allow delete: if false;
     }
@@ -1081,16 +1842,17 @@ service cloud.firestore {
     // starts at 1, +1 each time, capped at 5, so the collect
     // comparison is not an unlimited guessing oracle.
     match /pickupCodeAttempts/{requestId} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || isParticipantOf(resource.data) || isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isEligibleNgoSelf()
         && request.resource.data.keys().hasOnly([
           'donationId', 'donorUid', 'ngoUid', 'attemptedCode',
           'attemptCount', 'updatedAt',
         ])
         && request.resource.data.get('ngoUid', '') == request.auth.uid
         && exists(/databases/$(database)/documents/pickupRequests/$(requestId))
+        && requestData(requestId).get('status', '') == 'scheduled'
         && requestData(requestId).get('ngoUid', '') == request.auth.uid
         && requestData(requestId).get('donorUid', '')
              == request.resource.data.get('donorUid', '')
@@ -1102,8 +1864,10 @@ service cloud.firestore {
         && request.resource.data.get('attemptCount', 0) == 1
         && serverUpdatedAt();
 
-      allow update: if isSignedIn()
+      allow update: if isEligibleNgoSelf()
         && resource.data.get('ngoUid', '') == request.auth.uid
+        && exists(/databases/$(database)/documents/pickupRequests/$(requestId))
+        && requestData(requestId).get('status', '') == 'scheduled'
         && affected().hasOnly(
           ['attemptedCode', 'attemptCount', 'updatedAt'])
         && serverUpdatedAt()
@@ -1118,9 +1882,14 @@ service cloud.firestore {
     }
 
     // pickupEvents/{id} — append-only history, no private keys.
-    // Description is free text (header note).
+    // Description is free text (header note). Phase 8: event type
+    // and statuses are enums, the actor role must match the
+    // actor's trusted role (System only for expiry events by a
+    // participant/admin after the deadline), donation-only events
+    // carry no NGO, and request events name the request's
+    // after-state status.
     match /pickupEvents/{id} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || isParticipantOf(resource.data) || isAdmin();
 
       allow create: if isSignedIn()
@@ -1131,32 +1900,60 @@ service cloud.firestore {
           'requestToStatus', 'reason', 'quantity', 'eventAt',
         ])
         && request.resource.data.get('actorUid', '') == request.auth.uid
-        && request.resource.data.get('actorRole', '')
-             in ['Donor', 'NGO', 'Admin', 'System']
-        && (request.resource.data.get('actorRole', '') != 'System'
-            || request.resource.data.get('actorName', '') == 'FoodLink')
-        && (request.resource.data.get('actorRole', '') != 'Donor'
-            || request.resource.data.get('actorUid', '')
-                 == request.resource.data.get('donorUid', ''))
-        && (request.resource.data.get('actorRole', '') != 'NGO'
-            || request.resource.data.get('actorUid', '')
-                 == request.resource.data.get('ngoUid', ''))
-        && (request.resource.data.get('actorRole', '') != 'Admin'
-            || isAdmin())
-        && request.resource.data.get('eventType', '') is string
-        && request.resource.data.get('eventType', '').size() > 0
-        && request.resource.data.get('eventType', '').size() <= 100
-        && optString(request.resource.data.get('description', null), 2000)
-        && optString(request.resource.data.get('reason', null), 1000)
+        && boundedString(request.resource.data.get('actorName', null), 1, 100)
+        && request.resource.data.get('eventType', '') in [
+             'created', 'draftSaved', 'donationPublished',
+             'donationUpdated', 'donationCancelled', 'donationExpired',
+             'donationHidden', 'donationRestored', 'donationRemoved',
+             'requestReceived', 'requestApproved', 'requestRejected',
+             'requestCancelled', 'requestExpired', 'pickupConfirmed',
+             'pickupUpdated', 'pickupCancelled', 'pickupExpired',
+             'pickupCodeFailed', 'rescheduleProposed',
+             'rescheduleAccepted', 'rescheduleDeclined',
+             'noShowReported', 'handoverConfirmed',
+             'donationCollected', 'collectionRefused',
+             'donationDelivered', 'disputeOpened', 'disputeResolved']
+        && boundedString(request.resource.data.get('description', null), 1, 1000)
+        && boundedString(request.resource.data.get('reason', null), 0, 300)
+        && boundedString(request.resource.data.get('fromStatus', null), 0, 40)
+        && boundedString(request.resource.data.get('toStatus', null), 0, 40)
+        && boundedString(
+             request.resource.data.get('requestFromStatus', null), 0, 40)
+        && boundedString(
+             request.resource.data.get('requestToStatus', null), 0, 40)
         && (request.resource.data.get('quantity', null) == null
             || (request.resource.data.get('quantity', -1) is number
                 && request.resource.data.get('quantity', -1) >= 0))
-        && request.resource.data.get('eventAt', request.time)
-             == request.time
+        && 'eventAt' in request.resource.data
+        && request.resource.data.get('eventAt', null) == request.time
+        && (
+          // System expiry event: participant/admin actor, after
+          // the deadline, expiry event types only.
+          (request.resource.data.get('actorRole', '') == 'System'
+            && request.resource.data.get('actorName', '') == 'FoodLink'
+            && request.resource.data.get('eventType', '') in [
+                 'requestExpired', 'pickupExpired', 'donationExpired']
+            && existsAfter(/databases/$(database)/documents/donations/$(request.resource.data.get('donationId', '')))
+            && donationAfterData(request.resource.data.get('donationId', ''))
+                 .get('safeUseDeadline', request.time) <= request.time
+            && (isAdmin() || isParticipantOf(request.resource.data)))
+          // Donor event.
+          || (request.resource.data.get('actorRole', '') == 'Donor'
+            && isActiveDonor()
+            && request.resource.data.get('actorUid', '')
+                 == request.resource.data.get('donorUid', ''))
+          // NGO event.
+          || (request.resource.data.get('actorRole', '') == 'NGO'
+            && isActiveNgoRole()
+            && request.resource.data.get('actorUid', '')
+                 == request.resource.data.get('ngoUid', ''))
+          // Admin event.
+          || (request.resource.data.get('actorRole', '') == 'Admin'
+            && isAdmin())
+        )
         && (
           // Request event: ids match the real request in the
-          // after-state (the request may be created in this same
-          // batch); actor is a participant or admin.
+          // after-state; actor is a participant or admin.
           (request.resource.data.get('requestId', null) is string
             && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
             && requestAfterData(request.resource.data.get('requestId', ''))
@@ -1169,26 +1966,33 @@ service cloud.firestore {
                  .get('ngoUid', '')
                  == request.resource.data.get('ngoUid', '')
             && (isParticipantOf(request.resource.data) || isAdmin()))
-          // Donation-only event (requestId/ngoUid null): actor is
-          // the donor or an admin.
+          // Donation-only event: requestId and ngoUid both null,
+          // actor is the donor or an admin (System expiry above
+          // may be triggered by a participant NGO).
           || (request.resource.data.get('requestId', null) == null
+            && request.resource.data.get('ngoUid', null) == null
             && existsAfter(/databases/$(database)/documents/donations/$(request.resource.data.get('donationId', '')))
             && donationAfterData(request.resource.data.get('donationId', ''))
                  .get('donorUid', '')
                  == request.resource.data.get('donorUid', '')
             && (request.resource.data.get('donorUid', '')
                   == request.auth.uid
-                || isAdmin()))
+                || isAdmin()
+                || request.resource.data.get('actorRole', '')
+                     == 'System'))
         );
 
       allow update, delete: if false;
     }
 
     // notifications/{id} — no private keys; title/body free text
-    // capped (header note). Recipient is a participant or the
-    // Admin role.
+    // capped (header note). Phase 8: Admin-role notifications
+    // require a related request/donation the actor participates
+    // in; direct notifications only between participants (or
+    // admin to a participant, or donor to a lock-holding NGO on a
+    // pending closure).
     match /notifications/{id} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || (isSignedIn()
           && (resource.data.get('recipientUid', '') == request.auth.uid
             || (resource.data.get('recipientRole', '') == 'Admin'
@@ -1201,66 +2005,88 @@ service cloud.firestore {
           'readAt',
         ])
         && request.resource.data.get('actorUid', '') == request.auth.uid
-        // Direct recipient: recipientRole null + recipientUid set.
-        // Role-addressed: recipientRole 'Admin' only, no uid.
         && ((request.resource.data.get('recipientRole', null) == null
-              && request.resource.data.get('recipientUid', '') is string
-              && request.resource.data.get('recipientUid', '').size() > 0)
+              && boundedString(
+                   request.resource.data.get('recipientUid', null), 1, 128))
             || (request.resource.data.get('recipientRole', null) == 'Admin'
               && request.resource.data.get('recipientUid', null) == null))
-        && request.resource.data.get('type', '') is string
-        && request.resource.data.get('type', '').size() > 0
-        && request.resource.data.get('type', '').size() <= 100
-        && request.resource.data.get('title', '') is string
-        && request.resource.data.get('title', '').size() <= 200
-        && request.resource.data.get('body', '') is string
-        && request.resource.data.get('body', '').size() <= 1000
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && boundedString(request.resource.data.get('type', null), 1, 100)
+        && boundedString(request.resource.data.get('title', null), 1, 200)
+        && boundedString(request.resource.data.get('body', null), 1, 1000)
+        && serverCreatedAt()
         && request.resource.data.get('readAt', null) == null
         && (
-          // Role-addressed to Admin.
-          request.resource.data.get('recipientRole', null) == 'Admin'
-          // Related request (may be created in this same batch):
-          // actor is a participant or admin, recipient is a
-          // participant.
-          || (request.resource.data.get('relatedRequestId', null)
-                is string
-              && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('relatedRequestId', '')))
-              && (isAdmin()
-                  || request.auth.uid
-                       == requestAfterData(
-                            request.resource.data.get('relatedRequestId', ''))
-                            .get('donorUid', '')
-                  || request.auth.uid
-                       == requestAfterData(
-                            request.resource.data.get('relatedRequestId', ''))
-                            .get('ngoUid', ''))
-              && (request.resource.data.get('recipientUid', '')
-                    == requestAfterData(
-                         request.resource.data.get('relatedRequestId', ''))
-                         .get('donorUid', '')
-                  || request.resource.data.get('recipientUid', '')
-                    == requestAfterData(
-                         request.resource.data.get('relatedRequestId', ''))
-                         .get('ngoUid', '')))
-          // Donation-only: actor or recipient is the donor, the
-          // actor is an admin, or the recipient NGO holds a lock
-          // on the donation (pending-request closure notices).
+          // Related request: actor and recipient are its
+          // participants (admin may notify a participant, and a
+          // participant may notify Admin about it). The related
+          // donation must be the request's donation.
+          (request.resource.data.get('relatedRequestId', null) is string
+            && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('relatedRequestId', '')))
+            && (request.resource.data.get('relatedDonationId', null) == null
+                || request.resource.data.get('relatedDonationId', '')
+                     == requestAfterData(
+                          request.resource.data.get('relatedRequestId', ''))
+                          .get('donationId', ''))
+            && (isAdmin()
+                || request.auth.uid
+                     == requestAfterData(
+                          request.resource.data.get('relatedRequestId', ''))
+                          .get('donorUid', '')
+                || request.auth.uid
+                     == requestAfterData(
+                          request.resource.data.get('relatedRequestId', ''))
+                          .get('ngoUid', ''))
+            && (request.resource.data.get('recipientRole', null)
+                  == 'Admin'
+                || request.resource.data.get('recipientUid', '')
+                     == requestAfterData(
+                          request.resource.data.get('relatedRequestId', ''))
+                          .get('donorUid', '')
+                || request.resource.data.get('recipientUid', '')
+                     == requestAfterData(
+                          request.resource.data.get('relatedRequestId', ''))
+                          .get('ngoUid', '')))
+          // Donation-only: donor notifies a lock-holding NGO
+          // (pending closure), a lock-holding NGO notifies the
+          // donor, donor/admin notify Admin about their listing,
+          // or admin notifies the donor.
           || (request.resource.data.get('relatedRequestId', null) == null
-              && request.resource.data.get('relatedDonationId', null)
-                   is string
-              && existsAfter(/databases/$(database)/documents/donations/$(request.resource.data.get('relatedDonationId', '')))
-              && (isAdmin()
-                  || request.auth.uid
-                       == donationAfterData(
-                            request.resource.data.get('relatedDonationId', ''))
-                            .get('donorUid', '')
-                  || request.resource.data.get('recipientUid', '')
-                       == donationAfterData(
-                            request.resource.data.get('relatedDonationId', ''))
-                            .get('donorUid', '')
-                  || existsAfter(/databases/$(database)/documents/activePickupRequests/$(request.resource.data.get('relatedDonationId', '') + '_' + request.resource.data.get('recipientUid', '')))))
+            && request.resource.data.get('relatedDonationId', null)
+                 is string
+            && existsAfter(/databases/$(database)/documents/donations/$(request.resource.data.get('relatedDonationId', '')))
+            && (
+              (request.resource.data.get('recipientRole', null)
+                 == 'Admin'
+                && (isAdmin()
+                    || request.auth.uid
+                         == donationAfterData(
+                              request.resource.data.get('relatedDonationId', ''))
+                              .get('donorUid', '')
+                    || existsAfter(/databases/$(database)/documents/activePickupRequests/$(request.resource.data.get('relatedDonationId', '') + '_' + request.auth.uid))
+                    || (isVerifiedNgo()
+                        && donationAfterData(
+                             request.resource.data.get('relatedDonationId', ''))
+                             .get('status', '')
+                             in ['available', 'partiallyReserved',
+                                 'partiallyCollected'])))
+              || (isAdmin()
+                && request.resource.data.get('recipientUid', '')
+                     == donationAfterData(
+                          request.resource.data.get('relatedDonationId', ''))
+                          .get('donorUid', ''))
+              || (request.auth.uid
+                    == donationAfterData(
+                         request.resource.data.get('relatedDonationId', ''))
+                         .get('donorUid', '')
+                  && (request.resource.data.get('recipientUid', '')
+                        == request.auth.uid
+                      || existsAfter(/databases/$(database)/documents/activePickupRequests/$(request.resource.data.get('relatedDonationId', '') + '_' + request.resource.data.get('recipientUid', '')))))
+              || (request.resource.data.get('recipientUid', '')
+                    == donationAfterData(
+                         request.resource.data.get('relatedDonationId', ''))
+                         .get('donorUid', '')
+                  && existsAfter(/databases/$(database)/documents/activePickupRequests/$(request.resource.data.get('relatedDonationId', '') + '_' + request.auth.uid)))
+            ))
         );
 
       // Recipient (or admin for Admin-role) marks read/unread only.
@@ -1270,19 +2096,19 @@ service cloud.firestore {
               && isAdmin()))
         && affected().hasOnly(['readAt'])
         && (request.resource.data.get('readAt', null) == null
-            || request.resource.data.get('readAt', request.time)
-                 == request.time);
+            || request.resource.data.get('readAt', null) == request.time);
 
       allow delete: if false;
     }
 
     // distributionRecords/{requestId} — NGO distribution record
-    // for a delivered request.
+    // for a delivered request. Write-once (Phase 8): quantities
+    // must match the delivered request exactly.
     match /distributionRecords/{requestId} {
-      allow read: if resource == null
+      allow read: if (resource == null && isSignedIn())
         || isParticipantOf(resource.data) || isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isActiveNgoRole()
         && request.resource.data.keys().hasOnly([
           'donationId', 'donorUid', 'ngoUid', 'quantityDistributed',
           'quantityRemaining', 'beneficiaryCount', 'distributionAt',
@@ -1297,46 +2123,30 @@ service cloud.firestore {
         && requestAfterData(requestId).get('donationId', '')
              == request.resource.data.get('donationId', '')
         && requestAfterData(requestId).get('status', '') == 'delivered'
-        && request.resource.data.get('quantityDistributed', -1) is number
-        && request.resource.data.get('quantityDistributed', -1) >= 0
-        && request.resource.data.get('quantityRemaining', -1) is number
-        && request.resource.data.get('quantityRemaining', -1) >= 0
         && request.resource.data.get('quantityDistributed', -1)
-             + request.resource.data.get('quantityRemaining', -1)
-             <= requestAfterData(requestId).get('collectedQuantity', 0)
-        && nullOrNonNegNumber(
-             request.resource.data.get('beneficiaryCount', null))
+             == requestAfterData(requestId)
+                  .get('distributedQuantity', -2)
+        && request.resource.data.get('quantityRemaining', -1)
+             == requestAfterData(requestId)
+                  .get('remainingAfterDistribution', -2)
+        && request.resource.data.get('beneficiaryCount', null)
+             == requestAfterData(requestId).get('beneficiaryCount', null)
+        && (request.resource.data.get('beneficiaryCount', null) == null
+            || (request.resource.data.get('beneficiaryCount', -1) is int
+                && request.resource.data.get('beneficiaryCount', -1) >= 0
+                && request.resource.data.get('beneficiaryCount', -1)
+                     <= 1000000))
         && clientTimestamp(
              request.resource.data.get('distributionAt', null))
-        && optString(request.resource.data.get('exceptionReason', null),
-                     1000)
-        && optString(request.resource.data.get('note', null), 2000)
-        && request.resource.data.get('createdAt', request.time)
-             == request.time
+        && request.resource.data.get('distributionAt', request.time)
+             == requestAfterData(requestId).get('deliveredAt', null)
+        && boundedString(
+             request.resource.data.get('exceptionReason', null), 0, 100)
+        && boundedString(request.resource.data.get('note', null), 0, 500)
+        && serverCreatedAt()
         && serverUpdatedAt();
 
-      allow update: if isSignedIn()
-        && resource.data.get('ngoUid', '') == request.auth.uid
-        && affected().hasOnly([
-          'quantityDistributed', 'quantityRemaining',
-          'beneficiaryCount', 'distributionAt', 'exceptionReason',
-          'note', 'updatedAt',
-        ])
-        && serverUpdatedAt()
-        && requestAfterData(requestId).get('status', '') == 'delivered'
-        && request.resource.data.get('quantityDistributed', -1) is number
-        && request.resource.data.get('quantityDistributed', -1) >= 0
-        && request.resource.data.get('quantityRemaining', -1) is number
-        && request.resource.data.get('quantityRemaining', -1) >= 0
-        && request.resource.data.get('quantityDistributed', -1)
-             + request.resource.data.get('quantityRemaining', -1)
-             <= requestAfterData(requestId).get('collectedQuantity', 0)
-        && nullOrNonNegNumber(
-             request.resource.data.get('beneficiaryCount', null))
-        && clientTimestamp(
-             request.resource.data.get('distributionAt', null));
-
-      allow delete: if false;
+      allow update, delete: if false;
     }
 
     // Deny by default: every collection not listed above is closed

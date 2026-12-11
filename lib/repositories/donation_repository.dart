@@ -123,6 +123,9 @@ class InMemoryDonationRepository implements DonationRepository, DonationStore {
   @override
   void replace(DonationModel donation) => update(donation);
 
+  /// Drops every cached donation (sign-out / user change, Phase 8).
+  void clear() => _donations.clear();
+
   // ---- DonationStore (async, ownership-checked) ----
 
   @override

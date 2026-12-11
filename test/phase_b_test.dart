@@ -397,37 +397,43 @@ void main() {
       expect(s.currentDonor!.verificationStatus, NgoVerificationStatus.pending);
     });
 
-    test('rejection with a reason, then resubmission with a new file', () async {
-      final s = testState();
-      final ngo = await newNgo(s);
-      s.submitVerification(
-        registrationNumber: 'REG-778',
-        registeringAuthority: 'SECP',
-        documents: [verificationDoc('blurry.jpg')],
-      );
-      loginAsSampleAdmin(s);
-      expect(
-        () => s.reviewNgoVerification(
+    test(
+      'rejection with a reason, then resubmission with a new file',
+      () async {
+        final s = testState();
+        final ngo = await newNgo(s);
+        s.submitVerification(
+          registrationNumber: 'REG-778',
+          registeringAuthority: 'SECP',
+          documents: [verificationDoc('blurry.jpg')],
+        );
+        loginAsSampleAdmin(s);
+        expect(
+          () => s.reviewNgoVerification(
+            ngo.id,
+            decision: NgoVerificationStatus.rejected,
+          ),
+          throwsArgumentError,
+        );
+        s.reviewNgoVerification(
           ngo.id,
           decision: NgoVerificationStatus.rejected,
-        ),
-        throwsArgumentError,
-      );
-      s.reviewNgoVerification(
-        ngo.id,
-        decision: NgoVerificationStatus.rejected,
-        reason: 'The certificate photo is unreadable.',
-      );
-      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
-      expect(s.myVerification!.decisionReason, contains('unreadable'));
-      final again = s.submitVerification(
-        registrationNumber: 'REG-778',
-        registeringAuthority: 'SECP',
-        documents: [verificationDoc('certificate.pdf')],
-      );
-      expect(again.submissionCount, 2);
-      expect(again.documents.single.fileName, 'certificate.pdf');
-    });
+          reason: 'The certificate photo is unreadable.',
+        );
+        await s.auth.login(
+          email: 'bright@foodlink.test',
+          password: 'password123',
+        );
+        expect(s.myVerification!.decisionReason, contains('unreadable'));
+        final again = s.submitVerification(
+          registrationNumber: 'REG-778',
+          registeringAuthority: 'SECP',
+          documents: [verificationDoc('certificate.pdf')],
+        );
+        expect(again.submissionCount, 2);
+        expect(again.documents.single.fileName, 'certificate.pdf');
+      },
+    );
 
     testWidgets('NGO picks real files; invalid ones are refused', (
       tester,
@@ -520,7 +526,10 @@ void main() {
       expect(s.verificationFor(ngo.id), isNull);
       loginAsSampleAdmin(s);
       expect(s.verificationFor(ngo.id)!.documents.single.hasFile, isTrue);
-      await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
+      await s.auth.login(
+        email: 'bright@foodlink.test',
+        password: 'password123',
+      );
       expect(s.verificationFor(ngo.id), isNotNull);
       // No document data in any notification text (FR-59).
       for (final n in s.notificationsFor('admin-1')) {
@@ -644,33 +653,36 @@ void main() {
       );
     });
 
-    test('refusal at collection needs a scheduled pickup and a reason', () async {
-      final s = testState();
-      final d = listing(s, divisible: false, quantity: 6);
-      final r = await ask(s, 'community', d.id, 6);
-      s.approveRequest(r.id);
-      await asNgo(s, 'community');
-      expect(
-        () => s.refuseAtCollection(
+    test(
+      'refusal at collection needs a scheduled pickup and a reason',
+      () async {
+        final s = testState();
+        final d = listing(s, divisible: false, quantity: 6);
+        final r = await ask(s, 'community', d.id, 6);
+        s.approveRequest(r.id);
+        await asNgo(s, 'community');
+        expect(
+          () => s.refuseAtCollection(
+            r.id,
+            reason: CollectionRejectionReason.values.first,
+          ),
+          throwsStateError,
+        );
+        await scheduleAsDonor(s, r.id);
+        s.refuseAtCollection(
           r.id,
           reason: CollectionRejectionReason.values.first,
-        ),
-        throwsStateError,
-      );
-      await scheduleAsDonor(s, r.id);
-      s.refuseAtCollection(
-        r.id,
-        reason: CollectionRejectionReason.values.first,
-        note: 'Containers open',
-      );
-      final after = req(s, r.id);
-      expect(after.status, PickupRequestStatus.cancelled);
-      expect(after.isRefusedAtCollection, isTrue);
-      // The only allocation was refused: the listing closes as Cancelled
-      // with the reason, and nothing is offered again.
-      expect(don(s, d.id).status, DonationStatus.cancelled);
-      expect(don(s, d.id).cancellationReason, contains('Not accepted'));
-    });
+          note: 'Containers open',
+        );
+        final after = req(s, r.id);
+        expect(after.status, PickupRequestStatus.cancelled);
+        expect(after.isRefusedAtCollection, isTrue);
+        // The only allocation was refused: the listing closes as Cancelled
+        // with the reason, and nothing is offered again.
+        expect(don(s, d.id).status, DonationStatus.cancelled);
+        expect(don(s, d.id).cancellationReason, contains('Not accepted'));
+      },
+    );
 
     testWidgets('donor sees the code; NGO enters it on the collection '
         'screen', (tester) async {
@@ -960,37 +972,40 @@ void main() {
       }
     });
 
-    test('drafts are invisible to NGOs until published (and re-checked)', () async {
-      final s = testState();
-      final d = listing(s, publish: false);
-      expect(don(s, d.id).status, DonationStatus.draft);
-      expect(s.history.last.eventType, 'draftSaved');
-      await asNgo(s, 'community');
-      expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isFalse);
-      expect(() => s.requestPickup(d.id, quantity: 1), throwsStateError);
-      await asNgo(s, 'hope');
-      expect(() => s.publishDonation(d.id), throwsStateError);
-      asDonor(s);
-      // The pickup window passed while it was a draft: publishing fails.
-      s.donationRepository.update(
-        don(s, d.id).copyWith(
-          pickupEnd: DateTime.now().subtract(const Duration(minutes: 1)),
-        ),
-      );
-      expect(() => s.publishDonation(d.id), throwsArgumentError);
-      s.donationRepository.update(
-        don(
-          s,
-          d.id,
-        ).copyWith(pickupEnd: DateTime.now().add(const Duration(hours: 4))),
-      );
-      s.publishDonation(d.id);
-      expect(don(s, d.id).status, DonationStatus.available);
-      expect(s.history.last.fromStatus, 'Draft');
-      expect(() => s.publishDonation(d.id), throwsStateError);
-      await asNgo(s, 'community');
-      expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isTrue);
-    });
+    test(
+      'drafts are invisible to NGOs until published (and re-checked)',
+      () async {
+        final s = testState();
+        final d = listing(s, publish: false);
+        expect(don(s, d.id).status, DonationStatus.draft);
+        expect(s.history.last.eventType, 'draftSaved');
+        await asNgo(s, 'community');
+        expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isFalse);
+        expect(() => s.requestPickup(d.id, quantity: 1), throwsStateError);
+        await asNgo(s, 'hope');
+        expect(() => s.publishDonation(d.id), throwsStateError);
+        asDonor(s);
+        // The pickup window passed while it was a draft: publishing fails.
+        s.donationRepository.update(
+          don(s, d.id).copyWith(
+            pickupEnd: DateTime.now().subtract(const Duration(minutes: 1)),
+          ),
+        );
+        expect(() => s.publishDonation(d.id), throwsArgumentError);
+        s.donationRepository.update(
+          don(
+            s,
+            d.id,
+          ).copyWith(pickupEnd: DateTime.now().add(const Duration(hours: 4))),
+        );
+        s.publishDonation(d.id);
+        expect(don(s, d.id).status, DonationStatus.available);
+        expect(s.history.last.fromStatus, 'Draft');
+        expect(() => s.publishDonation(d.id), throwsStateError);
+        await asNgo(s, 'community');
+        expect(s.ngoAvailableDonations.any((x) => x.id == d.id), isTrue);
+      },
+    );
 
     test('dispute: participants report, request is Disputed, admin '
         'resolves or cancels with a reason; history is preserved', () async {
@@ -1029,7 +1044,10 @@ void main() {
       );
       final after = req(s, 'req-3');
       expect(after.status, PickupRequestStatus.cancelled);
-      expect(after.decisionReason, contains('dispute'));
+      expect(
+        after.decisionReason,
+        'Both agreed the pickup should not go ahead.',
+      );
       expect(don(s, 'don-3').status, DonationStatus.available);
       final resolved = s.history.last;
       expect(resolved.eventType, 'disputeResolved');

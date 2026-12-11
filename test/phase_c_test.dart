@@ -99,7 +99,7 @@ void main() {
         donationId: 'don-2',
       );
       expect(r.id, isNotEmpty);
-      expect(r.reference, matches(RegExp(r'^RPT-\d{4,}$')));
+      expect(r.reference, matches(RegExp(r'^RPT-[0-9a-f]{32}$')));
       expect(r.reporterId, 'donor-1');
       expect(r.reporterRole, 'Donor');
       expect(r.category, IssueCategory.donation);

@@ -55,7 +55,9 @@ class DonorState extends ChangeNotifier {
        requestStore = requestStore,
        _photoBytesReader = photoBytesReader ?? _readPhotoBytes {
     if (seed) {
-      _seedSampleData();
+      // Sample data is debug/test only (Phase 8, DEC-18).
+      assert(kDebugMode, 'Sample data must not seed a release build.');
+      if (kDebugMode) _seedSampleData();
     }
     // Phases 5/6: with durable stores (production Firestore), load
     // the signed-in user's donations and pickup data whenever a
@@ -68,6 +70,9 @@ class DonorState extends ChangeNotifier {
         if (user == null) {
           _clearPickupCache();
         } else {
+          if (_loadedPickupUid != null && _loadedPickupUid != user.id) {
+            _clearPickupCache();
+          }
           unawaited(_loadPersistedData());
         }
       });
@@ -186,13 +191,10 @@ class DonorState extends ChangeNotifier {
     if (newPhotos.isEmpty && removedRefs.isEmpty) return;
     _persistenceWrites = _persistenceWrites.then((_) async {
       try {
-        for (final ref in removedRefs) {
-          await store.deleteImage(
-            actorUid: donation.donorId,
-            donorUid: donation.donorId,
-            ref: ref,
-          );
-        }
+        // Phase 8 ordering: upload first and persist the new
+        // references before deleting removed objects, so a failed
+        // upload never destroys the photos the listing still
+        // references.
         final uploaded = <String>[];
         for (var i = 0; i < newPhotos.length; i++) {
           final photo = newPhotos[i];
@@ -233,6 +235,12 @@ class DonorState extends ChangeNotifier {
         if (donations != null) {
           await donations.updateDonation(updated, actorUid: updated.donorId);
         }
+        await store.deleteDonationImages(
+          actorUid: donation.donorId,
+          donorUid: donation.donorId,
+          donationId: donation.id,
+          refs: removedRefs,
+        );
         donationSyncError = null;
       } catch (e) {
         donationSyncError = e;
@@ -400,18 +408,23 @@ class DonorState extends ChangeNotifier {
   }
 
   void _clearPickupCache() {
+    // Phase 8: sign-out / user change drops every user-scoped
+    // cache so a second user on the device inherits nothing.
     final cache = requestRepository;
     if (cache is InMemoryPickupRequestRepository) {
       cache.replaceAllRequests(const <PickupRequestModel>[]);
     }
-    _history.removeWhere((e) => e.donationId.isNotEmpty);
-    _auditLog.removeWhere(
-      (e) =>
-          e.targetType == AuditTargetType.donation ||
-          e.targetType == AuditTargetType.request,
-    );
+    final donations = donationRepository;
+    if (donations is InMemoryDonationRepository) {
+      donations.clear();
+    }
+    _history.clear();
+    _auditLog.clear();
     _notifications.clear();
+    _issueReports.clear();
+    _verifications.clear();
     pickupsLoaded = false;
+    donationsLoaded = false;
     _loadedPickupUid = null;
   }
 
@@ -634,7 +647,6 @@ class DonorState extends ChangeNotifier {
   /// Append-only audit trail (SRS FR-68, BR-16). In-memory prototype
   /// only: not tamper-proof and not server-enforced.
   final List<AuditLogEntry> _auditLog = <AuditLogEntry>[];
-  int _idCounter = 0;
 
   /// Notifies listeners from the NGO workflow part (the extension cannot
   /// call the protected [notifyListeners] directly).
@@ -650,8 +662,11 @@ class DonorState extends ChangeNotifier {
       List<DonationHistoryModel>.unmodifiable(_history);
 
   String _nextId(String prefix) {
-    _idCounter++;
-    return '$prefix-${DateTime.now().millisecondsSinceEpoch}-$_idCounter';
+    // Unguessable IDs (Phase 8): 128 bits from Random.secure, so
+    // document IDs are not enumerable from creation time.
+    final bytes = List<int>.generate(16, (_) => _codeRandom.nextInt(256));
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '$prefix-$hex';
   }
 
   void _addHistory({
@@ -1156,7 +1171,7 @@ class DonorState extends ChangeNotifier {
         // screen yet, so a proposal from City Food Bank is seeded for the
         // donor to accept or decline.
         rescheduleProposal: RescheduleProposal(
-          proposedTime: day(1, 15),
+          proposedTime: day(1, 13),
           proposedByRole: 'NGO',
           proposedById: 'ngo-3',
           proposedByName: 'City Food Bank',
@@ -2008,11 +2023,7 @@ class DonorState extends ChangeNotifier {
     _persistDonation(
       (store) => store.createDonation(donation, actorUid: donor.id),
     );
-    _queueImageSync(
-      donation: donation,
-      keptRefs: const [],
-      newPhotos: photos,
-    );
+    _queueImageSync(donation: donation, keptRefs: const [], newPhotos: photos);
     _addHistory(
       donationId: donation.id,
       donationName: donation.foodName,
@@ -2723,6 +2734,12 @@ class DonorState extends ChangeNotifier {
     if (time.isBefore(DateTime.now().subtract(const Duration(minutes: 5)))) {
       throw ArgumentError('Pickup time cannot be in the past.');
     }
+    if (time.isBefore(donation.pickupStart) ||
+        time.isAfter(donation.pickupEnd)) {
+      throw ArgumentError(
+        "Pickup time must be inside the donor's pickup window.",
+      );
+    }
     if (time.isAfter(donation.safeUseDeadline)) {
       throw ArgumentError('Pickup time must be before the safe-use deadline.');
     }
@@ -3330,8 +3347,17 @@ class DonorState extends ChangeNotifier {
     }
     // BR-05: 0 < requested <= available. For a divisible donation the
     // available quantity is what is not yet allocated.
+    if (donation.donorId == ngo.id) {
+      throw StateError('You cannot request your own donation.');
+    }
     final available = remainingQuantity(donation);
-    final requested = quantity ?? available;
+    final requested =
+        quantity ?? (donation.divisible ? available : donation.quantity);
+    if (!donation.divisible && (requested - donation.quantity).abs() > 1e-9) {
+      throw ArgumentError(
+        'This donation is not divisible; request the whole quantity.',
+      );
+    }
     if (!requested.isFinite || requested <= 0) {
       throw ArgumentError('Requested quantity must be greater than zero.');
     }
@@ -3341,20 +3367,11 @@ class DonorState extends ChangeNotifier {
         '${_quantityText(available)} ${donation.unit}.',
       );
     }
-    final pickupTime = proposedPickupTime ?? donation.pickupStart;
-    if (proposedPickupTime != null) {
-      final now = DateTime.now();
-      if (proposedPickupTime.isBefore(
-        now.subtract(const Duration(minutes: 5)),
-      )) {
-        throw ArgumentError('Proposed pickup time cannot be in the past.');
-      }
-      if (proposedPickupTime.isAfter(donation.safeUseDeadline)) {
-        throw ArgumentError(
-          'Proposed pickup time must be before the safe-use deadline.',
-        );
-      }
-    }
+    final now = DateTime.now();
+    final pickupTime =
+        proposedPickupTime ??
+        (donation.pickupStart.isAfter(now) ? donation.pickupStart : now);
+    _validatePickupTime(pickupTime, donation);
     final note = message.trim();
     if (note.length > 300) {
       throw ArgumentError('Message must be 300 characters or fewer.');
@@ -4002,13 +4019,23 @@ class DonorState extends ChangeNotifier {
       requestRepository.getAll().where((r) => r.status == status).length;
 
   void _requireAdmin() {
-    if (currentDonor?.role != 'Admin') {
+    final user = currentDonor;
+    if (user?.role != 'Admin' ||
+        user?.status == AccountStatus.suspended ||
+        (user?.provisioningPending ?? true)) {
       throw StateError('Only an administrator can perform this action.');
     }
   }
 
   void _requireNotSuspended() {
-    if (currentDonor?.status == AccountStatus.suspended) {
+    final user = currentDonor;
+    if (user == null) {
+      throw StateError('Please sign in first.');
+    }
+    if (user.provisioningPending) {
+      throw StateError('Your account is still being set up.');
+    }
+    if (user.status == AccountStatus.suspended) {
       throw StateError('Your account is suspended.');
     }
   }

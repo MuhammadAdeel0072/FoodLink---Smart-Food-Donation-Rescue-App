@@ -50,6 +50,55 @@ class FirestoreDonationRepository implements DonationStore {
   CollectionReference<Map<String, dynamic>> get _donations =>
       _firestore.collection(donationsCollection);
 
+  /// Phase 8 content validation mirroring firestore.rules, so an
+  /// invalid listing is refused in the repository before any write.
+  void _validateContent(DonationModel d, {required bool strict}) {
+    void cap(String v, int max, String label) {
+      if (v.length > max) {
+        throw ArgumentError('$label must be $max characters or fewer.');
+      }
+    }
+
+    if (d.foodName.trim().isEmpty) {
+      throw ArgumentError('Food name is required.');
+    }
+    cap(d.donorName, 100, 'Donor name');
+    cap(d.foodName, 120, 'Food name');
+    cap(d.notes, 1000, 'Description');
+    cap(d.pickupArea, 200, 'Pickup area');
+    cap(d.cancellationReason, 300, 'Cancellation reason');
+    if (d.quantity <= 0 || d.quantity > 1000000) {
+      throw ArgumentError('Quantity must be between 0 and 1,000,000.');
+    }
+    if (!d.pickupEnd.isAfter(d.pickupStart)) {
+      throw ArgumentError('Pickup end must be after pickup start.');
+    }
+    if (strict) {
+      if (!d.declarationAccepted) {
+        throw ArgumentError('The food-safety declaration is required.');
+      }
+      final now = DateTime.now();
+      if (!d.safeUseDeadline.isAfter(now) || !d.pickupEnd.isAfter(now)) {
+        throw ArgumentError('Deadline and pickup window must be future.');
+      }
+    }
+    if (d.imageRefs.length > 5) {
+      throw ArgumentError('At most 5 photos per donation (DEC-19).');
+    }
+    final refPattern = RegExp(
+      '^donations/${RegExp.escape(d.donorId)}/${RegExp.escape(d.id)}'
+      r'/images/[^/]+\.(jpg|png)$',
+    );
+    for (final ref in d.imageRefs) {
+      if (!refPattern.hasMatch(ref)) {
+        throw ArgumentError(
+          'A photo reference does not belong to '
+          'this donation.',
+        );
+      }
+    }
+  }
+
   @override
   Future<DonationModel> createDonation(
     DonationModel donation, {
@@ -62,24 +111,30 @@ class FirestoreDonationRepository implements DonationStore {
         donation.status != DonationStatus.available) {
       throw StateError('A new donation must start as a draft or available.');
     }
+    _validateContent(donation, strict: true);
     final ref = _donations.doc(donation.id);
-    final existing = await ref.get();
-    if (existing.exists) {
-      throw StateError('A donation with this ID already exists.');
-    }
-    await ref.set({
-      ..._toDocument(donation),
-      // Phase 6 workflow counters/moderation start clean.
-      'allocatedQuantity': 0,
-      'reservedQuantity': 0,
-      'collectedQuantity': 0,
-      'remainingQuantity': donation.quantity,
-      'expiredAt': null,
-      'moderationReason': '',
-      'statusBeforeReview': null,
-      'cancelledByAdmin': false,
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
+    // Transactional create (Phase 8): a racing create cannot
+    // overwrite an existing document through the update branch.
+    await _firestore.runTransaction((transaction) async {
+      final existing = await transaction.get(ref);
+      if (existing.exists) {
+        throw StateError('A donation with this ID already exists.');
+      }
+      transaction.set(ref, {
+        ..._toDocument(donation),
+        // Phase 6 workflow counters/moderation start clean.
+        'allocatedQuantity': 0,
+        'reservedQuantity': 0,
+        'collectedQuantity': 0,
+        'remainingQuantity': donation.quantity,
+        'expiredAt': null,
+        'moderationReason': '',
+        'statusBeforeReview': null,
+        'cancelledByAdmin': false,
+        'lastWorkflowRequestId': null,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
     });
     return donation.copyWith(
       allocatedQuantity: 0,
@@ -116,6 +171,19 @@ class FirestoreDonationRepository implements DonationStore {
     // from the stored document, never overwritten with model
     // defaults. Remaining is recomputed from the (possibly edited)
     // total minus what is already allocated.
+    _validateContent(
+      donation,
+      strict: donation.status != DonationStatus.cancelled,
+    );
+    if (existing.allocatedQuantity > 0 &&
+        (donation.quantity != existing.quantity ||
+            donation.unit != existing.unit ||
+            donation.divisible != existing.divisible)) {
+      throw StateError(
+        'Quantity, unit and divisibility are frozen once quantity '
+        'is allocated.',
+      );
+    }
     if (donation.quantity < existing.allocatedQuantity) {
       throw StateError(
         'The quantity cannot be less than the quantity already '
@@ -166,6 +234,11 @@ class FirestoreDonationRepository implements DonationStore {
       throw StateError(
         'This donation cannot be cancelled because it is '
         '${existing.status.label}.',
+      );
+    }
+    if (reason.trim().isEmpty || reason.length > 300) {
+      throw ArgumentError(
+        'A cancellation reason of 300 characters or fewer is required.',
       );
     }
     await ref.update({

@@ -2,8 +2,10 @@
 
 Status: **plan, except Firebase Core, Auth Phases 1–3, Firestore
 profiles (Phase 4), Firestore donations (Phase 5), pickup
-requests (Phase 6) and donation photo Storage (Phase 7) — all
-code/rules/Functions source only, not deployed.** The Firebase project
+requests (Phase 6), donation photo Storage (Phase 7) and the
+Phase 8 security rules/authorization audit + fixes
+(`security-audit.md`) — all code/rules/Functions source only,
+not deployed.** The Firebase project
 `foodlink-donor-app-2026` is configured in the repo (FlutterFire, 86bd693
 "Configure Firebase for FoodLink"; `lib/firebase_options.dart` and
 `android/app/google-services.json` committed per DEC-13; `firebase_core

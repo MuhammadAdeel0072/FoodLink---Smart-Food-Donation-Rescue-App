@@ -36,6 +36,20 @@ export type VerificationState =
 
 /** Maximum length of a decision/suspension reason (app parity). */
 export const maxReasonLength = 300;
+/** Field caps mirroring firestore.rules boundedString limits. */
+export const maxDisplayNameLength = 100;
+export const maxOrganizationNameLength = 150;
+export const maxPhoneLength = 32;
+export const maxExactAddressLength = 500;
+export const maxPickupInstructionsLength = 500;
+export const maxDonorContactLength = 200;
+export const maxNgoContactLength = 300;
+export const maxDonationNameLength = 80;
+export const maxDistributionNoteLength = 500;
+export const maxExceptionReasonLength = 100;
+export const maxBeneficiaryCount = 1_000_000;
+/** Clock-skew tolerance for pickup times (rules validPickupInstant). */
+export const pickupTimeToleranceMs = 5 * 60 * 1000;
 
 /**
  * A rule violation. `code` uses the Cloud Functions `HttpsError`
@@ -117,22 +131,59 @@ export function validateVerificationDecision(
   from: VerificationState,
   to: VerificationDecision,
   reason: unknown,
-): void {
+): string {
   if (!isValidVerificationTransition(from, to)) {
     throw failedPrecondition(
       `A ${verificationLabel(from)} verification cannot be changed ` +
         `to ${verificationLabel(to)}.`,
     );
   }
-  if (to === "rejected" || to === "suspended") {
-    if (typeof reason !== "string" || reason.trim() === "") {
-      throw invalidArgument("Please give a reason for this decision.");
-    }
+  if (reason != null && typeof reason !== "string") {
+    throw invalidArgument("Please give a reason for this decision.");
   }
-  if (typeof reason === "string" && reason.length > maxReasonLength) {
+  const text = typeof reason === "string" ? reason.trim() : "";
+  if ((to === "rejected" || to === "suspended") && text === "") {
+    throw invalidArgument("Please give a reason for this decision.");
+  }
+  if (text.length > maxReasonLength) {
     throw invalidArgument(
       `The reason must be ${maxReasonLength} characters or fewer.`,
     );
+  }
+  return text;
+}
+
+/** Strict verification-decision enum; anything else is refused. */
+export function parseVerificationDecision(
+  input: unknown): VerificationDecision {
+  if (input === "verified" || input === "rejected" ||
+      input === "suspended") {
+    return input;
+  }
+  throw invalidArgument(
+    "The decision must be verified, rejected or suspended.");
+}
+
+/**
+ * The review target must actually be an NGO account. A restrictive
+ * decision (rejected/suspended) may still be recorded against a
+ * suspended NGO account; granting `verified` requires the account
+ * itself to be active, so verification can never be (re)granted to
+ * a suspended account behind the suspension's back.
+ */
+export function validateNgoReviewTarget(i: {
+  role: unknown;
+  accountStatus: unknown;
+  decision: VerificationDecision;
+}): void {
+  if (i.role !== "NGO") {
+    throw new ValidationError("failed-precondition",
+      "This account is not an NGO account.");
+  }
+  if (i.decision === "verified" && i.accountStatus !== "active") {
+    throw new ValidationError("failed-precondition",
+      "A suspended NGO account cannot be verified. Reactivate " +
+      "the account first.");
   }
 }
 
@@ -155,7 +206,7 @@ export interface AccountStatusChangeInput {
   /** The target's current role label (`Donor`, `NGO`, `Admin`). */
   targetRole: string;
   /** The target's current account status. */
-  targetStatus: AccountStatusValue;
+  targetStatus: string;
   /** The status being requested. */
   newStatus: AccountStatusValue;
   /**
@@ -174,11 +225,25 @@ export interface AccountStatusChangeInput {
  * active administrator cannot be suspended; only an active account
  * can be suspended and only a suspended account reactivated.
  */
+/** Strict account-status enum, parsed before any read/write that
+ * could act on it — never coerced to a default. */
+export function parseAccountStatus(input: unknown): AccountStatusValue {
+  if (input === "active" || input === "suspended") return input;
+  throw invalidArgument("Account status must be active or suspended.");
+}
+
 export function validateAccountStatusChange(
   input: AccountStatusChangeInput,
 ): void {
   if (input.newStatus !== "active" && input.newStatus !== "suspended") {
     throw invalidArgument("Account status must be active or suspended.");
+  }
+  if (input.targetStatus !== "active" &&
+      input.targetStatus !== "suspended") {
+    // A stored status outside the enum is corrupt (or a pre-fix
+    // invalid write); fail closed rather than guessing a state.
+    throw failedPrecondition(
+      "This account has an unrecognised status and cannot be changed.");
   }
   if (typeof input.reason !== "string" || input.reason.trim() === "") {
     throw invalidArgument("A reason is required to change account status.");
@@ -217,6 +282,190 @@ export function isOwnerUid(
   ownerUid: string | undefined,
 ): boolean {
   return !!callerUid && !!ownerUid && callerUid === ownerUid;
+}
+
+/** Trimmed bounded text; `required` demands a non-empty value. */
+export function validateBoundedText(
+  value: unknown, label: string, maxLength: number,
+  required: boolean): string {
+  if (value != null && typeof value !== "string") {
+    throw invalidArgument(`${label} is invalid.`);
+  }
+  const text = typeof value === "string" ? value.trim() : "";
+  if (required && text === "") {
+    throw invalidArgument(`${label} is required.`);
+  }
+  if (text.length > maxLength) {
+    throw invalidArgument(
+      `${label} must be ${maxLength} characters or fewer.`);
+  }
+  return text;
+}
+
+/**
+ * Administrator authority (Phase 8). The trusted role document is
+ * authoritative AND must be an ACTIVE Admin; the Auth user must
+ * not be disabled; a custom claim that disagrees with the document
+ * (stale Admin claim on a demoted/suspended account, or a non-Admin
+ * claim on an Admin document) fails closed; a token issued before
+ * the last revocation (tokensValidAfter) is refused. A missing
+ * claim is tolerated only because the document + Auth checks above
+ * already passed (claim mirror may lag a provision; DEC-10).
+ */
+export function validateAdminAuthority(i: {
+  claimRole: unknown;
+  documentRole: unknown;
+  accountStatus: unknown;
+  authDisabled: boolean;
+  /** request.auth.token.auth_time, seconds; null when unknown. */
+  tokenAuthTimeSec?: number | null;
+  /** Auth tokensValidAfterTime in ms; null when never revoked. */
+  tokensValidAfterMs?: number | null;
+}): void {
+  const denied = () => new ValidationError("permission-denied",
+    "Only an administrator can perform this operation.");
+  if (i.documentRole !== "Admin") throw denied();
+  if (i.accountStatus !== "active") throw denied();
+  if (i.authDisabled) throw denied();
+  if (i.claimRole != null && i.claimRole !== "" &&
+      i.claimRole !== "Admin") {
+    throw denied();
+  }
+  if (i.tokensValidAfterMs != null && i.tokenAuthTimeSec != null &&
+      i.tokenAuthTimeSec * 1000 < i.tokensValidAfterMs) {
+    throw denied();
+  }
+}
+
+export const donorTypes = [
+  "Household", "Restaurant", "Bakery", "Supermarket",
+] as const;
+
+export interface RegistrationInput {
+  displayName: string;
+  phone: string;
+  /** Enum value for Donor; "" for NGO (rules shell parity). */
+  donorType: string;
+}
+/** Registration profile fields with rules-parity caps/enum. */
+export function validateRegistrationInput(i: {
+  role: RequestedRole;
+  displayName: unknown;
+  phone: unknown;
+  donorType: unknown;
+}): RegistrationInput {
+  const displayName = validateBoundedText(
+    i.displayName, "A name", maxDisplayNameLength, true);
+  const phone = validateBoundedText(
+    i.phone ?? "", "Phone number", maxPhoneLength, false);
+  let donorType = "";
+  if (i.donorType != null && i.donorType !== "") {
+    if (typeof i.donorType !== "string" ||
+        !(donorTypes as readonly string[]).includes(i.donorType.trim())) {
+      throw invalidArgument("Choose a donor type from the list.");
+    }
+    donorType = i.donorType.trim();
+  }
+  if (i.role === "donor" && donorType === "") donorType = "Household";
+  if (i.role === "ngo") donorType = "";
+  return { displayName, phone, donorType };
+}
+
+export interface RegistrationPlan {
+  accountStatus: AccountStatusValue;
+  /** Preserved NGO verification state; null for Donor. */
+  verificationStatus: VerificationState | null;
+  /** Auth must be (kept) disabled + tokens revoked after the write. */
+  enforceDisabled: boolean;
+}
+/**
+ * Completing registration must never undo a prior moderation
+ * state: a pre-suspended role-less account stays suspended (and
+ * its Auth user stays / is made disabled), an existing NGO
+ * verification state is preserved rather than reset, and a
+ * disabled Auth account with no matching suspension fails closed.
+ * An account that already holds a role is refused outright.
+ */
+export function planCompleteRegistration(i: {
+  role: RequestedRole;
+  existingRole: unknown;
+  existingAccountStatus: unknown;
+  existingVerificationStatus: unknown;
+  authDisabled: boolean;
+}): RegistrationPlan {
+  if (typeof i.existingRole === "string" && i.existingRole !== "") {
+    throw new ValidationError("already-exists",
+      "This account already has a role.");
+  }
+  if (i.existingRole != null && typeof i.existingRole !== "string") {
+    throw failedPrecondition("This account cannot complete registration.");
+  }
+  const status = i.existingAccountStatus;
+  if (status != null && status !== "" && status !== "active" &&
+      status !== "suspended") {
+    throw failedPrecondition("This account cannot complete registration.");
+  }
+  const suspended = status === "suspended";
+  if (i.authDisabled && !suspended) {
+    throw new ValidationError("permission-denied",
+      "This account is disabled and cannot complete registration.");
+  }
+  let verificationStatus: VerificationState | null = null;
+  if (i.role === "ngo") {
+    const v = i.existingVerificationStatus;
+    if (v == null || v === "") {
+      verificationStatus = "notSubmitted";
+    } else if (v === "notSubmitted" || v === "pending" ||
+        v === "verified" || v === "rejected" || v === "suspended") {
+      verificationStatus = v;
+    } else {
+      throw failedPrecondition(
+        "This account cannot complete registration.");
+    }
+  }
+  return {
+    accountStatus: suspended ? "suspended" : "active",
+    verificationStatus,
+    enforceDisabled: suspended,
+  };
+}
+
+/** Admin-creation password: min 8, a letter and a number (parity
+ * with the NGO password rule in the app validators). */
+export function validateAdminPassword(password: unknown): string {
+  if (typeof password !== "string" || password.length < 8 ||
+      !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+    throw invalidArgument(
+      "A password of at least 8 characters with a letter and a " +
+      "number is required to create the administrator account.");
+  }
+  return password;
+}
+
+/**
+ * Provisioning must not silently reactivate: a suspended or
+ * Auth-disabled account is refused (reactivate it through the
+ * audited account-status path first), and an existing account
+ * keeps its original createdAt.
+ */
+export function planProvisionAdmin(i: {
+  created: boolean;
+  existingAccountStatus: unknown;
+  authDisabled: boolean;
+}): { preserveCreatedAt: boolean } {
+  if (!i.created && i.authDisabled) {
+    throw failedPrecondition(
+      "This account is disabled. Reactivate it before making it " +
+      "an administrator.");
+  }
+  if (!i.created && i.existingAccountStatus != null &&
+      i.existingAccountStatus !== "" &&
+      i.existingAccountStatus !== "active") {
+    throw failedPrecondition(
+      "This account is not active. Reactivate it before making " +
+      "it an administrator.");
+  }
+  return { preserveCreatedAt: !i.created };
 }
 
 /* ------------------------------------------------------------------ */
@@ -338,6 +587,8 @@ export interface PickupEligibilityInput {
   ngoVerificationStatus: string;
   ngoUid: string;
   donorUid: string;
+  /** Auth disabled flag; a disabled NGO is never eligible. */
+  authDisabled?: boolean;
 }
 /**
  * NGO pickup eligibility. Email verification and NGO verification
@@ -350,7 +601,7 @@ export function validatePickupEligibility(i: PickupEligibilityInput): void {
     throw new ValidationError("permission-denied",
       "Only an NGO account can request a pickup.");
   }
-  if (i.accountStatus !== "active") {
+  if (i.accountStatus !== "active" || i.authDisabled) {
     throw new ValidationError("permission-denied",
       "This account is not active.");
   }
@@ -409,7 +660,7 @@ function validatePickupTime(
   if (!isFiniteNumber(timeMs)) {
     throw invalidArgument(`A ${label} pickup time is required.`);
   }
-  if (timeMs < nowMs) {
+  if (timeMs < nowMs - pickupTimeToleranceMs) {
     throw invalidArgument(`The ${label} pickup time is in the past.`);
   }
   if (timeMs < d.pickupStartMs || timeMs > d.pickupEndMs) {
@@ -460,6 +711,9 @@ export function validateRequestQuantityTime(
 /** Donor confirming (scheduling) an approved pickup. */
 export function validateConfirmedPickupTime(
   timeMs: unknown, d: DonationWindow, nowMs: number): number {
+  if (d.expiredAtMs != null) {
+    throw failedPrecondition("This donation has expired.");
+  }
   if (nowMs > d.safeUseDeadlineMs) {
     throw failedPrecondition("This donation has passed its safe-use deadline.");
   }
@@ -528,6 +782,10 @@ export function validateApprovalAllocation(
       "The requested quantity is more than what remains available.");
   }
   if (!i.donation.divisible) {
+    if (Math.abs(i.requestedQuantity - i.donation.totalQuantity) > EPS) {
+      throw invalidArgument(
+        "This donation is not divisible; request the whole quantity.");
+    }
     if (i.hasActiveAllocation || i.allocatedQuantity > EPS) {
       throw failedPrecondition(
         "This donation is already reserved by another pickup.");
@@ -665,6 +923,31 @@ export type CollectionOutcome =
       message: string };
 
 /**
+ * Single source of truth for failed pickup-code attempts across
+ * the two records that can carry them: the client-path
+ * `pickupCodeAttempts.attemptCount` (NGO-written under rules) and
+ * the Functions-path `pickupRequestPrivate.failedCodeAttempts`.
+ * The effective count is the MAX of the two, so guesses spent on
+ * one path can never be re-spent on the other; callers write the
+ * same effective value back to both documents. A present but
+ * malformed count fails closed as locked; an absent count is 0.
+ * (Before collection every recorded attempt was a failure — a
+ * success would have collected — so counting attempts as failures
+ * is exact here.)
+ */
+export function effectiveFailedCodeAttempts(
+  privateCount: unknown, attemptsDocCount: unknown): number {
+  const read = (v: unknown): number => {
+    if (v == null) return 0;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0) {
+      return maxPickupCodeAttempts;
+    }
+    return Math.floor(v);
+  };
+  return Math.max(read(privateCount), read(attemptsDocCount));
+}
+
+/**
  * DEC-03 collection proof. Either the NGO presents the one-time
  * 6-digit code, or a donor-confirmed handover was already recorded
  * on the request (`handover: {method: "donorConfirmed",
@@ -753,6 +1036,11 @@ export function validateCollectionRefusal(
   const label = collectionRejectionLabel[
     reason as CollectionRejectionReason];
   const refusal = text === "" ? label : `${label}: ${text}`;
+  if (`Not accepted at collection: ${refusal}`.length >
+      maxReasonLength) {
+    throw invalidArgument(
+      `The reason must be ${maxReasonLength} characters or fewer.`);
+  }
   return { reason: reason as CollectionRejectionReason, note: text,
     decisionReason: `Not accepted at collection: ${refusal}` };
 }
@@ -809,7 +1097,8 @@ export function validateDistribution(i: DistributionInput): {
   if (i.beneficiaryCount != null) {
     if (!isFiniteNumber(i.beneficiaryCount) ||
         !Number.isInteger(i.beneficiaryCount) ||
-        i.beneficiaryCount < 0) {
+        i.beneficiaryCount < 0 ||
+        i.beneficiaryCount > maxBeneficiaryCount) {
       throw invalidArgument("Enter the number of beneficiaries.");
     }
     beneficiaries = i.beneficiaryCount;
@@ -830,6 +1119,13 @@ export function validateDistribution(i: DistributionInput): {
   let exception: DistributionException | null = null;
   if (i.distributionException != null &&
       i.distributionException !== "") {
+    if (typeof i.distributionException === "string" &&
+        i.distributionException.trim().length >
+          maxExceptionReasonLength) {
+      throw invalidArgument(
+        `The exception reason must be ${maxExceptionReasonLength} ` +
+        "characters or fewer.");
+    }
     if (typeof i.distributionException !== "string" ||
         !exceptions.includes(i.distributionException)) {
       throw invalidArgument(
@@ -843,8 +1139,13 @@ export function validateDistribution(i: DistributionInput): {
     throw invalidArgument(
       "Please choose why the food was not fully distributed.");
   }
-  const note = validateReason(i.distributionNote ?? "",
-    exception === "other" && !fullyDistributed);
+  if (exception === "other" && !fullyDistributed &&
+      (typeof i.distributionNote !== "string" ||
+        i.distributionNote.trim() === "")) {
+    throw invalidArgument("Please give a reason.");
+  }
+  const note = validateBoundedText(i.distributionNote ?? "",
+    "Distribution note", maxDistributionNoteLength, false);
   return { distributedQuantity: distributed,
     beneficiaryCount: beneficiaries,
     remainingAfterDistribution: remaining, distributionNote: note,
@@ -925,4 +1226,47 @@ export function validateExpiryEligibility(
   if (!isDonationExpirable(status, nowMs, safeUseDeadlineMs)) {
     throw failedPrecondition(`A ${status} donation cannot expire.`);
   }
+}
+
+/** Private pickup details with rules-parity caps (donationPrivate). */
+export function validatePickupPrivateDetails(i: {
+  exactAddress: unknown;
+  pickupInstructions: unknown;
+  donorContact: unknown;
+}): { exactAddress: string; pickupInstructions: string;
+       donorContact: string } {
+  const pickupInstructions = validateBoundedText(
+    i.pickupInstructions, "Pickup instructions",
+    maxPickupInstructionsLength, true);
+  const exactAddress = validateBoundedText(
+    i.exactAddress, "Pickup address", maxExactAddressLength, true);
+  const donorContact = validateBoundedText(
+    i.donorContact ?? "", "Donor contact", maxDonorContactLength,
+    false);
+  return { exactAddress, pickupInstructions, donorContact };
+}
+
+/** Donation statuses the expiry sweep may close (query filter). */
+export const expirableDonationStatuses: readonly DonationStatus[] = [
+  "available", "partiallyReserved", "reserved",
+  "partiallyCollected", "underReview",
+];
+/** Requests expired per transaction: each writes at most 7
+ * documents, so 50 stays well under Firestore's 500-write cap. */
+export const expiryChunkSize = 50;
+/** Donations read per sweep page / pages per run (bounded work;
+ * oldest deadlines first, the next run continues). */
+export const expiryPageSize = 100;
+export const expiryMaxPages = 10;
+
+/** Splits `items` into sequential chunks of at most `size`. */
+export function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  if (!Number.isInteger(size) || size <= 0) {
+    throw invalidArgument("Chunk size must be a positive integer.");
+  }
+  const chunks: T[][] = [];
+  for (let at = 0; at < items.length; at += size) {
+    chunks.push(items.slice(at, at + size));
+  }
+  return chunks;
 }

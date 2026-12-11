@@ -78,7 +78,8 @@ delivered, noShow, disputed. Donation statuses: `draft`,
 6. **Dispute / expire.** A participant opens a dispute from an
    allocation-holding status, recording `statusBeforeDispute`; an
    admin closes it back to the interrupted status or cancelled —
-   the only admin write on a request (monitoring/moderation only,
+   an admin write on a request (with pending-close on removal and
+   expiry; monitoring/moderation only — never approve/collect,
    DEC-06). Requests expire after the safe-use deadline (DEC-04).
    Terminal transitions release the lock and deactivate the
    `approvedNgos` marker, ending the NGO's private-address access.

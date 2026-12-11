@@ -14,8 +14,9 @@ import 'package:foodlink/state/donor_state.dart';
 /// must be built on the test fake (see `test/support/test_auth.dart`).
 Future<void> signInAs(DonorState s, String userId) async {
   final user = s.auth.getUserById(userId)!;
-  final password = (s.auth as InMemoryLocalAuthRepository)
-      .credentialForEmail(user.email);
+  final password = (s.auth as InMemoryLocalAuthRepository).credentialForEmail(
+    user.email,
+  );
   await s.auth.login(email: user.email, password: password!);
 }
 
@@ -31,8 +32,15 @@ Future<PickupRequestModel> scheduleAsDonor(
   final request = s.requestRepository.getById(requestId)!;
   final donation = s.donationRepository.getById(request.donationId)!;
   var when = at ?? DateTime.now().add(const Duration(minutes: 30));
-  if (at == null && !when.isBefore(donation.safeUseDeadline)) {
-    when = DateTime.now();
+  if (at == null) {
+    // Phase 8: confirmed times must sit inside the pickup window.
+    final earliest = donation.pickupStart.add(const Duration(minutes: 5));
+    if (when.isBefore(earliest)) when = earliest;
+    final latest = donation.pickupEnd.subtract(const Duration(minutes: 5));
+    if (when.isAfter(latest)) when = latest;
+    if (!when.isBefore(donation.safeUseDeadline)) {
+      when = donation.safeUseDeadline.subtract(const Duration(minutes: 5));
+    }
   }
   await signInAs(s, donation.donorId);
   final scheduled = s.confirmPickup(

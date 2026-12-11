@@ -795,6 +795,28 @@ class PickupWorkflowPlanner {
     }
   }
 
+  /// Pickup instants must be inside the donor window and by the
+  /// deadline, not in the past beyond clock-skew tolerance —
+  /// mirroring firestore.rules and Functions validation (Phase 8).
+  static void _validatePickupInstant(
+    DateTime time,
+    DonationModel donation,
+    DateTime at,
+  ) {
+    if (time.isBefore(at.subtract(const Duration(minutes: 5)))) {
+      throw ArgumentError('Pickup time cannot be in the past.');
+    }
+    if (time.isBefore(donation.pickupStart) ||
+        time.isAfter(donation.pickupEnd)) {
+      throw ArgumentError(
+        "Pickup time must be inside the donor's pickup window.",
+      );
+    }
+    if (time.isAfter(donation.safeUseDeadline)) {
+      throw ArgumentError('Pickup time must be before the safe-use deadline.');
+    }
+  }
+
   static double _remainingOf(DonationModel d) {
     final remaining = d.remainingQuantity ?? (d.quantity - d.allocatedQuantity);
     return remaining < 0 ? 0 : remaining;
@@ -990,6 +1012,14 @@ class PickupWorkflowPlanner {
         after.decisionReason.trim().isNotEmpty) {
       throw StateError('A new pickup request must start as pending.');
     }
+    if (after.ngoId == donation.donorId) {
+      throw StateError('You cannot request your own donation.');
+    }
+    if (after.donationName != donation.foodName ||
+        after.ngoName != actor.name ||
+        after.ngoContact.trim().length > 300) {
+      throw StateError('This pickup request does not match the listing.');
+    }
     if (!donation.status.isOpen || donation.expiredAt != null) {
       throw StateError('This donation is no longer available.');
     }
@@ -1007,16 +1037,21 @@ class PickupWorkflowPlanner {
         'than the remaining quantity.',
       );
     }
+    if (!donation.divisible &&
+        (after.requestedQuantity - donation.quantity).abs() > _eps) {
+      throw ArgumentError(
+        'This donation is not divisible; request the whole quantity.',
+      );
+    }
     if (after.unit != donation.unit) {
       throw StateError('The request unit does not match the donation.');
     }
-    if (after.proposedPickupTime.isAfter(donation.safeUseDeadline)) {
-      throw ArgumentError(
-        'Proposed pickup time must be before the safe-use deadline.',
-      );
-    }
+    _validatePickupInstant(after.proposedPickupTime, donation, at);
     if (after.message.trim().length > 300) {
       throw ArgumentError('Message must be 300 characters or fewer.');
+    }
+    if (after.distributionNote.trim().isNotEmpty) {
+      throw StateError('A new pickup request must start as pending.');
     }
     final lock = state.locks[pickupLockKey(donation.id, after.ngoId)];
     if (lock != null && lock.isActive) {
@@ -1215,11 +1250,16 @@ class PickupWorkflowPlanner {
         );
       case _ChangeKind.expirePending:
       case _ChangeKind.expireApproved:
-        // Expiry is system-like once the deadline has passed: the
-        // state layer only queues it for the donor, an admin or a
-        // participant, and one batch may close several NGOs'
-        // requests on the same donation, so the repository checks
-        // the deadline rather than per-request participation.
+        // Expiry is system-like once the deadline has passed, but
+        // only a participant, the donor or an admin may trigger it
+        // (Phase 8; suspension does not block expiry).
+        if (!_isParticipant(actor, current, donation) &&
+            actor.role != 'Admin') {
+          throw StateError(
+            'Only a participant or an administrator can expire '
+            'this pickup.',
+          );
+        }
         if (!donation.safeUseDeadline.isBefore(at)) {
           throw StateError(
             'This donation has not passed its safe-use deadline.',
@@ -1248,6 +1288,10 @@ class PickupWorkflowPlanner {
         _requireActive(actor);
         if (!_isNgoOwner(actor, current)) {
           throw StateError('Only the requesting NGO can do this.');
+        }
+        if (kind == _ChangeKind.collect || kind == _ChangeKind.codeFail) {
+          // Eligibility is rechecked at collection (Phase 8).
+          _requireNgoEligible(actor, 'collect this pickup');
         }
       case _ChangeKind.disputeClose:
         _requireActive(actor);
@@ -1432,6 +1476,27 @@ class PickupWorkflowPlanner {
     );
     check('handover', _handoverEquals(after.handover, current.handover));
 
+    // Length caps mirroring firestore.rules (Phase 8).
+    if (after.decisionReason.trim().length > 300 ||
+        after.distributionNote.trim().length > 500 ||
+        (after.rescheduleProposal?.reason.trim().length ?? 0) > 300 ||
+        (after.noShowReport?.notes.trim().length ?? 0) > 300 ||
+        (after.collectionRejection?.note.trim().length ?? 0) > 300 ||
+        (after.handover?.reason.trim().length ?? 0) > 300) {
+      throw ArgumentError('A reason or note is too long.');
+    }
+    const reasonRequired = {
+      _ChangeKind.reject,
+      _ChangeKind.cancelPending,
+      _ChangeKind.cancelApproved,
+      _ChangeKind.refuse,
+      _ChangeKind.expirePending,
+      _ChangeKind.expireApproved,
+    };
+    if (reasonRequired.contains(kind) && after.decisionReason.trim().isEmpty) {
+      throw ArgumentError('Please give a reason.');
+    }
+
     // Private fields: only a donor confirmation may set/change
     // instructions or the code; other actors' models may simply
     // not carry them (stripped on load).
@@ -1542,10 +1607,11 @@ class PickupWorkflowPlanner {
         if (after.confirmedPickupTime == null) {
           throw ArgumentError('A confirmed pickup time is required.');
         }
-        if (after.confirmedPickupTime!.isAfter(donation.safeUseDeadline)) {
-          throw ArgumentError(
-            'Pickup time must be before the safe-use deadline.',
-          );
+        if (!_sameInstant(
+          after.confirmedPickupTime,
+          current.confirmedPickupTime,
+        )) {
+          _validatePickupInstant(after.confirmedPickupTime!, donation, at);
         }
         // Confirming while a reschedule proposal is open may only
         // update instructions at the same time, or accept the
@@ -1567,6 +1633,16 @@ class PickupWorkflowPlanner {
         }
       case _ChangeKind.cancelApproved:
       case _ChangeKind.expireApproved:
+        if (kind == _ChangeKind.cancelApproved &&
+            current.confirmedPickupTime != null &&
+            current.confirmedPickupTime!.isBefore(
+              at.subtract(const Duration(minutes: 5)),
+            )) {
+          throw StateError(
+            'The scheduled pickup time has passed, so this pickup '
+            'can no longer be cancelled.',
+          );
+        }
         if (kind == _ChangeKind.expireApproved && after.expiredAt == null) {
           throw StateError('An expired pickup must record when it expired.');
         }
@@ -1714,7 +1790,7 @@ class PickupWorkflowPlanner {
           throw StateError('A no-show has already been reported.');
         }
       case _ChangeKind.coordination:
-        _validateCoordination(batch, current, after, donation);
+        _validateCoordination(batch, current, after, donation, at);
       case _ChangeKind.codeFail:
         final entered = batch.enteredPickupCodeByRequestId[current.id];
         // Reporting an already-recorded attempt (no entered code
@@ -1824,6 +1900,7 @@ class PickupWorkflowPlanner {
     PickupRequestModel current,
     PickupRequestModel after,
     DonationModel donation,
+    DateTime at,
   ) {
     final actor = batch.actor;
     if (current.status == PickupRequestStatus.disputed) {
@@ -1848,11 +1925,7 @@ class PickupWorkflowPlanner {
           afterProposal.proposedByRole != actor.role) {
         throw StateError('A reschedule proposal must name its proposer.');
       }
-      if (afterProposal.proposedTime.isAfter(donation.safeUseDeadline)) {
-        throw ArgumentError(
-          'Pickup time must be before the safe-use deadline.',
-        );
-      }
+      _validatePickupInstant(afterProposal.proposedTime, donation, at);
       if (!_sameInstant(
         after.confirmedPickupTime,
         current.confirmedPickupTime,
@@ -1880,11 +1953,8 @@ class PickupWorkflowPlanner {
           'keeps the confirmed time.',
         );
       }
-      if (accepted &&
-          beforeProposal.proposedTime.isAfter(donation.safeUseDeadline)) {
-        throw ArgumentError(
-          'Pickup time must be before the safe-use deadline.',
-        );
+      if (accepted) {
+        _validatePickupInstant(beforeProposal.proposedTime, donation, at);
       }
       return;
     }
@@ -2074,6 +2144,11 @@ class PickupWorkflowPlanner {
           );
         }
       } else if (isExpiry) {
+        if (actor.role != 'Admin' && !_isDonorOwner(actor, stored)) {
+          throw StateError(
+            'Only the donor or an administrator can expire a listing.',
+          );
+        }
         if (!stored.safeUseDeadline.isBefore(at)) {
           throw StateError(
             'This donation has not passed its safe-use deadline.',
@@ -2528,9 +2603,11 @@ class PickupWorkflowPlanner {
         );
         if (existingMarker != null) writeMarker(true);
       case _ChangeKind.deliver:
-        if (existingLock != null) writeLock('active');
+        // Terminal: release the duplicate lock and deactivate the
+        // private-address marker (Phase 8).
+        writeLock('released');
         writeAllocation('delivered');
-        if (existingMarker != null) writeMarker(true);
+        writeMarker(false);
         state.distributions[after.id] = PickupDistributionRecord(
           requestId: after.id,
           donationId: donation.id,
@@ -2665,8 +2742,42 @@ class PickupWorkflowPlanner {
     if (state.events.containsKey(event.id)) {
       throw StateError('A history event with this ID already exists.');
     }
-    if (event.eventType.trim().isEmpty || event.description.trim().isEmpty) {
-      throw StateError('A history event needs a type and description.');
+    const eventTypes = {
+      'created',
+      'draftSaved',
+      'donationPublished',
+      'donationUpdated',
+      'donationCancelled',
+      'donationExpired',
+      'donationHidden',
+      'donationRestored',
+      'donationRemoved',
+      'requestReceived',
+      'requestApproved',
+      'requestRejected',
+      'requestCancelled',
+      'requestExpired',
+      'pickupConfirmed',
+      'pickupUpdated',
+      'pickupCancelled',
+      'pickupExpired',
+      'pickupCodeFailed',
+      'rescheduleProposed',
+      'rescheduleAccepted',
+      'rescheduleDeclined',
+      'noShowReported',
+      'handoverConfirmed',
+      'donationCollected',
+      'collectionRefused',
+      'donationDelivered',
+      'disputeOpened',
+      'disputeResolved',
+    };
+    if (!eventTypes.contains(event.eventType) ||
+        event.description.trim().isEmpty ||
+        event.description.trim().length > 1000 ||
+        event.reason.trim().length > 300) {
+      throw StateError('A history event needs a valid type and description.');
     }
     if (event.donationId.isEmpty) {
       throw StateError('A pickup history event must name its donation.');
@@ -2712,8 +2823,47 @@ class PickupWorkflowPlanner {
         actorRole != 'System') {
       throw StateError('Unknown history event actor role.');
     }
-    if (!isSystem && actorRole != actor.role) {
-      throw StateError('A history event must name the acting user.');
+    if (isSystem || actorRole == 'System') {
+      // System events are expiry-only, after the deadline, by a
+      // participant or admin (Phase 8: no System impersonation).
+      const expiryTypes = {
+        'requestExpired',
+        'pickupExpired',
+        'donationExpired',
+      };
+      final participant =
+          actor.id == donation.donorId ||
+          (event.requestId.isNotEmpty &&
+              state.requests[event.requestId]?.ngoId == actor.id) ||
+          plannedById[event.requestId]?.after.ngoId == actor.id;
+      if (!expiryTypes.contains(event.eventType) ||
+          donation.safeUseDeadline.isAfter(DateTime.now()) ||
+          (!participant && actor.role != 'Admin')) {
+        throw StateError('A history event must name the acting user.');
+      }
+    } else {
+      if (actorRole != actor.role) {
+        throw StateError('A history event must name the acting user.');
+      }
+      if (event.actorName.isNotEmpty && event.actorName != actor.name) {
+        throw StateError('A history event must name the acting user.');
+      }
+      // Participant/admin only.
+      final request = event.requestId.isEmpty
+          ? null
+          : (plannedById[event.requestId]?.after ??
+                state.requests[event.requestId]);
+      final participant =
+          actor.id == donation.donorId ||
+          (request != null && request.ngoId == actor.id);
+      if (!participant && actor.role != 'Admin') {
+        throw StateError('Only a participant can record this event.');
+      }
+      if (event.requestId.isEmpty &&
+          actor.role != 'Admin' &&
+          actor.id != donation.donorId) {
+        throw StateError('Only the donor can record this event.');
+      }
     }
     final stored = event.copyWith(
       donationName: event.donationName.isNotEmpty
@@ -2742,8 +2892,11 @@ class PickupWorkflowPlanner {
       throw StateError('A notification with this ID already exists.');
     }
     if (notification.type.trim().isEmpty ||
+        notification.type.trim().length > 100 ||
         notification.title.trim().isEmpty ||
-        notification.body.trim().isEmpty) {
+        notification.title.trim().length > 200 ||
+        notification.body.trim().isEmpty ||
+        notification.body.trim().length > 1000) {
       throw StateError('A notification needs a type, title and body.');
     }
     if (notification.readAt != null) {
@@ -2756,36 +2909,88 @@ class PickupWorkflowPlanner {
     if (!roleAddressed && notification.recipientId.isEmpty) {
       throw StateError('A notification needs a recipient.');
     }
-    if (!roleAddressed) {
-      final allowed = <String>{actor.id};
-      if (notification.relatedRequestId.isNotEmpty) {
-        final planned = plannedById[notification.relatedRequestId];
-        final request =
-            planned?.after ?? state.requests[notification.relatedRequestId];
-        if (request == null) {
-          throw StateError('The request for this notification was not found.');
-        }
-        allowed.add(request.ngoId);
-        final donation = state.donations[request.donationId];
-        if (donation != null) allowed.add(donation.donorId);
-        if (request.donorId.isNotEmpty) allowed.add(request.donorId);
+    // Phase 8: notifications only between participants of the
+    // related request/donation (admin may notify a participant or
+    // the donor; a participant may notify Admin about it). No
+    // stranger spam to donors, NGOs or Admin.
+    PickupRequestModel? request;
+    if (notification.relatedRequestId.isNotEmpty) {
+      request =
+          plannedById[notification.relatedRequestId]?.after ??
+          state.requests[notification.relatedRequestId];
+      if (request == null) {
+        throw StateError('The request for this notification was not found.');
       }
-      if (notification.relatedDonationId.isNotEmpty) {
-        final donation = state.donations[notification.relatedDonationId];
-        if (donation == null) {
-          throw StateError('The donation for this notification was not found.');
-        }
-        allowed.add(donation.donorId);
-        // Pending-request closures notify each affected NGO; those
-        // requests are in the batch.
-        for (final p in plannedById.values) {
-          if (p.donation.id == donation.id) allowed.add(p.after.ngoId);
-        }
+      if (notification.relatedDonationId.isNotEmpty &&
+          notification.relatedDonationId != request.donationId) {
+        throw StateError('The request for this notification was not found.');
       }
-      if (!allowed.contains(notification.recipientId)) {
+    }
+    DonationModel? donation;
+    final donationId = notification.relatedDonationId.isNotEmpty
+        ? notification.relatedDonationId
+        : (request?.donationId ?? '');
+    if (donationId.isNotEmpty) {
+      donation = state.donations[donationId];
+      if (donation == null) {
+        throw StateError('The donation for this notification was not found.');
+      }
+    }
+    if (request == null && donation == null) {
+      throw StateError('A notification must relate to a donation or pickup.');
+    }
+    final actorIsDonor = donation != null && actor.id == donation.donorId;
+    final actorIsNgo = request != null && actor.id == request.ngoId;
+    final actorHasLock =
+        donation != null &&
+        (state.locks[pickupLockKey(donation.id, actor.id)]?.isActive ?? false);
+    final actorPlannedNgo =
+        donation != null &&
+        plannedById.values.any(
+          (p) => p.donation.id == donation!.id && p.after.ngoId == actor.id,
+        );
+    final actorParticipant =
+        actorIsDonor || actorIsNgo || actorHasLock || actorPlannedNgo;
+    if (roleAddressed) {
+      final verifiedNgoBrowsing =
+          actor.role == 'NGO' &&
+          actor.verificationStatus == NgoVerificationStatus.verified &&
+          donation != null &&
+          donation.status.isOpen;
+      if (!actorParticipant && actor.role != 'Admin' && !verifiedNgoBrowsing) {
         throw StateError(
-          'A notification can only go to a participant in this '
-          'pickup.',
+          'A notification can only go to a participant in this pickup.',
+        );
+      }
+    } else {
+      final recipient = notification.recipientId;
+      final allowed = <String>{};
+      if (request != null) {
+        if (actorParticipant || actor.role == 'Admin') {
+          allowed.add(request.ngoId);
+          allowed.add(request.donorId);
+          if (donation != null) allowed.add(donation.donorId);
+        }
+      } else if (donation != null) {
+        if (actor.role == 'Admin') allowed.add(donation.donorId);
+        if (actorIsDonor) {
+          // Expiry notifies the donor about their own listing.
+          allowed.add(actor.id);
+          // Pending-request closures notify each affected NGO.
+          for (final p in plannedById.values) {
+            if (p.donation.id == donation.id) allowed.add(p.after.ngoId);
+          }
+          for (final lock in state.locks.values) {
+            if (lock.donationId == donation.id) allowed.add(lock.ngoUid);
+          }
+        }
+        if (actorHasLock || actorPlannedNgo) {
+          allowed.add(donation.donorId);
+        }
+      }
+      if (!allowed.contains(recipient)) {
+        throw StateError(
+          'A notification can only go to a participant in this pickup.',
         );
       }
     }
@@ -2824,10 +3029,12 @@ class PickupWorkflowPlanner {
           ? stored.donorId
           : (donation?.donorId ?? '');
       if (actor.role == 'NGO') {
-        // Instructions only while the request holds an allocation
-        // (approved/scheduled/collected/delivered/no-show/disputed);
-        // never the code or failed-attempt count.
-        final instructions = stored.status.holdsAllocation
+        // Instructions only while the pickup is live
+        // (approved/scheduled/collected/no-show/disputed; not
+        // after delivery — Phase 8); never the code.
+        final instructions =
+            stored.status.holdsAllocation &&
+                stored.status != PickupRequestStatus.delivered
             ? (state.donationPrivate[stored.donationId]?.pickupInstructions ??
                   '')
             : '';

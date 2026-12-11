@@ -37,10 +37,7 @@ Future<void> asNgo(DonorState s, String who) async {
     case 'hope':
       await s.auth.login(email: 'hope@foodlink.demo', password: 'demo1234');
     case 'city':
-      await s.auth.login(
-        email: 'cityfood@foodlink.demo',
-        password: 'demo1234',
-      );
+      await s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
   }
 }
 
@@ -211,8 +208,9 @@ void main() {
     test('non-divisible donations still take a single approval', () async {
       final s = testState();
       final d = createListing(s, divisible: false);
-      final a = await ask(s, 'community', d.id, 5);
-      final b = await ask(s, 'hope', d.id, 4);
+      // Phase 8: non-divisible requests are whole-lot.
+      final a = await ask(s, 'community', d.id, 12);
+      final b = await ask(s, 'hope', d.id, 12);
       s.approveRequest(a.id);
       expect(don(s, d.id).status, DonationStatus.reserved);
       expect(s.remainingQuantity(don(s, d.id)), 0);
@@ -270,22 +268,25 @@ void main() {
       expect(req(s, a.id).beneficiaryCount, 12);
     });
 
-    test('a divisible donation with quantity left is partially collected', () async {
-      final s = testState();
-      final d = createListing(s);
-      final a = await ask(s, 'community', d.id, 5);
-      s.approveRequest(a.id);
-      await collectWithCode(s, a.id);
-      asDonor(s);
-      expect(don(s, d.id).status, DonationStatus.partiallyCollected);
-      expect(s.partialStageLabel(don(s, d.id)), 'Partially collected');
-      expect(s.quantitiesFor(don(s, d.id)).availableToNgos, 7);
-      // A collected pickup can no longer be cancelled.
-      expect(
-        () => s.cancelApprovedPickup(a.id, reason: 'Too late'),
-        throwsStateError,
-      );
-    });
+    test(
+      'a divisible donation with quantity left is partially collected',
+      () async {
+        final s = testState();
+        final d = createListing(s);
+        final a = await ask(s, 'community', d.id, 5);
+        s.approveRequest(a.id);
+        await collectWithCode(s, a.id);
+        asDonor(s);
+        expect(don(s, d.id).status, DonationStatus.partiallyCollected);
+        expect(s.partialStageLabel(don(s, d.id)), 'Partially collected');
+        expect(s.quantitiesFor(don(s, d.id)).availableToNgos, 7);
+        // A collected pickup can no longer be cancelled.
+        expect(
+          () => s.cancelApprovedPickup(a.id, reason: 'Too late'),
+          throwsStateError,
+        );
+      },
+    );
   });
 
   group('Reschedule (FR-47)', () {
@@ -316,39 +317,50 @@ void main() {
       );
     });
 
-    test('only the other participant can reply; one proposal at a time', () async {
-      final s = testState();
-      final soon = DateTime.now().add(const Duration(hours: 2));
-      // A second proposal while one is open is refused.
-      await asNgo(s, 'city');
-      expect(
-        () => s.proposeReschedule('req-3', newTime: soon),
-        throwsStateError,
-      );
-      // The proposer cannot accept their own proposal.
-      expect(
-        () => s.respondToReschedule('req-3', accept: true),
-        throwsStateError,
-      );
-      // An unrelated NGO cannot touch the pickup.
-      await asNgo(s, 'hope');
-      expect(
-        () => s.respondToReschedule('req-3', accept: true),
-        throwsStateError,
-      );
-      asDonor(s);
-      s.respondToReschedule('req-3', accept: false);
-      // The donor proposes; the NGO replies.
-      s.proposeReschedule('req-3', newTime: soon, reason: 'Earlier is better');
-      expect(s.notificationsFor('ngo-3').first.type, 'rescheduleProposed');
-      expect(
-        () => s.respondToReschedule('req-3', accept: true),
-        throwsStateError,
-      );
-      await asNgo(s, 'city');
-      s.respondToReschedule('req-3', accept: true);
-      expect(req(s, 'req-3').confirmedPickupTime, soon);
-    });
+    test(
+      'only the other participant can reply; one proposal at a time',
+      () async {
+        final s = testState();
+        // Inside don-3's pickup window (Phase 8 window validation).
+        final soon = don(
+          s,
+          'don-3',
+        ).pickupStart.add(const Duration(minutes: 90));
+        // A second proposal while one is open is refused.
+        await asNgo(s, 'city');
+        expect(
+          () => s.proposeReschedule('req-3', newTime: soon),
+          throwsStateError,
+        );
+        // The proposer cannot accept their own proposal.
+        expect(
+          () => s.respondToReschedule('req-3', accept: true),
+          throwsStateError,
+        );
+        // An unrelated NGO cannot touch the pickup.
+        await asNgo(s, 'hope');
+        expect(
+          () => s.respondToReschedule('req-3', accept: true),
+          throwsStateError,
+        );
+        asDonor(s);
+        s.respondToReschedule('req-3', accept: false);
+        // The donor proposes; the NGO replies.
+        s.proposeReschedule(
+          'req-3',
+          newTime: soon,
+          reason: 'Earlier is better',
+        );
+        expect(s.notificationsFor('ngo-3').first.type, 'rescheduleProposed');
+        expect(
+          () => s.respondToReschedule('req-3', accept: true),
+          throwsStateError,
+        );
+        await asNgo(s, 'city');
+        s.respondToReschedule('req-3', accept: true);
+        expect(req(s, 'req-3').confirmedPickupTime, soon);
+      },
+    );
 
     test('a proposal must be before the safe-use deadline', () async {
       final s = testState();

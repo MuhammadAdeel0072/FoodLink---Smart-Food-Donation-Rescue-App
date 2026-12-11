@@ -615,3 +615,359 @@ test("expiry eligibility (DEC-04)", () => {
     "completed", deadline + 1, deadline),
     "failed-precondition", "cannot expire");
 });
+
+/* Phase 8 — security audit fixes (Functions slice). */
+import {
+  chunkArray,
+  effectiveFailedCodeAttempts,
+  expirableDonationStatuses,
+  expiryChunkSize,
+  parseAccountStatus,
+  parseVerificationDecision,
+  planCompleteRegistration,
+  planProvisionAdmin,
+  validateAdminAuthority,
+  validateAdminPassword,
+  validateBoundedText,
+  validateNgoReviewTarget,
+  validatePickupPrivateDetails,
+  validateRegistrationInput,
+} from "../src/validation";
+
+test("phase8 admin authority: active doc + enabled auth, no mismatch", () => {
+  const base = { claimRole: "Admin", documentRole: "Admin",
+    accountStatus: "active", authDisabled: false };
+  validateAdminAuthority(base);
+  // Missing claim tolerated only with active Admin doc + enabled Auth.
+  validateAdminAuthority({ ...base, claimRole: undefined });
+  // Claim-only (demoted document) is refused.
+  throwsValidation(() => validateAdminAuthority(
+    { ...base, documentRole: "Donor" }),
+    "permission-denied", "Only an administrator");
+  // Suspended admin document is refused even with a stale claim.
+  throwsValidation(() => validateAdminAuthority(
+    { ...base, accountStatus: "suspended" }),
+    "permission-denied", "Only an administrator");
+  // Disabled Auth user is refused.
+  throwsValidation(() => validateAdminAuthority(
+    { ...base, authDisabled: true }),
+    "permission-denied", "Only an administrator");
+  // Claim/document mismatch fails closed.
+  throwsValidation(() => validateAdminAuthority(
+    { ...base, claimRole: "NGO" }),
+    "permission-denied", "Only an administrator");
+  // Token issued before revocation is refused; after is fine.
+  throwsValidation(() => validateAdminAuthority(
+    { ...base, tokenAuthTimeSec: 100, tokensValidAfterMs: 200_000 }),
+    "permission-denied", "Only an administrator");
+  validateAdminAuthority(
+    { ...base, tokenAuthTimeSec: 300, tokensValidAfterMs: 200_000 });
+});
+
+test("phase8 account status: strict enum, corrupt stored status", () => {
+  assert.equal(parseAccountStatus("active"), "active");
+  assert.equal(parseAccountStatus("suspended"), "suspended");
+  for (const bad of ["deleted", "Active", "", 1, null, undefined]) {
+    throwsValidation(() => parseAccountStatus(bad),
+      "invalid-argument", "active or suspended");
+  }
+  const base = { targetUid: "u1", callerUid: "a1", targetRole: "NGO",
+    newStatus: "suspended" as const, activeAdminCount: 1,
+    reason: "Spam." };
+  validateAccountStatusChange({ ...base, targetStatus: "active" });
+  // A stored status outside the enum fails closed, never coerced.
+  throwsValidation(() => validateAccountStatusChange(
+    { ...base, targetStatus: "deleted" }),
+    "failed-precondition", "unrecognised status");
+  // Role-less (pre-registration) accounts can be suspended.
+  validateAccountStatusChange(
+    { ...base, targetRole: "", targetStatus: "active" });
+});
+
+test("phase8 registration input caps and donorType enum", () => {
+  assert.deepEqual(validateRegistrationInput({
+    role: "donor", displayName: "  Amina  ", phone: "0300",
+    donorType: "Bakery" }),
+    { displayName: "Amina", phone: "0300", donorType: "Bakery" });
+  assert.deepEqual(validateRegistrationInput({
+    role: "ngo", displayName: "Hope Kitchen", phone: undefined,
+    donorType: undefined }),
+    { displayName: "Hope Kitchen", phone: "", donorType: "" });
+  assert.equal(validateRegistrationInput({
+    role: "donor", displayName: "A", phone: "", donorType: "",
+  }).donorType, "Household");
+  throwsValidation(() => validateRegistrationInput({
+    role: "donor", displayName: "x".repeat(101), phone: "",
+    donorType: "" }), "invalid-argument", "100 characters or fewer");
+  throwsValidation(() => validateRegistrationInput({
+    role: "donor", displayName: "  ", phone: "", donorType: "" }),
+    "invalid-argument", "A name is required");
+  throwsValidation(() => validateRegistrationInput({
+    role: "ngo", displayName: "Hope", phone: "1".repeat(33),
+    donorType: "" }), "invalid-argument", "32 characters or fewer");
+  throwsValidation(() => validateRegistrationInput({
+    role: "donor", displayName: "A", phone: "", donorType: "Hotel" }),
+    "invalid-argument", "donor type from the list");
+  throwsValidation(() => validateRegistrationInput({
+    role: "donor", displayName: 42, phone: "", donorType: "" }),
+    "invalid-argument", "A name is invalid");
+});
+
+test("phase8 registration plan preserves suspension/verification", () => {
+  // Fresh account.
+  assert.deepEqual(planCompleteRegistration({
+    role: "ngo", existingRole: undefined,
+    existingAccountStatus: undefined,
+    existingVerificationStatus: undefined, authDisabled: false }),
+    { accountStatus: "active", verificationStatus: "notSubmitted",
+      enforceDisabled: false });
+  // Pre-suspended role-less account stays suspended + disabled,
+  // and an existing NGO verification is not reset.
+  assert.deepEqual(planCompleteRegistration({
+    role: "ngo", existingRole: "",
+    existingAccountStatus: "suspended",
+    existingVerificationStatus: "verified", authDisabled: true }),
+    { accountStatus: "suspended", verificationStatus: "verified",
+      enforceDisabled: true });
+  // Suspended document but Auth still enabled: enforce disabling.
+  assert.equal(planCompleteRegistration({
+    role: "donor", existingRole: "",
+    existingAccountStatus: "suspended",
+    existingVerificationStatus: undefined, authDisabled: false,
+  }).enforceDisabled, true);
+  // Disabled Auth with no matching suspension fails closed.
+  throwsValidation(() => planCompleteRegistration({
+    role: "donor", existingRole: undefined,
+    existingAccountStatus: undefined,
+    existingVerificationStatus: undefined, authDisabled: true }),
+    "permission-denied", "disabled");
+  // Already-roled and corrupt states are refused.
+  throwsValidation(() => planCompleteRegistration({
+    role: "donor", existingRole: "Admin",
+    existingAccountStatus: "active",
+    existingVerificationStatus: undefined, authDisabled: false }),
+    "already-exists", "already has a role");
+  throwsValidation(() => planCompleteRegistration({
+    role: "ngo", existingRole: "",
+    existingAccountStatus: "deleted",
+    existingVerificationStatus: undefined, authDisabled: false }),
+    "failed-precondition", "cannot complete registration");
+  throwsValidation(() => planCompleteRegistration({
+    role: "ngo", existingRole: "",
+    existingAccountStatus: "active",
+    existingVerificationStatus: "gold", authDisabled: false }),
+    "failed-precondition", "cannot complete registration");
+});
+
+test("phase8 NGO review target must be an NGO; verify needs active", () => {
+  validateNgoReviewTarget({ role: "NGO", accountStatus: "active",
+    decision: "verified" });
+  // Restrictive decisions may land on a suspended NGO account.
+  validateNgoReviewTarget({ role: "NGO",
+    accountStatus: "suspended", decision: "suspended" });
+  validateNgoReviewTarget({ role: "NGO",
+    accountStatus: "suspended", decision: "rejected" });
+  throwsValidation(() => validateNgoReviewTarget(
+    { role: "Donor", accountStatus: "active", decision: "verified" }),
+    "failed-precondition", "not an NGO account");
+  throwsValidation(() => validateNgoReviewTarget(
+    { role: undefined, accountStatus: undefined,
+      decision: "rejected" }),
+    "failed-precondition", "not an NGO account");
+  throwsValidation(() => validateNgoReviewTarget(
+    { role: "NGO", accountStatus: "suspended", decision: "verified" }),
+    "failed-precondition", "cannot be verified");
+  assert.equal(parseVerificationDecision("verified"), "verified");
+  throwsValidation(() => parseVerificationDecision("approved"),
+    "invalid-argument", "verified, rejected or suspended");
+  // Approval reason is optional but capped; non-string refused.
+  assert.equal(validateVerificationDecision("pending", "verified",
+    "  ok  "), "ok");
+  throwsValidation(() => validateVerificationDecision(
+    "pending", "verified", "x".repeat(301)),
+    "invalid-argument", "300 characters or fewer");
+  throwsValidation(() => validateVerificationDecision(
+    "pending", "rejected", 42),
+    "invalid-argument", "give a reason");
+});
+
+test("phase8 provisionAdmin password and suspended/disabled semantics", () => {
+  assert.equal(validateAdminPassword("abcd1234"), "abcd1234");
+  for (const bad of ["short1", "onlyletters", "12345678", 12345678,
+    undefined]) {
+    throwsValidation(() => validateAdminPassword(bad),
+      "invalid-argument", "letter and a number");
+  }
+  assert.deepEqual(planProvisionAdmin({ created: true,
+    existingAccountStatus: undefined, authDisabled: false }),
+    { preserveCreatedAt: false });
+  assert.deepEqual(planProvisionAdmin({ created: false,
+    existingAccountStatus: "active", authDisabled: false }),
+    { preserveCreatedAt: true });
+  // Promotion never silently reactivates.
+  throwsValidation(() => planProvisionAdmin({ created: false,
+    existingAccountStatus: "suspended", authDisabled: true }),
+    "failed-precondition", "disabled");
+  throwsValidation(() => planProvisionAdmin({ created: false,
+    existingAccountStatus: "suspended", authDisabled: false }),
+    "failed-precondition", "not active");
+  throwsValidation(() => validateBoundedText(
+    "x".repeat(101), "A name", 100, false),
+    "invalid-argument", "100 characters or fewer");
+});
+
+test("phase8 pickup-code attempts: one budget across both records", () => {
+  assert.equal(effectiveFailedCodeAttempts(0, 0), 0);
+  assert.equal(effectiveFailedCodeAttempts(null, undefined), 0);
+  // Guesses spent on the client path count on the Functions path
+  // and vice versa: the max wins, never the sum or the reset one.
+  assert.equal(effectiveFailedCodeAttempts(0, 4), 4);
+  assert.equal(effectiveFailedCodeAttempts(4, 1), 4);
+  assert.equal(effectiveFailedCodeAttempts(5, 0), 5);
+  // Malformed stored counts fail closed as locked.
+  assert.equal(effectiveFailedCodeAttempts("0", 0),
+    maxPickupCodeAttempts);
+  assert.equal(effectiveFailedCodeAttempts(-1, 0),
+    maxPickupCodeAttempts);
+  assert.equal(effectiveFailedCodeAttempts(Number.NaN, 2),
+    maxPickupCodeAttempts);
+  // Cross-path exhaustion: 4 client-path failures + 1 wrong
+  // Functions guess locks the code; the correct code then fails.
+  const spent = effectiveFailedCodeAttempts(0, 4);
+  const last = evaluateCollectionAttempt({
+    pickupCode: "000000", expectedCode: "123456",
+    failedCodeAttempts: spent, donorConfirmedRecorded: false });
+  assert.equal(last.ok, false);
+  if (!last.ok) assert.equal(last.codeLocked, true);
+  const locked = evaluateCollectionAttempt({
+    pickupCode: "123456", expectedCode: "123456",
+    failedCodeAttempts: effectiveFailedCodeAttempts(5, 0),
+    donorConfirmedRecorded: false });
+  assert.equal(locked.ok, false);
+});
+
+test("phase8 pickup private details caps (address/instructions/contact)", () => {
+  assert.deepEqual(validatePickupPrivateDetails({
+    exactAddress: " 12 Main St ", pickupInstructions: " Gate B ",
+    donorContact: "0300" }),
+    { exactAddress: "12 Main St", pickupInstructions: "Gate B",
+      donorContact: "0300" });
+  throwsValidation(() => validatePickupPrivateDetails({
+    exactAddress: "x".repeat(501), pickupInstructions: "Gate",
+    donorContact: "" }),
+    "invalid-argument", "500 characters or fewer");
+  throwsValidation(() => validatePickupPrivateDetails({
+    exactAddress: "12 Main St",
+    pickupInstructions: "x".repeat(501), donorContact: "" }),
+    "invalid-argument", "500 characters or fewer");
+  throwsValidation(() => validatePickupPrivateDetails({
+    exactAddress: "12 Main St", pickupInstructions: "Gate",
+    donorContact: "x".repeat(201) }),
+    "invalid-argument", "200 characters or fewer");
+  throwsValidation(() => validatePickupPrivateDetails({
+    exactAddress: "", pickupInstructions: "Gate", donorContact: "" }),
+    "invalid-argument", "Pickup address is required");
+});
+
+test("phase8 eligibility recheck inputs: disabled NGO never eligible", () => {
+  const base = { role: "NGO", accountStatus: "active",
+    emailVerified: true, ngoVerificationStatus: "verified",
+    ngoUid: "ngo-1", donorUid: "donor-1", authDisabled: false };
+  validatePickupEligibility(base);
+  throwsValidation(() => validatePickupEligibility(
+    { ...base, authDisabled: true }),
+    "permission-denied", "not active");
+  // Confirm/collect recheck is this same gate on fresh values:
+  // verification suspended after approval now fails.
+  throwsValidation(() => validatePickupEligibility(
+    { ...base, ngoVerificationStatus: "suspended" }),
+    "failed-precondition", "verified NGO");
+});
+
+test("phase8 expiry planning: status filter and bounded chunks", () => {
+  assert.deepEqual([...expirableDonationStatuses],
+    ["available", "partiallyReserved", "reserved",
+      "partiallyCollected", "underReview"]);
+  for (const terminal of ["draft", "collected", "completed",
+    "expired", "cancelled"] as const) {
+    assert.equal(
+      expirableDonationStatuses.includes(terminal), false);
+  }
+  const items = Array.from({ length: 123 }, (_, i) => i);
+  const chunks = chunkArray(items, expiryChunkSize);
+  assert.deepEqual(chunks.map((c) => c.length), [50, 50, 23]);
+  assert.deepEqual(chunks.flat(), items);
+  assert.deepEqual(chunkArray([], expiryChunkSize), []);
+  // Worst-case writes per chunk stay under the 500-write cap.
+  assert.ok(expiryChunkSize * 7 + 5 < 500);
+  throwsValidation(() => chunkArray(items, 0),
+    "invalid-argument", "positive integer");
+});
+
+test("phase8 parity: distribution caps, beneficiary cap, refuse reason", () => {
+  const base = { status: "collected" as const, collectedQuantity: 40 };
+  // Note up to 500 allowed, 501 refused.
+  assert.equal(validateDistribution({ ...base,
+    distributedQuantity: 40,
+    distributionNote: "x".repeat(500) }).distributionNote.length, 500);
+  throwsValidation(() => validateDistribution({ ...base,
+    distributedQuantity: 40, distributionNote: "x".repeat(501) }),
+    "invalid-argument", "500 characters or fewer");
+  // Exception reason capped at 100 before the enum check.
+  throwsValidation(() => validateDistribution({ ...base,
+    distributedQuantity: 35,
+    distributionException: "x".repeat(101) }),
+    "invalid-argument", "100 characters or fewer");
+  // Beneficiary count: integer, capped at 1,000,000.
+  assert.equal(validateDistribution({ ...base,
+    distributedQuantity: 40, beneficiaryCount: 1_000_000,
+  }).beneficiaryCount, 1_000_000);
+  throwsValidation(() => validateDistribution({ ...base,
+    distributedQuantity: 40, beneficiaryCount: 1_000_001 }),
+    "invalid-argument", "beneficiaries");
+  throwsValidation(() => validateDistribution({ ...base,
+    distributedQuantity: 40, beneficiaryCount: 1.5 }),
+    "invalid-argument", "beneficiaries");
+  // Refusal decision reason (label + note) capped at 300 total.
+  validateCollectionRefusal("other", "x".repeat(200));
+  throwsValidation(() => validateCollectionRefusal(
+    "other", "x".repeat(300)),
+    "invalid-argument", "300 characters or fewer");
+});
+
+test("phase8 parity: pickup-time tolerance, window, deadline, whole-lot", () => {
+  const wide: DonationWindow = { ...divisibleDonation,
+    pickupStartMs: NOW - HOUR };
+  // Within the 5-minute tolerance (rules parity) is allowed...
+  validateRequestQuantityTime({ requestedQuantity: 10,
+    proposedPickupTimeMs: NOW - 4 * 60 * 1000,
+    donation: wide, nowMs: NOW });
+  // ...beyond it is refused, as are window/deadline breaches.
+  throwsValidation(() => validateRequestQuantityTime({
+    requestedQuantity: 10,
+    proposedPickupTimeMs: NOW - 6 * 60 * 1000,
+    donation: wide, nowMs: NOW }),
+    "invalid-argument", "in the past");
+  throwsValidation(() => validateConfirmedPickupTime(
+    NOW + 7 * HOUR, divisibleDonation, NOW),
+    "invalid-argument", "outside the donor's pickup window");
+  assert.equal(validateConfirmedPickupTime(
+    NOW + 4 * HOUR, divisibleDonation, NOW), NOW + 4 * HOUR);
+  // An expiry-closed listing cannot be (re)confirmed.
+  throwsValidation(() => validateConfirmedPickupTime(
+    NOW + HOUR, { ...divisibleDonation, expiredAtMs: NOW }, NOW),
+    "failed-precondition", "has expired");
+  // Approval of a non-divisible donation demands the whole lot,
+  // even if the stored request quantity was tampered with.
+  throwsValidation(() => validateApprovalAllocation({
+    donation: wholeLot, allocatedQuantity: 0, requestedQuantity: 50,
+    hasActiveAllocation: false, sameNgoHasActiveAllocation: false,
+    nowMs: NOW }),
+    "invalid-argument", "not divisible");
+  // Self-request rejection (verified, already present).
+  throwsValidation(() => validatePickupEligibility({
+    role: "NGO", accountStatus: "active", emailVerified: true,
+    ngoVerificationStatus: "verified",
+    ngoUid: "same", donorUid: "same" }),
+    "failed-precondition", "your own donation");
+});

@@ -69,11 +69,12 @@ extension PickupRequestStatusX on PickupRequestStatus {
       this == PickupRequestStatus.scheduled ||
       this == PickupRequestStatus.noShow;
 
-  /// Reads a stored status name. Unknown values fall back to Pending.
+  /// Reads a stored status name. Unknown values fail closed.
   static PickupRequestStatus parse(Object? raw) =>
       PickupRequestStatus.values.firstWhere(
         (s) => s.name == raw,
-        orElse: () => PickupRequestStatus.pending,
+        orElse: () =>
+            throw FormatException('Unknown pickup request status: $raw'),
       );
 }
 
@@ -498,7 +499,8 @@ class PickupRequestModel {
           : CollectionRejection(
               reason: CollectionRejectionReason.values.firstWhere(
                 (r) => r.name == rejectionReason,
-                orElse: () => CollectionRejectionReason.other,
+                orElse: () =>
+                    throw const FormatException('Unknown rejection reason.'),
               ),
               recordedAt:
                   readOptionalDate(rejectionMap?['recordedAt']) ??
@@ -512,7 +514,9 @@ class PickupRequestModel {
           ? null
           : DistributionException.values.firstWhere(
               (e) => e.name == map['distributionException'],
-              orElse: () => DistributionException.other,
+              orElse: () => throw const FormatException(
+                'Unknown distribution exception.',
+              ),
             ),
       statusBeforeDispute: map['statusBeforeDispute'] == null
           ? null
@@ -524,7 +528,8 @@ class PickupRequestModel {
           : HandoverConfirmation(
               method: HandoverMethod.values.firstWhere(
                 (m) => m.name == handoverMethod,
-                orElse: () => HandoverMethod.donorConfirmed,
+                orElse: () =>
+                    throw const FormatException('Unknown handover method.'),
               ),
               confirmedAt:
                   readOptionalDate(handoverMap?['confirmedAt']) ??

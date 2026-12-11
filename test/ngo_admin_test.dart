@@ -151,7 +151,12 @@ void main() {
         expect(request.donationId, 'don-2');
         expect(request.requestedQuantity, 25);
         expect(request.unit, 'pieces');
-        expect(request.proposedPickupTime, donation.pickupStart);
+        // Phase 8: default proposal is now-or-window-start, never past.
+        expect(
+          request.proposedPickupTime.isBefore(donation.pickupStart),
+          isFalse,
+        );
+        expect(request.proposedPickupTime.isAfter(donation.pickupEnd), isFalse);
         expect(request.status, PickupRequestStatus.pending);
         // The same request is in the shared repository and in the
         // NGO's own list.

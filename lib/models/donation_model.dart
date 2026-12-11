@@ -83,9 +83,10 @@ extension DonationStatusX on DonationStatus {
       case 'removed':
         return DonationStatus.cancelled;
     }
+    // Fail closed on unknown values (Phase 8).
     return DonationStatus.values.firstWhere(
       (s) => s.name == raw,
-      orElse: () => DonationStatus.available,
+      orElse: () => throw FormatException('Unknown donation status: $raw'),
     );
   }
 }

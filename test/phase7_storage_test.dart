@@ -46,7 +46,7 @@ void main() {
       expect(ref, endsWith('.jpg'));
       expect(store.objects[ref], jpegBytes);
       expect(progress.last, 1.0);
-      expect(await store.downloadUrl(ref), contains(ref));
+      expect(await store.downloadBytes(ref), jpegBytes);
     });
 
     test('non-JPEG/PNG content is refused before upload', () async {
@@ -176,9 +176,17 @@ void main() {
         type: AttachmentType.jpeg,
         existingCount: 0,
       );
-      await store.deleteImage(actorUid: 'donor-a', donorUid: 'donor-a', ref: ref);
+      await store.deleteImage(
+        actorUid: 'donor-a',
+        donorUid: 'donor-a',
+        ref: ref,
+      );
       expect(store.objects, isEmpty);
-      await store.deleteImage(actorUid: 'donor-a', donorUid: 'donor-a', ref: ref);
+      await store.deleteImage(
+        actorUid: 'donor-a',
+        donorUid: 'donor-a',
+        ref: ref,
+      );
     });
   });
 
@@ -252,8 +260,10 @@ void main() {
     test('edit removing a kept photo deletes its object; adding '
         'uploads the new one', () async {
       final donation = await createWithPhotos([attachment('a.jpg')]);
-      final firstRef =
-          state.donationRepository.getById(donation.id)!.imageRefs.single;
+      final firstRef = state.donationRepository
+          .getById(donation.id)!
+          .imageRefs
+          .single;
       final current = state.donationRepository.getById(donation.id)!;
       state.updateDonation(
         current,
@@ -329,7 +339,8 @@ void main() {
     });
 
     test('DEC-19 type and size limits in rules', () {
-      expect(rules, contains("'image/jpeg', 'image/png'"));
+      expect(rules, contains("request.resource.contentType == 'image/jpeg'"));
+      expect(rules, contains("request.resource.contentType == 'image/png'"));
       expect(rules, contains('5 * 1024 * 1024'));
     });
 

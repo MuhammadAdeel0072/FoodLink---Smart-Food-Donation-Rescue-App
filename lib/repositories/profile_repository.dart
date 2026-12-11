@@ -38,10 +38,7 @@ abstract class ProfileRepository {
   /// document is missing, its role or status is unknown or
   /// malformed, or the read fails for any reason — the caller fails
   /// closed on null.
-  Future<UserModel?> fetchProfile(
-    String uid, {
-    required bool emailVerified,
-  });
+  Future<UserModel?> fetchProfile(String uid, {required bool emailVerified});
 
   /// Creates the profile documents for a newly registered [user]
   /// with client-owned fields only (see the class doc). The documents
@@ -120,39 +117,71 @@ class FirestoreProfileRepository implements ProfileRepository {
 
   @override
   Future<void> createProfile(UserModel user) async {
-    // Client-owned fields only — see the class doc. `merge: true`
-    // keeps any trusted fields a Function or owner script already
-    // wrote (for example the `onUserCreate` shell, or a role set by
-    // `completeRegistration` racing this write).
-    await _firestore.collection(usersCollection).doc(user.id).set({
-      'displayName': user.name,
-      'phone': user.phone,
-      'email': user.email,
-      'donorType': user.donorType,
-      'createdAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    // Client-owned fields only — see the class doc. Phase 8: an
+    // existing document is updated with client fields only (never
+    // createdAt/email, which rules rightly deny on update); a new
+    // document is created with the full client field set.
+    final ref = _firestore.collection(usersCollection).doc(user.id);
+    final existing = await ref.get();
+    if (existing.exists) {
+      await ref.update({
+        'displayName': user.name,
+        'phone': user.phone,
+        'donorType': user.donorType,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } else {
+      await ref.set({
+        'displayName': user.name,
+        'phone': user.phone,
+        'email': user.email,
+        'donorType': user.donorType,
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
     if (user.role == 'NGO') {
-      await _firestore
-          .collection(ngoProfilesCollection)
-          .doc(user.id)
-          .set(_ngoClientFields(user), SetOptions(merge: true));
+      final ngoRef = _firestore.collection(ngoProfilesCollection).doc(user.id);
+      final ngoExisting = await ngoRef.get();
+      if (ngoExisting.exists) {
+        await ngoRef.update(_ngoClientFields(user));
+      } else {
+        await ngoRef.set({
+          ..._ngoClientFields(user),
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
     }
   }
 
   @override
   Future<void> updateClientFields(UserModel user) async {
-    await _firestore.collection(usersCollection).doc(user.id).set({
+    final ref = _firestore.collection(usersCollection).doc(user.id);
+    final existing = await ref.get();
+    if (!existing.exists) {
+      // No shell yet (provisioning race): create it properly
+      // instead of a merge-set that rules deny as a malformed
+      // create.
+      await createProfile(user);
+      return;
+    }
+    await ref.update({
       'displayName': user.name,
       'phone': user.phone,
       'donorType': user.donorType,
       'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    });
     if (user.role == 'NGO') {
-      await _firestore
-          .collection(ngoProfilesCollection)
-          .doc(user.id)
-          .set(_ngoClientFields(user), SetOptions(merge: true));
+      final ngoRef = _firestore.collection(ngoProfilesCollection).doc(user.id);
+      final ngoExisting = await ngoRef.get();
+      if (ngoExisting.exists) {
+        await ngoRef.update(_ngoClientFields(user));
+      } else {
+        await ngoRef.set({
+          ..._ngoClientFields(user),
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
     }
   }
 

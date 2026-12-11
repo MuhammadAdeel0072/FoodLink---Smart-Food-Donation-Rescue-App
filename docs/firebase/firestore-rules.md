@@ -80,7 +80,9 @@ back here. Phase 6 rules are **written, not deployed** — see
   (`collected → delivered`, quantities reconcile, remainder needs
   an exception or note), participant dispute open (recording
   `statusBeforeDispute`), admin dispute close (restore or
-  cancel — the **only** admin write on a request), participant
+  cancel; Admin also closes pending requests on listing removal
+  and expires requests — never approve/reject/collect/deliver),
+  participant
   expiry after the deadline. Identity fields
   (`donationId`, `donorUid`, `ngoUid`, `requestedQuantity`,
   `unit`, `createdAt`, names/contact) are immutable. Delete:

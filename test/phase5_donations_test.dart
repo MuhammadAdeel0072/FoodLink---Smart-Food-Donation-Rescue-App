@@ -53,7 +53,7 @@ void main() {
         packagingCondition: 'Sealed',
       ),
       declarationAccepted: true,
-      imageRefs: const ['donations/don-x/images/img-1'],
+      imageRefs: ['donations/$donorId/$id/images/img-1.jpg'],
     );
   }
 
@@ -75,7 +75,7 @@ void main() {
       expect(data['unit'], 'portions');
       expect(data['generalArea'], 'G-9, Islamabad');
       expect(data['status'], 'available');
-      expect(data['imageRefs'], ['donations/don-x/images/img-1']);
+      expect(data['imageRefs'], ['donations/donor-a/don-x/images/img-1.jpg']);
       expect(data['createdAt'], isA<Timestamp>());
       expect(data['updatedAt'], isA<Timestamp>());
       // No exact address or donor contact is ever persisted on the
@@ -114,7 +114,7 @@ void main() {
       expect(read.quantity, 8);
       expect(read.donorId, 'donor-a');
       expect(read.pickupArea, 'G-9, Islamabad');
-      expect(read.imageRefs, ['donations/don-x/images/img-1']);
+      expect(read.imageRefs, ['donations/donor-a/don-x/images/img-1.jpg']);
     });
 
     test("edit another donor's donation is refused", () async {

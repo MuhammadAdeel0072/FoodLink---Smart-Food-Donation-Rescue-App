@@ -27,11 +27,12 @@ import 'profile_repository.dart';
 /// closed — and [register] writes the client-owned profile fields
 /// (never role, status or verification: those are trusted fields,
 /// written only by the Cloud Functions or an owner-run script).
-/// Registration still yields a working session for the requested
-/// role; the document's role is what the NEXT sign-in resolves, so
-/// an account whose role has not been provisioned yet fails closed
-/// at that sign-in (and at the gate's unresolvable-role error
-/// screen) until trusted provisioning lands (DEC-05 billing).
+/// Registration yields a pending-provisioning session (Phase 8):
+/// the requested role is display-only, the gate shows no dashboard,
+/// and the security rules deny privileged writes until trusted
+/// provisioning writes the role document (DEC-05 billing). The
+/// next sign-in resolves the role from the document and fails
+/// closed while it is missing.
 ///
 /// Phase 5 (DEC-18): the demo preview and one-tap sample sign-in
 /// are removed. No sample account exists in this repository; every
@@ -344,6 +345,7 @@ class FirebaseAuthRepository implements AuthRepository {
       phone: phone.trim(),
       role: role.label,
       donorType: donorType ?? 'Household',
+      provisioningPending: true,
     );
     _profiles[fbUser.uid] = user;
     _setCurrentUser(user);
@@ -351,9 +353,8 @@ class FirebaseAuthRepository implements AuthRepository {
     // Firestore. The document carries no role, status or
     // verification — trusted provisioning (the `completeRegistration`
     // Function, or an owner-run script) fills those in afterwards.
-    // The session profile above already carries the requested role,
-    // so the user can use the app in this session; the NEXT sign-in
-    // resolves the role from the document instead (see [login]). A
+    // Phase 8: until then the session is provisioning-pending and
+    // the gate shows no dashboard. A
     // failed write is best effort, like the display-name and
     // verification-email writes below: the account already exists,
     // and a missing document fails closed at the next sign-in exactly
@@ -471,26 +472,41 @@ class FirebaseAuthRepository implements AuthRepository {
   /// authoritative again.
   final Set<String> _trustedChangedInSession = <String>{};
 
+  /// Pending trusted values by UID (status + verification only, no
+  /// profile data), retained across logout so an in-session
+  /// suspension is not undone by signing out and back in before
+  /// the Function write lands (Phase 8).
+  final Map<
+    String,
+    ({AccountStatus status, NgoVerificationStatus verification})
+  >
+  _pendingTrustedOverlay = {};
+
   /// Merges a freshly read document profile with any pending
   /// in-session trusted change for its UID (see
   /// [_trustedChangedInSession]). Returns the profile the session
   /// should use.
   UserModel _mergePendingTrustedChanges(UserModel docProfile) {
-    final cached = _profiles[docProfile.id];
-    if (cached == null) return docProfile;
-    if (!_trustedChangedInSession.contains(docProfile.id)) {
+    final overlay = _pendingTrustedOverlay[docProfile.id];
+    if (overlay == null) return docProfile;
+    if (docProfile.status == AccountStatus.suspended) {
+      // A durable suspension always wins over an in-session
+      // activation overlay (Phase 8).
+      _trustedChangedInSession.remove(docProfile.id);
+      _pendingTrustedOverlay.remove(docProfile.id);
       return docProfile;
     }
-    if (cached.status == docProfile.status &&
-        cached.verificationStatus == docProfile.verificationStatus) {
+    if (overlay.status == docProfile.status &&
+        overlay.verification == docProfile.verificationStatus) {
       // The durable store caught up with the in-session change:
       // the document is authoritative again.
       _trustedChangedInSession.remove(docProfile.id);
+      _pendingTrustedOverlay.remove(docProfile.id);
       return docProfile;
     }
     return docProfile.copyWith(
-      status: cached.status,
-      verificationStatus: cached.verificationStatus,
+      status: overlay.status,
+      verificationStatus: overlay.verification,
     );
   }
 
@@ -521,13 +537,18 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   Future<void> logout() async {
+    // Phase 8: end the Firebase session FIRST. If sign-out fails,
+    // the app session stays established and the error surfaces —
+    // showing Welcome while a live Firebase session survives would
+    // let a cold start restore the previous user on a shared
+    // device. On success every cached profile is dropped so the
+    // next user inherits nothing.
+    if (Firebase.apps.isNotEmpty) {
+      await _auth.signOut();
+    }
+    _profiles.clear();
+    // _pendingTrustedOverlay (enums only) survives logout; see above.
     _setCurrentUser(null);
-    // No Firebase app in this process (for example widget tests that
-    // pump the app without main()): there is no Firebase session to
-    // end. In the real app Firebase is always initialized in main()
-    // before anything runs, so this never skips a real sign-out.
-    if (Firebase.apps.isEmpty) return;
-    await _auth.signOut();
   }
 
   @override
@@ -535,7 +556,7 @@ class FirebaseAuthRepository implements AuthRepository {
     // The Firebase user is the authority here, not the cached
     // profile.
     final fbUser = _auth.currentUser;
-    if (fbUser == null) {
+    if (fbUser == null || _currentUser?.id != fbUser.uid) {
       throw StateError(
         'Please sign in with a registered account to verify your email.',
       );
@@ -581,10 +602,10 @@ class FirebaseAuthRepository implements AuthRepository {
     // verification provisioned since sign-in (or an admin decision
     // made elsewhere) reaches the session without a re-login. The
     // document wins for the role; a pending in-session trusted
-    // change (see _mergePendingTrustedChanges) is kept. This never
-    // signs the user out: a missing document or a suspended document
-    // leaves the session untouched here — the next sign-in (and the
-    // guards, for a suspended account) fail closed instead.
+    // change (see _mergePendingTrustedChanges) is kept. Phase 8:
+    // an explicitly suspended document ends the session here; a
+    // missing document (which a read failure also produces) does
+    // not, so a network blip cannot sign the user out.
     final repo = _profileRepo;
     final docProfile = repo == null
         ? null
@@ -592,6 +613,14 @@ class FirebaseAuthRepository implements AuthRepository {
             fresh.uid,
             emailVerified: fresh.emailVerified,
           );
+    if (docProfile != null && docProfile.status == AccountStatus.suspended) {
+      _profiles.remove(fresh.uid);
+      _trustedChangedInSession.remove(fresh.uid);
+      _pendingTrustedOverlay.remove(fresh.uid);
+      _setCurrentUser(null);
+      await _signOutBestEffort();
+      return null;
+    }
     final profile = _profiles[fresh.uid];
     final UserModel updated;
     if (docProfile != null) {
@@ -607,8 +636,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (profile != null && _sameProfile(profile, updated)) return profile;
     _profiles[fresh.uid] = updated;
     // Emit so the gate, the verification banner and the NGO request
-    // guard see the new state without a re-login. This never signs
-    // the user out: the session is untouched.
+    // guard see the new state without a re-login.
     _setCurrentUser(updated);
     return updated;
   }
@@ -632,7 +660,8 @@ class FirebaseAuthRepository implements AuthRepository {
         a.officialEmail == b.officialEmail &&
         a.organizationAddress == b.organizationAddress &&
         a.serviceArea == b.serviceArea &&
-        a.emailVerified == b.emailVerified;
+        a.emailVerified == b.emailVerified &&
+        a.provisioningPending == b.provisioningPending;
   }
 
   /// Persists a record's client-owned profile fields to Firestore
@@ -661,6 +690,14 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   UserModel updateUser(UserModel user) {
+    // Phase 8: only the account itself or an active admin may
+    // update a profile record through this repository.
+    final actor = _currentUser;
+    if (actor == null ||
+        (actor.id != user.id &&
+            !(actor.role == 'Admin' && actor.status == AccountStatus.active))) {
+      throw StateError('You cannot update another account.');
+    }
     final existing = _profiles[user.id];
     if (existing == null) {
       throw StateError('User not found.');
@@ -676,6 +713,26 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   UserModel updateTrustedFields(UserModel user) {
+    // Phase 8: trusted-field changes require an active admin,
+    // except an NGO submitting its own verification (status
+    // unchanged, verification -> pending only).
+    final actor = _currentUser;
+    final existing0 = _profiles[user.id];
+    final selfSubmission =
+        actor != null &&
+        existing0 != null &&
+        actor.id == user.id &&
+        actor.role == 'NGO' &&
+        user.status == existing0.status &&
+        user.verificationStatus == NgoVerificationStatus.pending;
+    if (actor == null ||
+        !(selfSubmission ||
+            (actor.role == 'Admin' && actor.status == AccountStatus.active))) {
+      throw StateError(
+        'Only an administrator can change account status or '
+        'verification.',
+      );
+    }
     final existing = _profiles[user.id];
     if (existing == null) {
       throw StateError('User not found.');
@@ -695,6 +752,10 @@ class FirebaseAuthRepository implements AuthRepository {
     // re-login in this session does not undo it; the next sign-in
     // re-reads the document.
     _trustedChangedInSession.add(user.id);
+    _pendingTrustedOverlay[user.id] = (
+      status: user.status,
+      verification: user.verificationStatus,
+    );
     return user;
   }
 
@@ -732,6 +793,34 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   Future<UserModel> addUser(UserModel user, {required String password}) async {
+    // Phase 8 / DEC-06: this path is owner provisioning support,
+    // never a public registration route. Only a signed-in active
+    // admin may call it, inputs are validated, and the created
+    // account still has no trusted role until the owner provisions
+    // it — the session cache never grants Admin by itself.
+    final actor = _currentUser;
+    if (actor == null ||
+        actor.role != 'Admin' ||
+        actor.status != AccountStatus.active) {
+      throw StateError('Only an administrator can create accounts this way.');
+    }
+    if (user.role != 'Donor' && user.role != 'NGO' && user.role != 'Admin') {
+      throw ArgumentError('Choose a valid account role.');
+    }
+    if (user.name.trim().isEmpty || user.name.trim().length > 100) {
+      throw ArgumentError('Enter a name of 100 characters or fewer.');
+    }
+    if (!AuthRepository.isValidEmail(user.email.trim().toLowerCase())) {
+      throw ArgumentError('Please enter a valid email address.');
+    }
+    if (password.length < 8 ||
+        !password.contains(RegExp(r'[A-Za-z]')) ||
+        !password.contains(RegExp(r'[0-9]'))) {
+      throw ArgumentError(
+        'Password must be at least 8 characters with a letter and '
+        'a number.',
+      );
+    }
     final cleanEmail = user.email.trim().toLowerCase();
     if (_profiles.values.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw StateError('An account with this email already exists.');

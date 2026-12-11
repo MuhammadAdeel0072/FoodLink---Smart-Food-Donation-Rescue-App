@@ -1,0 +1,274 @@
+// Storage rules tests (DEC-19 / Phase 8): upload validation,
+// read model mirroring Firestore, list split, delete cleanup.
+// Requires BOTH firestore and storage emulators: storage.rules
+// cross-reads Firestore (users, ngoProfiles, donations, locks).
+
+import { describe, it, before, after, beforeEach } from 'node:test';
+import { assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import {
+  deleteObject,
+  getBytes,
+  listAll,
+  ref as sref,
+  uploadBytes,
+} from 'firebase/storage';
+import {
+  cleanupEnv,
+  donationDoc,
+  initEnv,
+  lockDoc,
+  reset,
+  resetStorage,
+  seedDoc,
+  storage,
+} from './helpers.js';
+
+before(initEnv);
+after(cleanupEnv);
+
+const IMG = 'donations/donor1/don1/images/a.jpg';
+const PNG = 'donations/donor1/don1/images/a.png';
+const ORPHAN = 'donations/donor1/don1/images/orphan.jpg';
+const jpeg = (n = 1024) => new Uint8Array(n).fill(0xff);
+const upload = (actor, path, bytes = jpeg(), metadata = {}) =>
+  uploadBytes(sref(storage(actor), path), bytes, {
+    contentType: 'image/jpeg',
+    ...metadata,
+  });
+
+// Seed a storage object with rules disabled (as if previously
+// uploaded legitimately).
+async function seedObject(path = IMG, contentType = 'image/jpeg') {
+  const testEnv = await initEnv();
+  await testEnv.withSecurityRulesDisabled(async (c) => {
+    await uploadBytes(sref(c.storage(), path), jpeg(), { contentType });
+  });
+}
+
+beforeEach(async () => {
+  await reset();
+  await resetStorage();
+});
+
+describe('storage upload validation', () => {
+  it('owner active Donor uploads JPEG and PNG <= 5MB', async () => {
+    await assertSucceeds(upload('donor1', IMG));
+    await assertSucceeds(
+      upload('donor1', PNG, jpeg(), { contentType: 'image/png' }),
+    );
+    await assertSucceeds(
+      upload('donor1', 'donations/donor1/don1/images/big.jpg',
+        jpeg(5 * 1024 * 1024)),
+    );
+  });
+  it('wrong content type is denied', async () => {
+    await assertFails(
+      upload('donor1', IMG, jpeg(), { contentType: 'text/plain' }),
+    );
+    await assertFails(
+      upload('donor1', 'donations/donor1/don1/images/a.gif', jpeg(), {
+        contentType: 'image/gif',
+      }),
+    );
+  });
+  it('extension / content-type mismatch is denied', async () => {
+    await assertFails(
+      upload('donor1', PNG, jpeg(), { contentType: 'image/jpeg' }),
+    );
+    await assertFails(
+      upload('donor1', IMG, jpeg(), { contentType: 'image/png' }),
+    );
+  });
+  it('oversize (>5MB) and empty uploads are denied', async () => {
+    await assertFails(upload('donor1', IMG, jpeg(5 * 1024 * 1024 + 1)));
+    await assertFails(upload('donor1', IMG, new Uint8Array(0)));
+  });
+  it('custom metadata is denied', async () => {
+    await assertFails(
+      upload('donor1', IMG, jpeg(), { customMetadata: { note: 'x' } }),
+    );
+  });
+  it('download-token metadata is denied', async () => {
+    await assertFails(
+      upload('donor1', IMG, jpeg(), {
+        customMetadata: { firebaseStorageDownloadTokens: 'token123' },
+      }),
+    );
+  });
+  it('NGO / Admin / suspended donor uploads are denied', async () => {
+    await seedDoc(
+      'donations/donNgo',
+      donationDoc({ donorUid: 'ngo1', donorName: 'NGO One' }),
+    );
+    await assertFails(upload('ngo1', 'donations/ngo1/donNgo/images/a.jpg'));
+    await seedDoc(
+      'donations/donAdmin',
+      donationDoc({ donorUid: 'admin1', donorName: 'Admin One' }),
+    );
+    await assertFails(
+      upload('admin1', 'donations/admin1/donAdmin/images/a.jpg'),
+    );
+    await seedDoc(
+      'donations/donSusp',
+      donationDoc({
+        donorUid: 'donorSuspended',
+        donorName: 'Donor Suspended',
+      }),
+    );
+    await assertFails(
+      upload('donorSuspended', 'donations/donorSuspended/donSusp/images/a.jpg'),
+    );
+    await assertFails(upload('guest', IMG));
+    await assertFails(upload('unprovisioned', IMG));
+  });
+  it("upload under another donor's path is denied", async () => {
+    await assertFails(upload('donor2', IMG));
+    await assertFails(
+      upload('donor1', 'donations/donor2/don1/images/a.jpg'),
+    );
+  });
+  it('upload to a nonexistent donation is denied', async () => {
+    await assertFails(
+      upload('donor1', 'donations/donor1/donNope/images/a.jpg'),
+    );
+  });
+  it('upload when donation belongs to someone else is denied', async () => {
+    await seedDoc(
+      'donations/don1',
+      donationDoc({ donorUid: 'donor2', donorName: 'Donor Two' }),
+    );
+    await assertFails(upload('donor1', IMG));
+  });
+  for (const status of [
+    'partiallyReserved', 'reserved', 'partiallyCollected',
+    'collected', 'completed', 'cancelled', 'expired', 'underReview',
+  ]) {
+    it(`upload/replace denied while donation is ${status}`, async () => {
+      await seedDoc('donations/don1', donationDoc({ status }));
+      await assertFails(upload('donor1', IMG));
+    });
+  }
+  it('upload allowed while draft; replace allowed while available', async () => {
+    await seedDoc('donations/don1', donationDoc({ status: 'draft' }));
+    await assertSucceeds(upload('donor1', IMG));
+    await seedDoc('donations/don1', donationDoc({ status: 'available' }));
+    await assertSucceeds(upload('donor1', IMG, jpeg(2048)));
+  });
+  it('paths outside the donation image layout are denied', async () => {
+    await assertFails(upload('donor1', 'donations/donor1/don1/a.jpg'));
+    await assertFails(upload('donor1', 'ngoDocuments/ngo1/id.jpg'));
+    await assertFails(upload('donor1', 'a.jpg'));
+  });
+});
+
+describe('storage read model', () => {
+  beforeEach(async () => {
+    await seedDoc('donations/don1', donationDoc({ imageRefs: [IMG] }));
+    await seedObject(IMG);
+    await seedObject(ORPHAN);
+  });
+  it('owner and admin can read a referenced image', async () => {
+    await assertSucceeds(getBytes(sref(storage('donor1'), IMG)));
+    await assertSucceeds(getBytes(sref(storage('admin1'), IMG)));
+  });
+  it('verified NGO can read a referenced image of an open listing', async () => {
+    await assertSucceeds(getBytes(sref(storage('ngo1'), IMG)));
+  });
+  it('unverified / suspended NGO and guest cannot read', async () => {
+    await assertFails(getBytes(sref(storage('ngoUnverified'), IMG)));
+    await assertFails(getBytes(sref(storage('ngoSuspended'), IMG)));
+    await assertFails(getBytes(sref(storage('guest'), IMG)));
+    await assertFails(getBytes(sref(storage('donor2'), IMG)));
+  });
+  it('orphan / unreferenced object is denied to NGO and admin', async () => {
+    await assertFails(getBytes(sref(storage('ngo1'), ORPHAN)));
+    await assertFails(getBytes(sref(storage('admin1'), ORPHAN)));
+  });
+  it('closed listing: NGO needs an active lock; released lock denied', async () => {
+    await seedDoc(
+      'donations/don1',
+      donationDoc({
+        status: 'reserved',
+        allocatedQuantity: 100,
+        reservedQuantity: 100,
+        remainingQuantity: 0,
+        imageRefs: [IMG],
+      }),
+    );
+    await assertFails(getBytes(sref(storage('ngo1'), IMG)));
+    await seedDoc('activePickupRequests/don1_ngo1', lockDoc());
+    await assertSucceeds(getBytes(sref(storage('ngo1'), IMG)));
+    await seedDoc(
+      'activePickupRequests/don1_ngo1',
+      lockDoc({ status: 'released' }),
+    );
+    await assertFails(getBytes(sref(storage('ngo1'), IMG)));
+  });
+  it('admin claim/doc combinations are enforced for reads', async () => {
+    await assertFails(getBytes(sref(storage('adminNoClaim'), IMG)));
+    await assertFails(getBytes(sref(storage('adminClaimOnly'), IMG)));
+    await assertFails(getBytes(sref(storage('adminSuspended'), IMG)));
+  });
+});
+
+describe('storage list split', () => {
+  beforeEach(async () => {
+    await seedDoc('donations/don1', donationDoc({ imageRefs: [IMG] }));
+    await seedObject(IMG);
+  });
+  it('owner and admin can list; NGO and guest cannot', async () => {
+    const folder = 'donations/donor1/don1/images';
+    await assertSucceeds(listAll(sref(storage('donor1'), folder)));
+    await assertSucceeds(listAll(sref(storage('admin1'), folder)));
+    await assertFails(listAll(sref(storage('ngo1'), folder)));
+    await assertFails(listAll(sref(storage('guest'), folder)));
+    await assertFails(listAll(sref(storage('donor2'), folder)));
+  });
+});
+
+describe('storage delete cleanup', () => {
+  beforeEach(async () => {
+    await seedDoc('donations/don1', donationDoc({ imageRefs: [IMG] }));
+    await seedObject(IMG);
+  });
+  for (const status of ['draft', 'available', 'cancelled']) {
+    it(`owner can delete while donation is ${status}`, async () => {
+      await seedDoc(
+        'donations/don1',
+        donationDoc({ status, imageRefs: [IMG] }),
+      );
+      await assertSucceeds(deleteObject(sref(storage('donor1'), IMG)));
+    });
+  }
+  for (const status of [
+    'partiallyReserved', 'reserved', 'collected', 'underReview', 'expired',
+  ]) {
+    it(`owner delete denied while donation is ${status}`, async () => {
+      await seedDoc(
+        'donations/don1',
+        donationDoc({ status, imageRefs: [IMG] }),
+      );
+      await assertFails(deleteObject(sref(storage('donor1'), IMG)));
+    });
+  }
+  it('NGO / admin / other donor / suspended owner cannot delete', async () => {
+    await assertFails(deleteObject(sref(storage('ngo1'), IMG)));
+    await assertFails(deleteObject(sref(storage('admin1'), IMG)));
+    await assertFails(deleteObject(sref(storage('donor2'), IMG)));
+    await seedDoc(
+      'donations/don1',
+      donationDoc({
+        donorUid: 'donorSuspended',
+        donorName: 'Donor Suspended',
+        imageRefs: ['donations/donorSuspended/don1/images/a.jpg'],
+      }),
+    );
+    await seedObject('donations/donorSuspended/don1/images/a.jpg');
+    await assertFails(
+      deleteObject(
+        sref(storage('donorSuspended'),
+          'donations/donorSuspended/don1/images/a.jpg'),
+      ),
+    );
+  });
+});
