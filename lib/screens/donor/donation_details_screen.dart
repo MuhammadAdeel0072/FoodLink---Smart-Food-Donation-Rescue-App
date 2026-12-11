@@ -198,8 +198,20 @@ class DonationDetailsScreen extends StatelessWidget {
                   const DonorSectionHeader(title: DonorStrings.photosTitle),
                   DonorCard(
                     shadow: false,
-                    child: DonationPhotoStrip(photos: donation.photos),
+                    child: DonationPhotoStrip(
+                      photos: donation.photos,
+                      imageRefs: donation.imageRefs,
+                      store: state.imageStore,
+                    ),
                   ),
+                  if (state.imageUploadProgress != null) ...[
+                    const SizedBox(height: DonorSpace.md),
+                    LinearProgressIndicator(
+                      value: state.imageUploadProgress,
+                    ),
+                    const SizedBox(height: DonorSpace.sm),
+                    const Text(DonorStrings.uploadingPhotos),
+                  ],
                   const SizedBox(height: DonorSpace.xxl),
                   const DonorSectionHeader(title: 'Details'),
                   DonorCard(

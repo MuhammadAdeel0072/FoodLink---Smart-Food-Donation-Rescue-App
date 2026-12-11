@@ -1,9 +1,9 @@
 # FoodLink — Firebase Implementation Plan
 
 Status: **plan, except Firebase Core, Auth Phases 1–3, Firestore
-profiles (Phase 4), Firestore donations (Phase 5) and pickup
-requests (Phase 6, code/rules/Functions source only — not
-deployed).** The Firebase project
+profiles (Phase 4), Firestore donations (Phase 5), pickup
+requests (Phase 6) and donation photo Storage (Phase 7) — all
+code/rules/Functions source only, not deployed.** The Firebase project
 `foodlink-donor-app-2026` is configured in the repo (FlutterFire, 86bd693
 "Configure Firebase for FoodLink"; `lib/firebase_options.dart` and
 `android/app/google-services.json` committed per DEC-13; `firebase_core
@@ -24,8 +24,10 @@ lock, private address/code documents, events, notifications and
 distribution records in client code, `firestore.rules` and
 Functions source (see `pickup-requests.md`), but none of it is
 deployed: rules deployment is owner-only and Functions still need
-Blaze (DEC-05) and DEC-09. Storage, FCM and App Check are still
-plan only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
+Blaze (DEC-05) and DEC-09. Phase 7 adds donation photo uploads to Firebase Storage
+(`donations/{donorUid}/{donationId}/images/…`, DEC-19 limits,
+`storage.rules`; see `storage.md`), also not deployed. FCM and
+App Check are still plan only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
 billing or Functions deploy without explicit owner approval), DEC-06
 (owner-only Admin provisioning), DEC-10 (Option C — `users/{uid}.role` is the
 source of truth, mirrored into custom claims), DEC-13 (client config stays

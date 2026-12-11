@@ -226,7 +226,11 @@ class NgoDonationDetailsScreen extends StatelessWidget {
                 // FR-13: photos are part of the public listing (DEC-19).
                 DonorCard(
                   shadow: false,
-                  child: DonationPhotoStrip(photos: donation.photos),
+                  child: DonationPhotoStrip(
+                      photos: donation.photos,
+                      imageRefs: donation.imageRefs,
+                      store: state.imageStore,
+                    ),
                 ),
                 const SizedBox(height: DonorSpace.lg),
                 if (blocked != null && openRequest == null) ...[

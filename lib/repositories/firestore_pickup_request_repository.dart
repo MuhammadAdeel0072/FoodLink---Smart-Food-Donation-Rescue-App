@@ -357,7 +357,17 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
         // listing content.
         transaction.update(
           _donationRef(id),
-          _donationWorkflowToDocument(planned.donations[id]!),
+          _donationWorkflowToDocument(
+            planned.donations[id]!,
+            // Phase 7: only a cancel clears image references in a
+            // workflow write; every other workflow update leaves
+            // imageRefs to the owner's content writes, so it can
+            // never resurrect removed refs or drop uploaded ones.
+            clearImageRefs:
+                planned.donations[id]!.status == DonationStatus.cancelled &&
+                planned.donations[id]!.imageRefs.isEmpty &&
+                (state.donations[id]?.imageRefs.isNotEmpty ?? false),
+          ),
         );
       }
       for (final key in planned.touchedLockKeys) {
@@ -860,8 +870,12 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
     );
   }
 
-  Map<String, dynamic> _donationWorkflowToDocument(DonationModel d) {
+  Map<String, dynamic> _donationWorkflowToDocument(
+    DonationModel d, {
+    bool clearImageRefs = false,
+  }) {
     return {
+      if (clearImageRefs) 'imageRefs': <String>[],
       'status': d.status.name,
       'allocatedQuantity': d.allocatedQuantity,
       'reservedQuantity': d.reservedQuantity,

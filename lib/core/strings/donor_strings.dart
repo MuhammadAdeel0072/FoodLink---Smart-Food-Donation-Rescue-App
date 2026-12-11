@@ -347,8 +347,8 @@ class DonorStrings {
   // Photos (FR-13; decision DEC-19)
   static const String photosSectionTitle = 'Photos (optional)';
   static const String photosSectionSubtitle =
-      'Clear photos help NGOs judge the food. They stay on this device in '
-      'this prototype.';
+      'Clear photos help NGOs judge the food. They upload when you '
+      'save the donation.';
   static String photosRules(String types, String size, int count) =>
       '$types only, up to $size each, at most $count photos.';
   static String addPhotos(int have, int max) =>
@@ -361,6 +361,7 @@ class DonorStrings {
   static const String photoUnavailable = 'Photo unavailable';
   static const String noPhotos = 'No photographs provided.';
   static const String photosTitle = 'Photos';
+  static const String uploadingPhotos = 'Uploading photos…';
 
   // Drafts (§6.3 Draft)
   static const String saveDraft = 'Save as draft';

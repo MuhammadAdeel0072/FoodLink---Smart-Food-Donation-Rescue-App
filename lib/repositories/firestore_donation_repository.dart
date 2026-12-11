@@ -171,6 +171,9 @@ class FirestoreDonationRepository implements DonationStore {
     await ref.update({
       'status': DonationStatus.cancelled.name,
       'cancellationReason': reason,
+      // Phase 7: references cleared with the cancel; the objects
+      // are deleted by the image store on the same chain.
+      'imageRefs': <String>[],
       'updatedAt': FieldValue.serverTimestamp(),
     });
     return existing.copyWith(

@@ -99,6 +99,8 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
             required FoodInfo foodInfo,
             required bool declarationAccepted,
             required List<LocalAttachment> photos,
+            required List<LocalAttachment> newPhotos,
+            required List<String> keptImageRefs,
             required bool publish,
           }) {
             state.updateDonation(
@@ -116,6 +118,8 @@ class _EditDonationScreenState extends State<EditDonationScreen> {
               foodInfo: foodInfo,
               declarationAccepted: declarationAccepted,
               photos: photos,
+              newPhotos: newPhotos,
+              keptImageRefs: keptImageRefs,
             );
           },
     );

@@ -37,6 +37,8 @@ class AddDonationScreen extends StatelessWidget {
             required FoodInfo foodInfo,
             required bool declarationAccepted,
             required List<LocalAttachment> photos,
+            required List<LocalAttachment> newPhotos,
+            required List<String> keptImageRefs,
             required bool publish,
           }) {
             state.createDonation(

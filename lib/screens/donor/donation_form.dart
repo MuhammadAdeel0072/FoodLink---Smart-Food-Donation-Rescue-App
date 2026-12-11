@@ -61,6 +61,14 @@ class DonationForm extends StatefulWidget {
     required FoodInfo foodInfo,
     required bool declarationAccepted,
     required List<LocalAttachment> photos,
+
+    /// Newly picked photos to upload (Phase 7); [photos] is the
+    /// full local list for display.
+    required List<LocalAttachment> newPhotos,
+
+    /// Already-uploaded photos kept on the donation; any initial
+    /// reference missing here is deleted on save.
+    required List<String> keptImageRefs,
     required bool publish,
   })
   onSubmit;
@@ -96,12 +104,14 @@ class _DonationFormState extends State<DonationForm> {
   /// once the donor changes a time), not before they have done anything.
   bool _showTimeErrors = false;
   late List<LocalAttachment> _photos;
+  late List<String> _keptImageRefs;
 
   @override
   void initState() {
     super.initState();
     final initial = widget.initial;
     _photos = List<LocalAttachment>.of(initial?.photos ?? const []);
+    _keptImageRefs = List<String>.of(initial?.imageRefs ?? const []);
     final now = DateTime.now();
     _foodNameController = TextEditingController(text: initial?.foodName ?? '');
     _quantityController = TextEditingController(
@@ -300,6 +310,13 @@ class _DonationFormState extends State<DonationForm> {
         ),
         declarationAccepted: _declared,
         photos: _photos,
+        newPhotos: [
+          for (final photo in _photos)
+            if (!(widget.initial?.photos ?? const <LocalAttachment>[])
+                .any((initial) => identical(initial, photo)))
+              photo,
+        ],
+        keptImageRefs: _keptImageRefs,
         publish: publish,
       );
     } on ArgumentError catch (e) {
@@ -689,6 +706,9 @@ class _DonationFormState extends State<DonationForm> {
                           photos: _photos,
                           onChanged: (photos) =>
                               setState(() => _photos = photos),
+                          existingRefs: _keptImageRefs,
+                          onExistingRefsChanged: (refs) =>
+                              setState(() => _keptImageRefs = refs),
                         ),
                       ],
                     ),

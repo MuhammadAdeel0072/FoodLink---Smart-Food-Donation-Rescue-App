@@ -1,5 +1,6 @@
 // FoodLink — Cloud Firestore security rules (Phase 4 profiles,
-// Phase 5 donations, Phase 6 pickup requests; DEC-10, DEC-12).
+// Phase 5 donations, Phase 6 pickup requests, Phase 7 image
+// references; DEC-10, DEC-12, DEC-19).
 //
 // Deny by default: nothing grants access except the explicit rules
 // below, and the catch-all at the end denies every other
@@ -370,8 +371,14 @@ service cloud.firestore {
           'status', 'allocatedQuantity', 'reservedQuantity',
           'collectedQuantity', 'remainingQuantity', 'expiredAt',
           'moderationReason', 'statusBeforeReview', 'cancelledByAdmin',
-          'cancellationReason', 'updatedAt',
+          'cancellationReason', 'imageRefs', 'updatedAt',
         ])
+        // Phase 7: a workflow write may only CLEAR imageRefs, and
+        // only the owner cancelling may do it — it can never add,
+        // resurrect or rewrite references (content writes do that).
+        && (!('imageRefs' in affected())
+            || (isDonationOwner()
+                && request.resource.data.get('imageRefs', []) == []))
         && serverUpdatedAt()
         && countersValid(request.resource.data)
         && optString(request.resource.data.get('moderationReason', null),

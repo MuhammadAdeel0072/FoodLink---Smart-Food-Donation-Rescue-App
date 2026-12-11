@@ -5,12 +5,15 @@ import 'package:image_picker/image_picker.dart';
 import '../../core/strings/donor_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../models/local_attachment.dart';
+import '../../repositories/donation_image_store.dart';
 import '../../services/attachment_picker.dart';
+import '../../state/donor_state.dart';
 import 'donor_components.dart';
 
-/// Shared widgets for local attachments: donation photos (SRS FR-13) and
-/// NGO verification documents (FR-21), decision DEC-19. Files stay on the
-/// device in this prototype; nothing is uploaded.
+/// Shared widgets for attachments: donation photos (SRS FR-13) and
+/// NGO verification documents (FR-21), decision DEC-19. Donation
+/// photos upload to Firebase Storage (Phase 7); verification
+/// documents stay device-local until their storage phase.
 
 /// Shows one local image file. If the file is missing, moved or cannot
 /// be decoded, a "Photo unavailable" tile is shown instead of an error.
@@ -92,28 +95,124 @@ class LocalPhoto extends StatelessWidget {
   );
 }
 
-/// Read-only horizontal strip of donation photos.
-class DonationPhotoStrip extends StatelessWidget {
-  const DonationPhotoStrip({super.key, required this.photos, this.size = 96});
+/// One uploaded donation photo, resolved from its storage path
+/// through the image store under the viewer's own auth (Storage
+/// rules apply at display time). A missing/forbidden object shows
+/// the same "Photo unavailable" tile as a missing local file.
+class StoredPhoto extends StatelessWidget {
+  const StoredPhoto({
+    super.key,
+    required this.imageRef,
+    this.size = 88,
+    this.radius = DonorRadius.inner,
+    this.store,
+  });
 
-  final List<LocalAttachment> photos;
+  final String imageRef;
   final double size;
+  final double radius;
+
+  /// Defaults to the production state's image store; tests inject
+  /// the in-memory fake.
+  final DonationImageStore? store;
 
   @override
   Widget build(BuildContext context) {
-    if (photos.isEmpty) {
+    final imageStore = store ?? DonorState.instance.imageStore;
+    return Semantics(
+      label: DonorStrings.photoSemantics(imageRef.split('/').last),
+      image: true,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: imageStore == null
+              ? _unavailable()
+              : FutureBuilder<String>(
+                  future: imageStore.downloadUrl(imageRef),
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) return _unavailable();
+                    final url = snapshot.data;
+                    if (url == null) {
+                      return const ColoredBox(
+                        color: DonorColors.surfaceAlt,
+                      );
+                    }
+                    return Image.network(
+                      url,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, _, _) => _unavailable(),
+                    );
+                  },
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _unavailable() => ColoredBox(
+    color: DonorColors.neutralSoft,
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(
+          Icons.image_not_supported_outlined,
+          color: DonorColors.neutral,
+          size: size * 0.3,
+        ),
+        if (size >= 72)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              DonorStrings.photoUnavailable,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: DonorColors.neutral),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+/// Read-only horizontal strip of donation photos: uploaded photos
+/// ([imageRefs]) first, then any not-yet-uploaded local picks.
+class DonationPhotoStrip extends StatelessWidget {
+  const DonationPhotoStrip({
+    super.key,
+    required this.photos,
+    this.imageRefs = const [],
+    this.size = 96,
+    this.store,
+  });
+
+  final List<LocalAttachment> photos;
+  final List<String> imageRefs;
+  final double size;
+  final DonationImageStore? store;
+
+  @override
+  Widget build(BuildContext context) {
+    if (photos.isEmpty && imageRefs.isEmpty) {
       return const DonorMetaLine(
         icon: Icons.photo_library_outlined,
         text: DonorStrings.noPhotos,
       );
     }
+    final count = imageRefs.length + photos.length;
     return SizedBox(
       height: size,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        itemCount: photos.length,
+        itemCount: count,
         separatorBuilder: (_, _) => const SizedBox(width: DonorSpace.sm),
-        itemBuilder: (_, i) => LocalPhoto(attachment: photos[i], size: size),
+        itemBuilder: (_, i) => i < imageRefs.length
+            ? StoredPhoto(imageRef: imageRefs[i], size: size, store: store)
+            : LocalPhoto(
+                attachment: photos[i - imageRefs.length],
+                size: size,
+              ),
       ),
     );
   }
@@ -128,10 +227,22 @@ class DonationPhotosField extends StatefulWidget {
     super.key,
     required this.photos,
     required this.onChanged,
+    this.existingRefs = const [],
+    this.onExistingRefsChanged,
+    this.store,
   });
 
+  /// Newly picked local photos (not yet uploaded).
   final List<LocalAttachment> photos;
   final ValueChanged<List<LocalAttachment>> onChanged;
+
+  /// Already-uploaded photos kept on the donation (Phase 7).
+  /// Removing one here deletes its Storage object on save.
+  final List<String> existingRefs;
+  final ValueChanged<List<String>>? onExistingRefsChanged;
+  final DonationImageStore? store;
+
+  int get totalCount => photos.length + existingRefs.length;
 
   @override
   State<DonationPhotosField> createState() => _DonationPhotosFieldState();
@@ -168,7 +279,7 @@ class _DonationPhotosFieldState extends State<DonationPhotosField> {
     setState(() => _picking = true);
     final result = await pickAttachments(
       purpose: _purpose,
-      alreadyAttached: widget.photos.length,
+      alreadyAttached: widget.totalCount,
       camera: camera,
     );
     if (!mounted) return;
@@ -189,7 +300,7 @@ class _DonationPhotosFieldState extends State<DonationPhotosField> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
-    final full = widget.photos.length >= _purpose.maxCount;
+    final full = widget.totalCount >= _purpose.maxCount;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -202,11 +313,46 @@ class _DonationPhotosFieldState extends State<DonationPhotosField> {
           style: theme.bodySmall,
         ),
         const SizedBox(height: DonorSpace.md),
-        if (widget.photos.isNotEmpty) ...[
+        if (widget.photos.isNotEmpty || widget.existingRefs.isNotEmpty) ...[
           Wrap(
             spacing: DonorSpace.sm,
             runSpacing: DonorSpace.sm,
             children: [
+              for (final ref in widget.existingRefs)
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    StoredPhoto(imageRef: ref, store: widget.store),
+                    Positioned(
+                      top: -6,
+                      right: -6,
+                      child: Material(
+                        color: DonorColors.danger,
+                        shape: const CircleBorder(),
+                        child: IconButton(
+                          tooltip: DonorStrings.removePhoto(
+                            ref.split('/').last,
+                          ),
+                          constraints: const BoxConstraints(
+                            minWidth: 48,
+                            minHeight: 48,
+                          ),
+                          iconSize: 18,
+                          color: Colors.white,
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () {
+                            setState(() => _errors = const []);
+                            widget.onExistingRefsChanged?.call(
+                              widget.existingRefs
+                                  .where((r) => r != ref)
+                                  .toList(),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               for (final photo in widget.photos)
                 Stack(
                   clipBehavior: Clip.none,

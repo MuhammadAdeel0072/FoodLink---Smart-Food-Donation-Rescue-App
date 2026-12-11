@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../core/utils/donor_format.dart';
 import '../core/utils/validators.dart';
@@ -17,8 +18,10 @@ import '../models/notification_model.dart';
 import '../models/pickup_request_model.dart';
 import '../models/user_model.dart';
 import '../repositories/auth_repository.dart';
+import '../repositories/donation_image_store.dart';
 import '../repositories/donation_repository.dart';
 import '../repositories/firebase_auth_repository.dart';
+import '../repositories/firebase_donation_image_store.dart';
 import '../repositories/firestore_donation_repository.dart';
 import '../repositories/firestore_pickup_request_repository.dart';
 import '../repositories/pickup_request_repository.dart';
@@ -42,12 +45,15 @@ class DonorState extends ChangeNotifier {
     PickupRequestRepository? requests,
     DonationStore? donationStore,
     PickupRequestStore? requestStore,
+    this.imageStore,
+    Future<Uint8List> Function(LocalAttachment photo)? photoBytesReader,
     bool seed = false,
   }) : auth = auth ?? FirebaseAuthRepository(),
        donationRepository = donations ?? InMemoryDonationRepository(),
        requestRepository = requests ?? InMemoryPickupRequestRepository(),
        donationStore = donationStore,
-       requestStore = requestStore {
+       requestStore = requestStore,
+       _photoBytesReader = photoBytesReader ?? _readPhotoBytes {
     if (seed) {
       _seedSampleData();
     }
@@ -74,6 +80,7 @@ class DonorState extends ChangeNotifier {
   static final DonorState instance = DonorState(
     donationStore: FirestoreDonationRepository(),
     requestStore: FirestorePickupRequestRepository(),
+    imageStore: FirebaseDonationImageStore(),
   );
 
   final AuthRepository auth;
@@ -94,6 +101,22 @@ class DonorState extends ChangeNotifier {
   /// [InMemoryPickupRequestRepository], the test fake for this
   /// store.
   final PickupRequestStore? requestStore;
+
+  /// Donation photo storage (Phase 7), or null in tests that run
+  /// purely in memory (photos then stay device-local, as before).
+  /// Production is Firebase Storage; tests use
+  /// [InMemoryDonationImageStore].
+  final DonationImageStore? imageStore;
+
+  final Future<Uint8List> Function(LocalAttachment photo) _photoBytesReader;
+
+  static Future<Uint8List> _readPhotoBytes(LocalAttachment photo) =>
+      XFile(photo.path).readAsBytes();
+
+  /// Overall progress (0.0–1.0) of the donation photos currently
+  /// uploading, or null when no upload is running. Screens show it
+  /// so a slow upload is visible instead of silent.
+  double? imageUploadProgress;
 
   StreamSubscription<UserModel?>? _donationLoadSubscription;
 
@@ -144,6 +167,104 @@ class DonorState extends ChangeNotifier {
   /// Completes when every queued pickup write has landed (or
   /// failed into [pickupSyncError]).
   Future<void> flushPickupWrites() => _persistenceWrites;
+
+  /// Queues donation photo changes (Phase 7) on the persistence
+  /// chain, after the donation write that precedes them: uploads
+  /// [newPhotos], deletes [removedRefs] objects, then stores the
+  /// final references ([keptRefs] + uploaded) on the donation.
+  /// A failed upload leaves no dangling reference — the donation
+  /// keeps [keptRefs] and the failure lands in [donationSyncError].
+  /// No-op without an [imageStore] (photos stay device-local).
+  void _queueImageSync({
+    required DonationModel donation,
+    required List<String> keptRefs,
+    required List<LocalAttachment> newPhotos,
+    List<String> removedRefs = const [],
+  }) {
+    final store = imageStore;
+    if (store == null) return;
+    if (newPhotos.isEmpty && removedRefs.isEmpty) return;
+    _persistenceWrites = _persistenceWrites.then((_) async {
+      try {
+        for (final ref in removedRefs) {
+          await store.deleteImage(
+            actorUid: donation.donorId,
+            donorUid: donation.donorId,
+            ref: ref,
+          );
+        }
+        final uploaded = <String>[];
+        for (var i = 0; i < newPhotos.length; i++) {
+          final photo = newPhotos[i];
+          final bytes = await _photoBytesReader(photo);
+          uploaded.add(
+            await store.uploadImage(
+              actorUid: donation.donorId,
+              donorUid: donation.donorId,
+              donationId: donation.id,
+              bytes: bytes,
+              type: photo.type,
+              existingCount: keptRefs.length + uploaded.length,
+              onProgress: (p) {
+                imageUploadProgress = (i + p) / newPhotos.length;
+                notifyListeners();
+              },
+            ),
+          );
+        }
+        final current = donationRepository.getById(donation.id);
+        if (current == null || current.status == DonationStatus.cancelled) {
+          // Cancelled (or gone) while uploading: remove the new
+          // objects instead of referencing them from a dead listing.
+          await store.deleteDonationImages(
+            actorUid: donation.donorId,
+            donorUid: donation.donorId,
+            donationId: donation.id,
+            refs: uploaded,
+          );
+          return;
+        }
+        final updated = current.copyWith(
+          imageRefs: [...keptRefs, ...uploaded],
+          updatedAt: DateTime.now(),
+        );
+        donationRepository.update(updated);
+        final donations = donationStore;
+        if (donations != null) {
+          await donations.updateDonation(updated, actorUid: updated.donorId);
+        }
+        donationSyncError = null;
+      } catch (e) {
+        donationSyncError = e;
+      } finally {
+        imageUploadProgress = null;
+        notifyListeners();
+      }
+    });
+  }
+
+  /// Queues deletion of a cancelled donation's photo objects
+  /// (Phase 7 orphan cleanup). The references are cleared from the
+  /// donation in the same action that cancels it, so nothing points
+  /// at the deleted objects.
+  void _queueImageCleanup(DonationModel donation) {
+    final store = imageStore;
+    if (store == null || donation.imageRefs.isEmpty) return;
+    final refs = List<String>.of(donation.imageRefs);
+    _persistenceWrites = _persistenceWrites.then((_) async {
+      try {
+        await store.deleteDonationImages(
+          actorUid: donation.donorId,
+          donorUid: donation.donorId,
+          donationId: donation.id,
+          refs: refs,
+        );
+      } catch (e) {
+        donationSyncError = e;
+        notifyListeners();
+      }
+    });
+  }
 
   Future<void> _loadPersistedData() async {
     await loadDonations();
@@ -1887,6 +2008,11 @@ class DonorState extends ChangeNotifier {
     _persistDonation(
       (store) => store.createDonation(donation, actorUid: donor.id),
     );
+    _queueImageSync(
+      donation: donation,
+      keptRefs: const [],
+      newPhotos: photos,
+    );
     _addHistory(
       donationId: donation.id,
       donationName: donation.foodName,
@@ -1990,6 +2116,8 @@ class DonorState extends ChangeNotifier {
     FoodInfo? foodInfo,
     bool? declarationAccepted,
     List<LocalAttachment>? photos,
+    List<LocalAttachment>? newPhotos,
+    List<String>? keptImageRefs,
   }) => _withPickupSync(
     () => _updateDonationImpl(
       existing,
@@ -2006,6 +2134,8 @@ class DonorState extends ChangeNotifier {
       foodInfo: foodInfo,
       declarationAccepted: declarationAccepted,
       photos: photos,
+      newPhotos: newPhotos,
+      keptImageRefs: keptImageRefs,
     ),
   );
 
@@ -2024,6 +2154,8 @@ class DonorState extends ChangeNotifier {
     FoodInfo? foodInfo,
     bool? declarationAccepted,
     List<LocalAttachment>? photos,
+    List<LocalAttachment>? newPhotos,
+    List<String>? keptImageRefs,
   }) {
     _expireDue();
     final current = _requireOwnedDonation(existing.id, 'edit');
@@ -2053,6 +2185,21 @@ class DonorState extends ChangeNotifier {
       declarationAccepted: declared,
     );
     if (photos != null) _validatePhotos(photos);
+    // Phase 7: uploaded-photo bookkeeping. [keptImageRefs] are the
+    // already-uploaded photos the donor kept; [newPhotos] are newly
+    // picked files to upload. Together they obey DEC-19's maximum,
+    // and kept references must be this donation's own.
+    final keptRefs = keptImageRefs ?? current.imageRefs;
+    for (final ref in keptRefs) {
+      if (!current.imageRefs.contains(ref)) {
+        throw StateError('That photo does not belong to this donation.');
+      }
+    }
+    if (newPhotos != null) _validatePhotos(newPhotos);
+    validateAttachmentCount(
+      AttachmentPurpose.donationPhoto,
+      keptRefs.length + (newPhotos?.length ?? 0),
+    );
     final pendingMax = largestPendingQuantity(current.id);
     if (quantity < pendingMax) {
       throw ArgumentError(
@@ -2082,6 +2229,7 @@ class DonorState extends ChangeNotifier {
       photos: photos == null
           ? null
           : List<LocalAttachment>.unmodifiable(photos),
+      imageRefs: keptRefs,
       remainingQuantity: quantity - current.allocatedQuantity < 0
           ? 0
           : quantity - current.allocatedQuantity,
@@ -2089,6 +2237,15 @@ class DonorState extends ChangeNotifier {
     donationRepository.update(updated);
     _persistDonation(
       (store) => store.updateDonation(updated, actorUid: updated.donorId),
+    );
+    _queueImageSync(
+      donation: updated,
+      keptRefs: keptRefs,
+      newPhotos: newPhotos ?? const [],
+      removedRefs: [
+        for (final ref in current.imageRefs)
+          if (!keptRefs.contains(ref)) ref,
+      ],
     );
     // FR-39: record what changed (previous → new). Editing never changes
     // the listing status, so from and to are the same status: the entry
@@ -2125,8 +2282,13 @@ class DonorState extends ChangeNotifier {
 
   /// Cancels a listing with a reason (SRS FR-15, BR-13). Pending requests
   /// are cancelled with the same reason and their NGOs are notified.
-  void cancelDonation(String donationId, {required String reason}) =>
-      _withPickupSync(() => _cancelDonationImpl(donationId, reason: reason));
+  void cancelDonation(String donationId, {required String reason}) {
+    final before = donationRepository.getById(donationId);
+    _withPickupSync(() => _cancelDonationImpl(donationId, reason: reason));
+    // Queued after the pickup batch above, so the references are
+    // cleared in Firestore before the objects are deleted.
+    if (before != null) _queueImageCleanup(before);
+  }
 
   void _cancelDonationImpl(String donationId, {required String reason}) {
     final donation = _requireOwnedDonation(donationId, 'cancel');
@@ -2145,7 +2307,14 @@ class DonorState extends ChangeNotifier {
     _setDonationStatus(
       donation,
       DonationStatus.cancelled,
-      (d) => d.copyWith(cancellationReason: why),
+      // Phase 7: references are cleared with the cancel write and
+      // the objects deleted on the persistence chain, so a
+      // cancelled listing leaves neither orphans nor dangling refs.
+      (d) => d.copyWith(
+        cancellationReason: why,
+        photos: const <LocalAttachment>[],
+        imageRefs: const <String>[],
+      ),
     );
     // With a pickup store, the atomic pickup batch writes the
     // donation workflow fields together with the pending-request

@@ -409,7 +409,13 @@ class NgoDonationCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               // First photo in the avatar's place, same size (FR-13).
-              if (donation.photos.isNotEmpty)
+              if (donation.imageRefs.isNotEmpty)
+                StoredPhoto(
+                  imageRef: donation.imageRefs.first,
+                  size: 48,
+                  radius: 48 * 0.32,
+                )
+              else if (donation.photos.isNotEmpty)
                 LocalPhoto(
                   attachment: donation.photos.first,
                   size: 48,
