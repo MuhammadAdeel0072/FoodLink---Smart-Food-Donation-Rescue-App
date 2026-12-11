@@ -23,6 +23,8 @@ class DonationHistoryModel {
     required this.description,
     required this.timestamp,
     this.actorName = '',
+    this.actorId = '',
+    this.actorRole = '',
     this.fromStatus = '',
     this.toStatus = '',
     this.reason = '',
@@ -38,6 +40,15 @@ class DonationHistoryModel {
   final String description;
   final DateTime timestamp;
   final String actorName;
+
+  /// Stable UID of the actor (Phase 6: persisted as `actorUid` on the
+  /// pickup-event document). Empty for system events, whose
+  /// [actorName] is 'FoodLink'; the repository still encodes the
+  /// triggering user's UID as `actorUid` for those.
+  final String actorId;
+
+  /// 'Donor', 'NGO', 'Admin' or 'System' (Phase 6 `actorRole`).
+  final String actorRole;
   final String fromStatus;
   final String toStatus;
   final String reason;
@@ -49,6 +60,42 @@ class DonationHistoryModel {
   /// Request status (§6.2) before and after a request event.
   final String requestFromStatus;
   final String requestToStatus;
+
+  DonationHistoryModel copyWith({
+    String? id,
+    String? donationId,
+    String? donationName,
+    String? eventType,
+    String? description,
+    DateTime? timestamp,
+    String? actorName,
+    String? actorId,
+    String? actorRole,
+    String? fromStatus,
+    String? toStatus,
+    String? reason,
+    String? requestId,
+    String? requestFromStatus,
+    String? requestToStatus,
+  }) {
+    return DonationHistoryModel(
+      id: id ?? this.id,
+      donationId: donationId ?? this.donationId,
+      donationName: donationName ?? this.donationName,
+      eventType: eventType ?? this.eventType,
+      description: description ?? this.description,
+      timestamp: timestamp ?? this.timestamp,
+      actorName: actorName ?? this.actorName,
+      actorId: actorId ?? this.actorId,
+      actorRole: actorRole ?? this.actorRole,
+      fromStatus: fromStatus ?? this.fromStatus,
+      toStatus: toStatus ?? this.toStatus,
+      reason: reason ?? this.reason,
+      requestId: requestId ?? this.requestId,
+      requestFromStatus: requestFromStatus ?? this.requestFromStatus,
+      requestToStatus: requestToStatus ?? this.requestToStatus,
+    );
+  }
 
   bool get hasTransition =>
       fromStatus.isNotEmpty && toStatus.isNotEmpty && fromStatus != toStatus;
@@ -140,6 +187,8 @@ class DonationHistoryModel {
       'description': description,
       'timestamp': timestamp.millisecondsSinceEpoch,
       'actorName': actorName,
+      'actorId': actorId,
+      'actorRole': actorRole,
       'fromStatus': fromStatus,
       'toStatus': toStatus,
       'reason': reason,
@@ -162,6 +211,8 @@ class DonationHistoryModel {
       description: map['description'] as String? ?? '',
       timestamp: timestamp,
       actorName: map['actorName'] as String? ?? '',
+      actorId: map['actorId'] as String? ?? map['actorUid'] as String? ?? '',
+      actorRole: map['actorRole'] as String? ?? '',
       fromStatus: map['fromStatus'] as String? ?? '',
       toStatus: map['toStatus'] as String? ?? '',
       reason: map['reason'] as String? ?? '',

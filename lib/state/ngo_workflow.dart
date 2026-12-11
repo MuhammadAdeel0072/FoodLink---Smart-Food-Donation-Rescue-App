@@ -443,6 +443,14 @@ extension NgoWorkflow on DonorState {
     String requestId, {
     required CollectionRejectionReason reason,
     String note = '',
+  }) => _withPickupSync(
+    () => _refuseAtCollectionImpl(requestId, reason: reason, note: note),
+  );
+
+  void _refuseAtCollectionImpl(
+    String requestId, {
+    required CollectionRejectionReason reason,
+    String note = '',
   }) {
     final ngo = _requireNgo();
     final request = _requireOwnRequest(ngo, requestId);
@@ -533,6 +541,20 @@ extension NgoWorkflow on DonorState {
   /// Reports an issue (donor or NGO). Donation and transaction issues
   /// must name a donation / request the reporter took part in.
   IssueReportModel submitIssueReport({
+    required IssueCategory category,
+    required String description,
+    String donationId = '',
+    String requestId = '',
+  }) => _withPickupSync(
+    () => _submitIssueReportImpl(
+      category: category,
+      description: description,
+      donationId: donationId,
+      requestId: requestId,
+    ),
+  );
+
+  IssueReportModel _submitIssueReportImpl({
     required IssueCategory category,
     required String description,
     String donationId = '',

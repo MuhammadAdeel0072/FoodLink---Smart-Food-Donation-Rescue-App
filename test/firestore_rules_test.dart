@@ -2,7 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// Static invariants over `firestore.rules` (Phase 4, DEC-10).
+/// Static invariants over `firestore.rules` (Phases 4–6, DEC-10,
+/// DEC-12).
 ///
 /// These do NOT prove the rules engine enforces anything — that
 /// needs the Firebase Emulator Suite with
@@ -81,7 +82,10 @@ void main() {
   test('profile reads are owner-or-admin only', () {
     expect(rules, contains('match /users/{uid}'));
     expect(rules, contains('match /ngoProfiles/{uid}'));
-    expect(rules, contains('allow read: if isOwner(uid) || isAdmin();'));
+    expect(
+      rules,
+      contains('allow read: if resource == null || isOwner(uid) || isAdmin();'),
+    );
   });
 
   // Phase 5 donations. Static shape only (see the file doc): the
@@ -91,9 +95,7 @@ void main() {
     expect(rules, contains('match /donations/{id}'));
     expect(
       rules,
-      contains(
-        "request.resource.data.get('donorUid', '') == request.auth.uid",
-      ),
+      contains("request.resource.data.get('donorUid', '') == request.auth.uid"),
     );
     expect(rules, contains("'draft', 'available'"));
   });
@@ -116,12 +118,232 @@ void main() {
   });
 
   test('donations: no exact-address or contact field is writable', () {
-    expect(rules.contains("'exactAddress'"), isFalse);
     expect(rules.contains("'phone'"), isTrue); // profile fields only
-    final donationSection = rules.substring(
-      rules.indexOf('match /donations/{id}'),
-    );
+    // Phase 6: exactAddress exists, but only inside
+    // donationPrivate — never in the donations match block.
+    final start = rules.indexOf('match /donations/{id}');
+    final end = rules.indexOf('match /pickupRequests/{id}');
+    expect(start, greaterThanOrEqualTo(0));
+    expect(end, greaterThan(start));
+    final donationSection = rules.substring(start, end);
     expect(donationSection.contains("'exactAddress'"), isFalse);
+    expect(donationSection.contains("'pickupInstructions'"), isFalse);
+    expect(donationSection.contains("'pickupCode'"), isFalse);
     expect(donationSection.contains("'contact'"), isFalse);
+  });
+
+  // Phase 6 pickup workflow. Static shape only (see the file doc).
+  String section(String match, [String? nextMatch]) {
+    final start = rules.indexOf(match);
+    expect(start, greaterThanOrEqualTo(0), reason: 'missing $match');
+    if (nextMatch == null) return rules.substring(start);
+    final end = rules.indexOf(nextMatch, start);
+    expect(end, greaterThan(start), reason: 'missing $nextMatch');
+    return rules.substring(start, end);
+  }
+
+  test('phase 6: every workflow collection has explicit rules', () {
+    for (final match in [
+      'match /pickupRequests/{id}',
+      'match /activePickupRequests/{lockId}',
+      'match /allocations/{requestId}',
+      'match /donationPrivate/{donationId}',
+      'match /approvedNgos/{ngoUid}',
+      'match /pickupRequestPrivate/{requestId}',
+      'match /pickupCodeAttempts/{requestId}',
+      'match /pickupEvents/{id}',
+      'match /notifications/{id}',
+      'match /distributionRecords/{requestId}',
+    ]) {
+      expect(rules, contains(match), reason: match);
+    }
+    // Deny-by-default catch-all still last.
+    expect(
+      rules.lastIndexOf('match /{document=**}'),
+      greaterThan(rules.indexOf('match /distributionRecords/{requestId}')),
+    );
+  });
+
+  test('phase 6: request creation requires an eligible NGO', () {
+    expect(rules, contains('isEligibleNgoSelf()'));
+    expect(
+      rules,
+      contains("request.auth.token.get('email_verified', false) == true"),
+    );
+    expect(rules, contains("== 'NGO'"));
+    expect(rules, contains("== 'active'"));
+    expect(rules, contains("== 'verified'"));
+    final requests = section(
+      'match /pickupRequests/{id}',
+      'match /activePickupRequests/{lockId}',
+    );
+    // Quantity bounded by remaining, lock required in same batch.
+    expect(requests, contains("'remainingQuantity'"));
+    expect(requests, contains('lockAfterData('));
+    expect(requests, contains("newStatus() == 'pending'"));
+  });
+
+  test('phase 6: donation counters initialise and stay consistent', () {
+    expect(rules, contains('countersValid('));
+    expect(
+      rules,
+      contains("request.resource.data.get('allocatedQuantity', -1) == 0"),
+    );
+    expect(
+      rules,
+      contains("request.resource.data.get('remainingQuantity', -1)"),
+    );
+    // Participant donation reads survive leaving the open states.
+    expect(rules, contains('hasDonationLock(id)'));
+  });
+
+  test('phase 6: private address and code stay separated', () {
+    final requests = section(
+      'match /pickupRequests/{id}',
+      'match /activePickupRequests/{lockId}',
+    );
+    // Participant-visible request keys exclude private fields.
+    final createKeys = requests.substring(
+      requests.indexOf('allow create'),
+      requests.indexOf('allow update'),
+    );
+    expect(createKeys.contains("'pickupInstructions'"), isFalse);
+    expect(createKeys.contains("'pickupCode'"), isFalse);
+    expect(createKeys.contains("'exactAddress'"), isFalse);
+
+    final events = section(
+      'match /pickupEvents/{id}',
+      'match /notifications/{id}',
+    );
+    expect(events.contains("'pickupInstructions'"), isFalse);
+    expect(events.contains("'pickupCode'"), isFalse);
+    expect(events, contains('allow update, delete: if false;'));
+
+    final notifications = section(
+      'match /notifications/{id}',
+      'match /distributionRecords/{requestId}',
+    );
+    expect(notifications.contains("'pickupInstructions'"), isFalse);
+    expect(notifications.contains("'pickupCode'"), isFalse);
+    expect(notifications.contains("'exactAddress'"), isFalse);
+
+    // Code document: donor/admin read only, never the NGO.
+    final code = section(
+      'match /pickupRequestPrivate/{requestId}',
+      'match /pickupCodeAttempts/{requestId}',
+    );
+    expect(rules, contains('never the NGO'));
+    expect(code, contains(r".matches('^[0-9]{6}$')"));
+    final codeRead = code.substring(
+      code.indexOf('allow read'),
+      code.indexOf('allow create'),
+    );
+    expect(codeRead.contains('ngoUid'), isFalse);
+
+    // Private address gated on the active approvedNgos marker.
+    final private = section(
+      'match /donationPrivate/{donationId}',
+      'match /pickupRequestPrivate/{requestId}',
+    );
+    expect(private, contains('approvedNgos'));
+    expect(private, contains(".data.get('active', false) == true"));
+
+    // Attempts capped and incremented by exactly one.
+    final attempts = section(
+      'match /pickupCodeAttempts/{requestId}',
+      'match /pickupEvents/{id}',
+    );
+    expect(
+      attempts,
+      contains("request.resource.data.get('attemptCount', 0) == 1"),
+    );
+    expect(attempts, contains("+ 1"));
+    expect(attempts, contains('<= 5'));
+  });
+
+  test('phase 6: admin is monitoring/moderation only', () {
+    final requests = section(
+      'match /pickupRequests/{id}',
+      'match /activePickupRequests/{lockId}',
+    );
+    // Admin writes on a request are dispute close, closing
+    // pending requests when removing the donation, and expiry —
+    // never approve/reject/collect/deliver.
+    expect(requests, contains('Admin dispute write'));
+    expect(requests, contains("oldStatus() == 'disputed'"));
+    expect(requests, contains("oldStatus() == 'pending'"));
+    expect('isAdmin()'.allMatches(requests).length, 4);
+    // No admin approval/collection/delivery transitions exist.
+    expect(
+      requests.contains("isAdmin()\n            && oldStatus() == 'pending'"),
+      isFalse,
+    );
+  });
+
+  test('phase 6: workflow deletes are denied', () {
+    // One allow delete: if false per Phase 6 match block (plus the
+    // Phase 4/5 ones); events deny update+delete together.
+    expect(
+      'allow delete: if false;'.allMatches(rules).length,
+      greaterThanOrEqualTo(12),
+    );
+  });
+
+  test('phase 6 reconciliation: client and rules shapes agree', () {
+    // Null-or-zero request-create quantities (model null semantics).
+    expect(rules, contains('nullOrZero('));
+    expect(rules, contains('nullOrNonNegNumber('));
+    // Client-recorded instants, server-stamped creation fields.
+    expect(rules, contains('function clientTimestamp(v)'));
+    expect(rules, contains("duration.value(5, 'm')"));
+    expect(
+      rules.contains(
+        ".get('collectedAt', request.time)\n                 == request.time",
+      ),
+      isFalse,
+    );
+    // Collect: donorConfirmed map shape, quantity may be zero.
+    expect(rules, contains(".get('method', '') == 'donorConfirmed'"));
+    expect(rules.contains('donorConfirmed\', false'), isFalse);
+    // Approval: non-divisible full-lot delta.
+    expect(rules, contains(".get('divisible', true) == false"));
+    // Same-batch references use the after-state.
+    final events = section(
+      'match /pickupEvents/{id}',
+      'match /notifications/{id}',
+    );
+    expect(events, contains('existsAfter('));
+    expect(events, contains('requestAfterData('));
+    expect(events, contains("'System'"));
+    expect(events, contains("== 'FoodLink'"));
+    final notifications = section(
+      'match /notifications/{id}',
+      'match /distributionRecords/{requestId}',
+    );
+    expect(notifications, contains('existsAfter('));
+    expect(
+      notifications,
+      contains("request.resource.data.get('recipientRole', null) == null"),
+    );
+    expect(
+      notifications,
+      contains("request.resource.data.get('recipientRole', null) == 'Admin'"),
+    );
+    // Allocation statuses narrowed to the Dart values.
+    final allocations = section(
+      'match /allocations/{requestId}',
+      'match /donationPrivate/{donationId}',
+    );
+    expect(
+      allocations,
+      contains("'active', 'collected', 'delivered', 'released', 'refused'"),
+    );
+    expect(allocations.contains("'completed'"), isFalse);
+    // Probing a not-yet-existing document inside a transaction
+    // must not error-deny.
+    expect(rules, contains('resource == null'));
+    // Legacy donation counters may land in the creation batch:
+    // the NGO workflow branch recognises the same-batch lock.
+    expect(rules, contains('hasDonationLockAfter(id)'));
   });
 }

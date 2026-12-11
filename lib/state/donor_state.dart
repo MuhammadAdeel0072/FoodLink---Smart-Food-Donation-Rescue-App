@@ -20,6 +20,7 @@ import '../repositories/auth_repository.dart';
 import '../repositories/donation_repository.dart';
 import '../repositories/firebase_auth_repository.dart';
 import '../repositories/firestore_donation_repository.dart';
+import '../repositories/firestore_pickup_request_repository.dart';
 import '../repositories/pickup_request_repository.dart';
 
 part 'account_workflow.dart';
@@ -40,21 +41,28 @@ class DonorState extends ChangeNotifier {
     DonationRepository? donations,
     PickupRequestRepository? requests,
     DonationStore? donationStore,
+    PickupRequestStore? requestStore,
     bool seed = false,
   }) : auth = auth ?? FirebaseAuthRepository(),
        donationRepository = donations ?? InMemoryDonationRepository(),
        requestRepository = requests ?? InMemoryPickupRequestRepository(),
-       donationStore = donationStore {
+       donationStore = donationStore,
+       requestStore = requestStore {
     if (seed) {
       _seedSampleData();
     }
-    // Phase 5: with a durable store (production Firestore), load the
-    // signed-in user's donations whenever a session appears, so the
-    // synchronous cache the screens read reflects persisted data.
-    if (donationStore != null) {
+    // Phases 5/6: with durable stores (production Firestore), load
+    // the signed-in user's donations and pickup data whenever a
+    // session appears, so the synchronous cache the screens read
+    // reflects persisted data. Signing out clears the private
+    // pickup cache (requests carry pickup instructions for the
+    // approved NGO and the code for the donor).
+    if (donationStore != null || requestStore != null) {
       _donationLoadSubscription = this.auth.authStateChanges.listen((user) {
-        if (user != null) {
-          unawaited(loadDonations());
+        if (user == null) {
+          _clearPickupCache();
+        } else {
+          unawaited(_loadPersistedData());
         }
       });
     }
@@ -65,6 +73,7 @@ class DonorState extends ChangeNotifier {
   /// own state with the in-memory fakes and explicit seeding.
   static final DonorState instance = DonorState(
     donationStore: FirestoreDonationRepository(),
+    requestStore: FirestorePickupRequestRepository(),
   );
 
   final AuthRepository auth;
@@ -72,28 +81,52 @@ class DonorState extends ChangeNotifier {
   final PickupRequestRepository requestRepository;
 
   /// Durable donation persistence (Phase 5), or null in tests that
-  /// run purely in memory. Donor-initiated create/edit/publish/
-  /// cancel writes go through here; allocation-driven status
-  /// changes stay local until the Phase 6 trusted backend.
+  /// run purely in memory. Donor-initiated create/edit/publish
+  /// content writes go through here.
   final DonationStore? donationStore;
+
+  /// Durable pickup-request persistence (Phase 6), or null in tests
+  /// that run purely in memory. Request transitions, allocation-
+  /// driven donation status/counters, private coordination data,
+  /// history events and in-app notifications sync through here in
+  /// one atomic batch per user action. The in-memory request
+  /// repository remains the synchronous cache (DEC-08) and, as
+  /// [InMemoryPickupRequestRepository], the test fake for this
+  /// store.
+  final PickupRequestStore? requestStore;
 
   StreamSubscription<UserModel?>? _donationLoadSubscription;
 
-  /// Serialised chain of pending donation writes, so a create always
-  /// lands before its edit/cancel. Awaited via [flushDonationWrites].
-  Future<void> _donationWrites = Future<void>.value();
+  /// Serialised chain of pending persistence writes (donation
+  /// content and pickup batches share it), so a donation create
+  /// always lands before a request/approval transaction that
+  /// references it. Awaited via [flushDonationWrites] /
+  /// [flushPickupWrites].
+  Future<void> _persistenceWrites = Future<void>.value();
 
   /// The last donation persistence failure, if any. Surfaced instead
   /// of silently dropping a write the UI already confirmed.
   Object? donationSyncError;
 
+  /// The last pickup persistence failure, if any. On failure the
+  /// optimistic local state is reconciled by reloading the
+  /// persisted snapshot (best effort).
+  Object? pickupSyncError;
+
   /// Whether [loadDonations] has completed at least once.
   bool donationsLoaded = false;
+
+  /// Whether [loadPickupData] has completed at least once for the
+  /// signed-in user.
+  bool pickupsLoaded = false;
+
+  String? _loadedPickupUid;
+  int _pickupCaptureDepth = 0;
 
   void _persistDonation(Future<void> Function(DonationStore store) op) {
     final store = donationStore;
     if (store == null) return;
-    _donationWrites = _donationWrites.then((_) async {
+    _persistenceWrites = _persistenceWrites.then((_) async {
       try {
         await op(store);
         donationSyncError = null;
@@ -106,7 +139,16 @@ class DonorState extends ChangeNotifier {
 
   /// Completes when every queued donation write has landed (or
   /// failed into [donationSyncError]).
-  Future<void> flushDonationWrites() => _donationWrites;
+  Future<void> flushDonationWrites() => _persistenceWrites;
+
+  /// Completes when every queued pickup write has landed (or
+  /// failed into [pickupSyncError]).
+  Future<void> flushPickupWrites() => _persistenceWrites;
+
+  Future<void> _loadPersistedData() async {
+    await loadDonations();
+    await loadPickupData();
+  }
 
   /// Loads persisted donations into the synchronous cache: the
   /// donor's own plus open listings (donor), open listings (NGO
@@ -148,6 +190,308 @@ class DonorState extends ChangeNotifier {
       donationSyncError = e;
     }
     notifyListeners();
+  }
+
+  /// Loads persisted pickup data for the signed-in user into the
+  /// synchronous cache: their requests (donor: on own donations;
+  /// NGO: own requests; admin: all), referenced donations, history
+  /// events and notifications. Private pickup instructions/code are
+  /// merged by the store only where the user may see them; an NGO
+  /// never receives the code. No-op without a store or user.
+  Future<void> loadPickupData() async {
+    if (requestStore == null || currentDonor == null) return;
+    await _persistenceWrites;
+    await _loadPickupDataNow();
+  }
+
+  Future<void> _loadPickupDataNow({bool preserveSyncError = false}) async {
+    final store = requestStore;
+    final user = currentDonor;
+    if (store == null || user == null) return;
+    if (_loadedPickupUid != null && _loadedPickupUid != user.id) {
+      _clearPickupCache();
+    }
+    try {
+      final snapshot = await store.loadForUser(user);
+      final cache = requestRepository;
+      if (cache is InMemoryPickupRequestRepository) {
+        cache.replaceAllRequests(snapshot.requests);
+      } else {
+        for (final r in snapshot.requests) {
+          if (cache.getById(r.id) == null) {
+            cache.create(r);
+          } else {
+            cache.update(r);
+          }
+        }
+      }
+      for (final d in snapshot.donations) {
+        if (donationRepository.getById(d.id) == null) {
+          donationRepository.create(d);
+        } else {
+          donationRepository.update(d);
+        }
+      }
+      // Persisted pickup events replace local donation/request
+      // history; account/profile entries stay local (Phase 6 scope).
+      _history.removeWhere((e) => e.donationId.isNotEmpty);
+      _history.addAll(snapshot.events.reversed);
+      _auditLog.removeWhere(
+        (e) =>
+            e.targetType == AuditTargetType.donation ||
+            e.targetType == AuditTargetType.request,
+      );
+      for (final e in snapshot.events.reversed) {
+        _auditLog.add(
+          AuditLogEntry(
+            id: 'audit-${e.id}',
+            timestamp: e.timestamp,
+            actorId: e.actorId,
+            actorName: e.actorName,
+            actorRole: e.actorRole,
+            action: e.eventType,
+            targetType: e.requestId.isNotEmpty
+                ? AuditTargetType.request
+                : AuditTargetType.donation,
+            targetId: e.requestId.isNotEmpty ? e.requestId : e.donationId,
+            targetLabel: e.donationName,
+            fromState: e.requestId.isNotEmpty && e.requestToStatus.isNotEmpty
+                ? e.requestFromStatus
+                : e.fromStatus,
+            toState: e.requestId.isNotEmpty && e.requestToStatus.isNotEmpty
+                ? e.requestToStatus
+                : e.toStatus,
+            reason: e.reason,
+          ),
+        );
+      }
+      _notifications.removeWhere(
+        (n) => n.recipientId == user.id || n.isRoleAddressed,
+      );
+      _notifications.addAll(snapshot.notifications);
+      pickupsLoaded = true;
+      _loadedPickupUid = user.id;
+      if (!preserveSyncError) pickupSyncError = null;
+    } catch (e) {
+      pickupSyncError = e;
+    }
+    notifyListeners();
+  }
+
+  void _clearPickupCache() {
+    final cache = requestRepository;
+    if (cache is InMemoryPickupRequestRepository) {
+      cache.replaceAllRequests(const <PickupRequestModel>[]);
+    }
+    _history.removeWhere((e) => e.donationId.isNotEmpty);
+    _auditLog.removeWhere(
+      (e) =>
+          e.targetType == AuditTargetType.donation ||
+          e.targetType == AuditTargetType.request,
+    );
+    _notifications.clear();
+    pickupsLoaded = false;
+    _loadedPickupUid = null;
+  }
+
+  // ------------------------------------------------------------------
+  // Phase 6 pickup sync: every workflow action runs inside
+  // [_withPickupSync], which diffs the synchronous caches before/
+  // after and queues one atomic [PickupSyncBatch]. The business
+  // rules above stay the single implementation; the store
+  // re-validates the batch (repository layer) and Firestore rules
+  // enforce authorization/race prevention server-side.
+  // ------------------------------------------------------------------
+
+  T _withPickupSync<T>(
+    T Function() action, {
+    Map<String, String> enteredPickupCodeByRequestId = const <String, String>{},
+    UserModel? Function()? requester,
+  }) {
+    if (requestStore == null || _pickupCaptureDepth > 0) return action();
+    final actor = currentDonor;
+    final requestsBefore = <String, PickupRequestModel>{
+      for (final r in requestRepository.getAll()) r.id: r,
+    };
+    final donationsBefore = <String, DonationModel>{
+      for (final d in donationRepository.getAll()) d.id: d,
+    };
+    final historyBefore = _history.length;
+    final notificationsBefore = _notifications.length;
+    _pickupCaptureDepth++;
+    try {
+      final result = action();
+      _queuePickupBatch(
+        actor: actor,
+        requestsBefore: requestsBefore,
+        donationsBefore: donationsBefore,
+        historyBefore: historyBefore,
+        notificationsBefore: notificationsBefore,
+        enteredPickupCodeByRequestId: enteredPickupCodeByRequestId,
+        requester: requester?.call(),
+      );
+      return result;
+    } catch (_) {
+      // Expiry and wrong-code attempts mutate state before the
+      // action itself is refused; those changes are real and must
+      // persist. The store validates the batch, so an invalid
+      // partial change is refused there and reconciled by reload.
+      _queuePickupBatch(
+        actor: actor,
+        requestsBefore: requestsBefore,
+        donationsBefore: donationsBefore,
+        historyBefore: historyBefore,
+        notificationsBefore: notificationsBefore,
+        enteredPickupCodeByRequestId: enteredPickupCodeByRequestId,
+        requester: requester?.call(),
+        onlyExpiryOrCodeAttempt: enteredPickupCodeByRequestId.isEmpty,
+      );
+      rethrow;
+    } finally {
+      _pickupCaptureDepth--;
+    }
+  }
+
+  void _queuePickupBatch({
+    required UserModel? actor,
+    required Map<String, PickupRequestModel> requestsBefore,
+    required Map<String, DonationModel> donationsBefore,
+    required int historyBefore,
+    required int notificationsBefore,
+    required Map<String, String> enteredPickupCodeByRequestId,
+    required UserModel? requester,
+    bool onlyExpiryOrCodeAttempt = false,
+  }) {
+    final store = requestStore;
+    if (store == null || actor == null) return;
+    bool expiryDonation(DonationModel? before, DonationModel after) =>
+        before != null && before.expiredAt == null && after.expiredAt != null;
+    // Client-triggered expiry persists only for the donation's
+    // donor or an admin; an NGO browsing an expired listing updates
+    // its local cache only (the scheduled Function is authoritative
+    // once deployed, DEC-04).
+    bool mayPersistExpiry(DonationModel d) =>
+        actor.role == 'Admin' || d.donorId == actor.id;
+
+    final requestChanges = <PickupRequestChange>[];
+    for (final after in requestRepository.getAll()) {
+      final before = requestsBefore[after.id];
+      if (before != null && identical(before, after)) continue;
+      final donation = donationRepository.getById(after.donationId);
+      final isExpiry =
+          before != null &&
+          before.status != PickupRequestStatus.expired &&
+          after.status == PickupRequestStatus.expired;
+      if (isExpiry && donation != null && !mayPersistExpiry(donation)) {
+        continue;
+      }
+      if (onlyExpiryOrCodeAttempt && !isExpiry) continue;
+      requestChanges.add(PickupRequestChange(before: before, after: after));
+    }
+    final donationChanges = <DonationWorkflowChange>[];
+    for (final after in donationRepository.getAll()) {
+      final before = donationsBefore[after.id];
+      if (before != null && identical(before, after)) continue;
+      final isExpiry = expiryDonation(before, after);
+      if (isExpiry && !mayPersistExpiry(after)) continue;
+      if (onlyExpiryOrCodeAttempt && !isExpiry) continue;
+      donationChanges.add(
+        DonationWorkflowChange(
+          before: before,
+          after: after,
+          persistWorkflow: _persistWorkflowFor(before, after),
+        ),
+      );
+    }
+    const expiryEvents = {'donationExpired', 'requestExpired', 'pickupExpired'};
+    final events = <DonationHistoryModel>[
+      for (final e in _history.skip(historyBefore))
+        if (e.donationId.isNotEmpty &&
+            (!expiryEvents.contains(e.eventType) ||
+                mayPersistExpiry(
+                  donationRepository.getById(e.donationId) ??
+                      donationsBefore[e.donationId] ??
+                      DonationModel(
+                        id: e.donationId,
+                        donorId: '',
+                        donorName: '',
+                        foodName: '',
+                        category: '',
+                        quantity: 1,
+                        unit: 'portions',
+                        safeUseDeadline: DateTime.now(),
+                        pickupStart: DateTime.now(),
+                        pickupEnd: DateTime.now(),
+                        pickupArea: '',
+                        createdAt: DateTime.now(),
+                        updatedAt: DateTime.now(),
+                      ),
+                )) &&
+            (!onlyExpiryOrCodeAttempt || expiryEvents.contains(e.eventType)))
+          e,
+    ];
+    final notifications = <NotificationModel>[
+      for (final n in _notifications.skip(notificationsBefore))
+        if ((n.relatedDonationId.isNotEmpty || n.relatedRequestId.isNotEmpty) &&
+            (!expiryEvents.contains(n.type) ||
+                actor.role == 'Admin' ||
+                donationRepository.getById(n.relatedDonationId)?.donorId ==
+                    actor.id) &&
+            (!onlyExpiryOrCodeAttempt || expiryEvents.contains(n.type)))
+          n,
+    ];
+    if (requestChanges.isEmpty &&
+        donationChanges.isEmpty &&
+        events.isEmpty &&
+        notifications.isEmpty) {
+      return;
+    }
+    final batch = PickupSyncBatch(
+      actor: actor,
+      requestChanges: requestChanges,
+      donationChanges: donationChanges,
+      events: events,
+      notifications: notifications,
+      enteredPickupCodeByRequestId: enteredPickupCodeByRequestId,
+      requester: requester,
+    );
+    _persistenceWrites = _persistenceWrites.then((_) async {
+      try {
+        await store.applyChanges(batch);
+        pickupSyncError = null;
+      } catch (e) {
+        pickupSyncError = e;
+        notifyListeners();
+        // Reconcile optimistic local state with persisted truth
+        // (for example a wrong pickup code entered on another
+        // device, or a race the rules refused).
+        await _loadPickupDataNow(preserveSyncError: true);
+      }
+    });
+  }
+
+  /// Whether a donation change's workflow fields (status/counters/
+  /// moderation/expiry) are written by the pickup batch, as opposed
+  /// to content create/edit/publish, which the donation store
+  /// already wrote.
+  static bool _persistWorkflowFor(DonationModel? before, DonationModel after) {
+    if (before == null) return false;
+    if (before.status == DonationStatus.draft &&
+        after.status == DonationStatus.available &&
+        before.allocatedQuantity == after.allocatedQuantity &&
+        before.expiredAt == after.expiredAt) {
+      return false;
+    }
+    return before.status != after.status ||
+        before.allocatedQuantity != after.allocatedQuantity ||
+        before.reservedQuantity != after.reservedQuantity ||
+        before.collectedQuantity != after.collectedQuantity ||
+        before.remainingQuantity != after.remainingQuantity ||
+        before.expiredAt != after.expiredAt ||
+        before.moderationReason != after.moderationReason ||
+        before.statusBeforeReview != after.statusBeforeReview ||
+        before.cancelledByAdmin != after.cancelledByAdmin ||
+        before.cancellationReason != after.cancellationReason;
   }
 
   @override
@@ -243,6 +587,7 @@ class DonorState extends ChangeNotifier {
       actorName: actorId == null ? actorName : null,
       actorId: actorId,
     );
+    final isSystem = actorName == 'FoodLink' && actorId == null;
     _history.add(
       DonationHistoryModel(
         id: _nextId('hist'),
@@ -252,6 +597,19 @@ class DonorState extends ChangeNotifier {
         description: description,
         timestamp: when,
         actorName: actor,
+        // Phase 6 audit fields: system (expiry) events keep an empty
+        // actor ID with role System; the store encodes the
+        // triggering user's UID as actorUid.
+        actorId: isSystem ? '' : (actorId ?? currentDonor?.id ?? ''),
+        actorRole: isSystem
+            ? 'System'
+            : (actorId == null
+                  ? (currentDonor?.role ?? '')
+                  : (auth.users
+                            .where((u) => u.id == actorId)
+                            .firstOrNull
+                            ?.role ??
+                        '')),
         fromStatus: fromStatus,
         toStatus: toStatus,
         reason: reason,
@@ -340,6 +698,8 @@ class DonorState extends ChangeNotifier {
           createdAt: createdAt ?? DateTime.now(),
           relatedDonationId: donationId,
           relatedRequestId: requestId,
+          actorId: currentDonor?.id ?? '',
+          recipientRole: recipientId == 'role:Admin' ? 'Admin' : '',
         ),
       );
     } catch (_) {
@@ -355,9 +715,12 @@ class DonorState extends ChangeNotifier {
   List<NotificationModel> notificationsFor(String userId) {
     // Newest first; notifications created in the same instant keep the
     // order they were raised in (latest first).
+    final isAdmin = auth.getUserById(userId)?.role == 'Admin';
     final indexed = <(int, NotificationModel)>[
       for (var i = 0; i < _notifications.length; i++)
-        if (_notifications[i].recipientId == userId) (i, _notifications[i]),
+        if (_notifications[i].recipientId == userId ||
+            (isAdmin && _notifications[i].isRoleAddressed))
+          (i, _notifications[i]),
     ];
     indexed.sort((a, b) {
       final byTime = b.$2.createdAt.compareTo(a.$2.createdAt);
@@ -386,11 +749,15 @@ class DonorState extends ChangeNotifier {
       throw StateError('Notification not found.');
     }
     final notification = _notifications[index];
-    if (user == null || notification.recipientId != user.id) {
+    if (user == null ||
+        (notification.recipientId != user.id &&
+            !(user.role == 'Admin' && notification.isRoleAddressed))) {
       throw StateError('You can only update your own notifications.');
     }
     if (notification.isRead) return;
-    _notifications[index] = notification.markedRead(DateTime.now());
+    final readAt = DateTime.now();
+    _notifications[index] = notification.markedRead(readAt);
+    _queueNotificationRead(user, notificationId, readAt);
     notifyListeners();
   }
 
@@ -401,12 +768,48 @@ class DonorState extends ChangeNotifier {
     var changed = false;
     for (var i = 0; i < _notifications.length; i++) {
       final n = _notifications[i];
-      if (n.recipientId == user.id && !n.isRead) {
+      if ((n.recipientId == user.id ||
+              (user.role == 'Admin' && n.isRoleAddressed)) &&
+          !n.isRead) {
         _notifications[i] = n.markedRead(now);
         changed = true;
       }
     }
-    if (changed) notifyListeners();
+    if (changed) {
+      final store = requestStore;
+      if (store != null) {
+        _persistenceWrites = _persistenceWrites.then((_) async {
+          try {
+            await store.markAllNotificationsRead(actor: user, readAt: now);
+          } catch (e) {
+            pickupSyncError = e;
+            notifyListeners();
+          }
+        });
+      }
+      notifyListeners();
+    }
+  }
+
+  void _queueNotificationRead(
+    UserModel user,
+    String notificationId,
+    DateTime readAt,
+  ) {
+    final store = requestStore;
+    if (store == null) return;
+    _persistenceWrites = _persistenceWrites.then((_) async {
+      try {
+        await store.markNotificationRead(
+          actor: user,
+          notificationId: notificationId,
+          readAt: readAt,
+        );
+      } catch (e) {
+        pickupSyncError = e;
+        notifyListeners();
+      }
+    });
   }
 
   // ------------------------------------------------------------------
@@ -581,6 +984,7 @@ class DonorState extends ChangeNotifier {
       PickupRequestModel(
         id: 'req-1',
         donationId: 'don-1',
+        donorId: donor.id,
         donationName: 'Cooked Rice',
         ngoId: 'ngo-1',
         ngoName: 'Community Kitchen',
@@ -595,6 +999,7 @@ class DonorState extends ChangeNotifier {
       PickupRequestModel(
         id: 'req-2',
         donationId: 'don-1',
+        donorId: donor.id,
         donationName: 'Cooked Rice',
         ngoId: 'ngo-2',
         ngoName: 'Hope Foundation',
@@ -609,6 +1014,7 @@ class DonorState extends ChangeNotifier {
       PickupRequestModel(
         id: 'req-3',
         donationId: 'don-3',
+        donorId: donor.id,
         donationName: 'Vegetable Biryani',
         ngoId: 'ngo-3',
         ngoName: 'City Food Bank',
@@ -640,6 +1046,7 @@ class DonorState extends ChangeNotifier {
       PickupRequestModel(
         id: 'req-4',
         donationId: 'don-2',
+        donorId: donor.id,
         donationName: 'Fresh Bread',
         ngoId: 'ngo-2',
         ngoName: 'Hope Foundation',
@@ -902,12 +1309,26 @@ class DonorState extends ChangeNotifier {
 
   /// Quantity committed to allocations (active ones plus refusals). A
   /// non-divisible donation with an allocation is fully committed.
-  double allocatedQuantity(DonationModel d) {
+  /// Allocated quantity from the local request cache only.
+  double _localAllocatedQuantity(DonationModel d) {
     final taken = [...activeAllocations(d.id), ..._refusedAllocations(d.id)];
     if (taken.isEmpty) return 0;
     if (!d.divisible) return d.quantity;
     final sum = taken.fold<double>(0, (s, r) => s + r.requestedQuantity);
     return sum > d.quantity ? d.quantity : sum;
+  }
+
+  double allocatedQuantity(DonationModel d) {
+    final local = _localAllocatedQuantity(d);
+    // Phase 6: an NGO browsing another donor's listing does not
+    // hold other NGOs' requests locally, so the persisted counter
+    // is authoritative when it exceeds the local sum. (Counter
+    // recomputation in [_syncDonationStatus] uses the local sum
+    // directly, so a cancellation can lower the counter.)
+    final persisted = d.allocatedQuantity > d.quantity
+        ? d.quantity
+        : d.allocatedQuantity;
+    return persisted > local ? persisted : local;
   }
 
   /// Quantity not yet allocated (SRS FR-34 "remaining").
@@ -947,8 +1368,12 @@ class DonorState extends ChangeNotifier {
     return DonationQuantities(
       total: donation.quantity,
       requested: requested,
-      reserved: reserved,
-      collected: collected,
+      reserved: reserved > donation.reservedQuantity
+          ? reserved
+          : donation.reservedQuantity,
+      collected: collected > donation.collectedQuantity
+          ? collected
+          : donation.collectedQuantity,
       availableToNgos: donation.isEligible ? remainingQuantity(donation) : 0,
       // A listing marked Collected/Delivered with no collected
       // allocation at all (older data with no pickup request) was
@@ -1057,17 +1482,51 @@ class DonorState extends ChangeNotifier {
       return;
     }
     final next = computedDonationStatus(d);
-    if (next == null || next == d.status) return;
+    if (next == null) return;
+    // Phase 6 counters, recomputed from allocations so the local
+    // model matches what the pickup batch persists even when the
+    // status itself does not move.
+    final allocated = _localAllocatedQuantity(d);
+    var reserved = 0.0;
+    var collected = 0.0;
+    for (final r in requestRepository.getByDonation(d.id)) {
+      if (!r.isActiveApproved && !r.isRefusedAtCollection) continue;
+      if (isAllocationCollected(r, d)) {
+        collected += r.collectedQuantity ?? 0;
+      } else {
+        reserved += r.requestedQuantity;
+      }
+    }
+    final remaining = d.quantity - allocated;
+    DonationModel withCounters(DonationModel x) => x.copyWith(
+      allocatedQuantity: allocated,
+      reservedQuantity: reserved,
+      collectedQuantity: collected,
+      remainingQuantity: remaining < 0 ? 0 : remaining,
+    );
+    if (next == d.status) {
+      if (d.allocatedQuantity != allocated ||
+          d.reservedQuantity != reserved ||
+          d.collectedQuantity != collected ||
+          d.remainingQuantity != (remaining < 0 ? 0 : remaining)) {
+        donationRepository.update(
+          withCounters(d).copyWith(updatedAt: DateTime.now()),
+        );
+      }
+      return;
+    }
     if (next == DonationStatus.cancelled) {
       // Every allocation was refused at collection and nothing else is
       // possible: the listing closes with the reason recorded.
       _setDonationStatus(
         d,
         next,
-        (x) => x.copyWith(cancellationReason: 'Not accepted at collection.'),
+        (x) =>
+            withCounters(x)
+                .copyWith(cancellationReason: 'Not accepted at collection.'),
       );
     } else {
-      _setDonationStatus(d, next);
+      _setDonationStatus(d, next, withCounters);
     }
   }
 
@@ -1124,7 +1583,10 @@ class DonorState extends ChangeNotifier {
   /// Runs on app start and resume and before every state operation; in
   /// the Firebase phase this is the scheduled `expireDonations` function.
   /// Returns how many listings were expired.
-  int processExpiry({DateTime? now}) {
+  int processExpiry({DateTime? now}) =>
+      _withPickupSync(() => _processExpiryImpl(now: now));
+
+  int _processExpiryImpl({DateTime? now}) {
     final count = _expireDue(now: now);
     if (count > 0) notifyListeners();
     return count;
@@ -1340,6 +1802,40 @@ class DonorState extends ChangeNotifier {
     String notes = '',
     List<LocalAttachment> photos = const <LocalAttachment>[],
     bool publish = true,
+  }) => _withPickupSync(
+    () => _createDonationImpl(
+      foodName: foodName,
+      category: category,
+      quantity: quantity,
+      unit: unit,
+      safeUseDeadline: safeUseDeadline,
+      pickupStart: pickupStart,
+      pickupEnd: pickupEnd,
+      pickupArea: pickupArea,
+      divisible: divisible,
+      foodInfo: foodInfo,
+      declarationAccepted: declarationAccepted,
+      notes: notes,
+      photos: photos,
+      publish: publish,
+    ),
+  );
+
+  DonationModel _createDonationImpl({
+    required String foodName,
+    required String category,
+    required double quantity,
+    required String unit,
+    required DateTime safeUseDeadline,
+    required DateTime pickupStart,
+    required DateTime pickupEnd,
+    required String pickupArea,
+    required bool divisible,
+    required FoodInfo foodInfo,
+    required bool declarationAccepted,
+    String notes = '',
+    List<LocalAttachment> photos = const <LocalAttachment>[],
+    bool publish = true,
   }) {
     _requireNotSuspended();
     final donor = currentDonor;
@@ -1385,6 +1881,7 @@ class DonorState extends ChangeNotifier {
       foodInfo: foodInfo.trimmed(),
       declarationAccepted: declarationAccepted,
       photos: List<LocalAttachment>.unmodifiable(photos),
+      remainingQuantity: quantity,
     );
     donationRepository.create(donation);
     _persistDonation(
@@ -1418,7 +1915,10 @@ class DonorState extends ChangeNotifier {
   /// Publishes a draft (SRS §6.3 Draft → Available). The listing is
   /// validated again, because its pickup window may have passed since
   /// the draft was saved (BR-01).
-  DonationModel publishDonation(String donationId) {
+  DonationModel publishDonation(String donationId) =>
+      _withPickupSync(() => _publishDonationImpl(donationId));
+
+  DonationModel _publishDonationImpl(String donationId) {
     final draft = _requireOwnedDonation(donationId, 'publish');
     if (draft.status != DonationStatus.draft) {
       throw StateError('Only a draft can be published.');
@@ -1476,6 +1976,40 @@ class DonorState extends ChangeNotifier {
   /// [divisible], [foodInfo] and [declarationAccepted] keep their
   /// current values when omitted.
   DonationModel updateDonation(
+    DonationModel existing, {
+    required String foodName,
+    required String category,
+    required double quantity,
+    required String unit,
+    required DateTime safeUseDeadline,
+    required DateTime pickupStart,
+    required DateTime pickupEnd,
+    required String pickupArea,
+    String notes = '',
+    bool? divisible,
+    FoodInfo? foodInfo,
+    bool? declarationAccepted,
+    List<LocalAttachment>? photos,
+  }) => _withPickupSync(
+    () => _updateDonationImpl(
+      existing,
+      foodName: foodName,
+      category: category,
+      quantity: quantity,
+      unit: unit,
+      safeUseDeadline: safeUseDeadline,
+      pickupStart: pickupStart,
+      pickupEnd: pickupEnd,
+      pickupArea: pickupArea,
+      notes: notes,
+      divisible: divisible,
+      foodInfo: foodInfo,
+      declarationAccepted: declarationAccepted,
+      photos: photos,
+    ),
+  );
+
+  DonationModel _updateDonationImpl(
     DonationModel existing, {
     required String foodName,
     required String category,
@@ -1548,6 +2082,9 @@ class DonorState extends ChangeNotifier {
       photos: photos == null
           ? null
           : List<LocalAttachment>.unmodifiable(photos),
+      remainingQuantity: quantity - current.allocatedQuantity < 0
+          ? 0
+          : quantity - current.allocatedQuantity,
     );
     donationRepository.update(updated);
     _persistDonation(
@@ -1588,7 +2125,10 @@ class DonorState extends ChangeNotifier {
 
   /// Cancels a listing with a reason (SRS FR-15, BR-13). Pending requests
   /// are cancelled with the same reason and their NGOs are notified.
-  void cancelDonation(String donationId, {required String reason}) {
+  void cancelDonation(String donationId, {required String reason}) =>
+      _withPickupSync(() => _cancelDonationImpl(donationId, reason: reason));
+
+  void _cancelDonationImpl(String donationId, {required String reason}) {
     final donation = _requireOwnedDonation(donationId, 'cancel');
     if (!donation.status.isEditable) {
       throw StateError(
@@ -1607,13 +2147,18 @@ class DonorState extends ChangeNotifier {
       DonationStatus.cancelled,
       (d) => d.copyWith(cancellationReason: why),
     );
-    _persistDonation(
-      (store) => store.cancelDonation(
-        donation.id,
-        actorUid: donation.donorId,
-        reason: why,
-      ),
-    );
+    // With a pickup store, the atomic pickup batch writes the
+    // donation workflow fields together with the pending-request
+    // closures; a separate donation-store cancel would race it.
+    if (requestStore == null) {
+      _persistDonation(
+        (store) => store.cancelDonation(
+          donation.id,
+          actorUid: donation.donorId,
+          reason: why,
+        ),
+      );
+    }
     // Pending requests for a cancelled donation are cancelled too,
     // so their status stays consistent with the donation (FR-38).
     for (final request in requestsFor(donationId)) {
@@ -1684,7 +2229,16 @@ class DonorState extends ChangeNotifier {
   /// approvals while their total fits the quantity (FR-36, BR-06). The
   /// checks and the update run in one synchronous step, so two approvals
   /// can never over-reserve (FR-35, BR-08 — server transaction later).
-  void approveRequest(String requestId) {
+  void approveRequest(String requestId) => _withPickupSync(
+    () => _approveRequestImpl(requestId),
+    // Approval-time recheck snapshot when the NGO is known locally;
+    // otherwise the repository/rules trusted-document check (and
+    // Functions after deployment) is authoritative.
+    requester: () =>
+        userById(requestRepository.getById(requestId)?.ngoId ?? ''),
+  );
+
+  void _approveRequestImpl(String requestId) {
     _requireNotSuspended();
     _expireDue();
     final request = requestRepository.getById(requestId);
@@ -1784,7 +2338,10 @@ class DonorState extends ChangeNotifier {
 
   /// Rejects a pending request (SRS FR-17). [reason] is optional ("where
   /// appropriate") and is shared with the NGO.
-  void rejectRequest(String requestId, {String reason = ''}) {
+  void rejectRequest(String requestId, {String reason = ''}) =>
+      _withPickupSync(() => _rejectRequestImpl(requestId, reason: reason));
+
+  void _rejectRequestImpl(String requestId, {String reason = ''}) {
     _requireNotSuspended();
     _expireDue();
     final request = requestRepository.getById(requestId);
@@ -1909,6 +2466,18 @@ class DonorState extends ChangeNotifier {
     String requestId, {
     required DateTime pickupTime,
     required String instructions,
+  }) => _withPickupSync(
+    () => _confirmPickupImpl(
+      requestId,
+      pickupTime: pickupTime,
+      instructions: instructions,
+    ),
+  );
+
+  PickupRequestModel _confirmPickupImpl(
+    String requestId, {
+    required DateTime pickupTime,
+    required String instructions,
   }) {
     _expireDue();
     final loaded = _requireOwnApproved(requestId, 'manage');
@@ -1995,7 +2564,12 @@ class DonorState extends ChangeNotifier {
   /// same step, so its quantity returns to the donation (FR-35). Decision
   /// DEC-04: allowed until the scheduled pickup time (see
   /// [canCancelApprovedPickup]).
-  void cancelApprovedPickup(String requestId, {required String reason}) {
+  void cancelApprovedPickup(String requestId, {required String reason}) =>
+      _withPickupSync(
+        () => _cancelApprovedPickupImpl(requestId, reason: reason),
+      );
+
+  void _cancelApprovedPickupImpl(String requestId, {required String reason}) {
     _expireDue();
     final request = requestRepository.getById(requestId);
     if (request == null) {
@@ -2077,6 +2651,14 @@ class DonorState extends ChangeNotifier {
     String requestId, {
     required DateTime newTime,
     String reason = '',
+  }) => _withPickupSync(
+    () => _proposeRescheduleImpl(requestId, newTime: newTime, reason: reason),
+  );
+
+  PickupRequestModel _proposeRescheduleImpl(
+    String requestId, {
+    required DateTime newTime,
+    String reason = '',
   }) {
     _expireDue();
     final request = requestRepository.getById(requestId);
@@ -2138,6 +2720,14 @@ class DonorState extends ChangeNotifier {
   /// The other participant accepts or declines an open proposal (SRS
   /// FR-47). Accepting makes it the confirmed pickup time.
   PickupRequestModel respondToReschedule(
+    String requestId, {
+    required bool accept,
+    String reason = '',
+  }) => _withPickupSync(
+    () => _respondToRescheduleImpl(requestId, accept: accept, reason: reason),
+  );
+
+  PickupRequestModel _respondToRescheduleImpl(
     String requestId, {
     required bool accept,
     String reason = '',
@@ -2227,7 +2817,10 @@ class DonorState extends ChangeNotifier {
   /// for either participant after the confirmed time has passed. The
   /// report is neutral (§6.4): it does not close the allocation or blame
   /// anyone; the participants then reschedule or cancel with a reason.
-  PickupRequestModel reportNoShow(String requestId, {String notes = ''}) {
+  PickupRequestModel reportNoShow(String requestId, {String notes = ''}) =>
+      _withPickupSync(() => _reportNoShowImpl(requestId, notes: notes));
+
+  PickupRequestModel _reportNoShowImpl(String requestId, {String notes = ''}) {
     _expireDue();
     final request = requestRepository.getById(requestId);
     if (request == null) {
@@ -2525,6 +3118,20 @@ class DonorState extends ChangeNotifier {
     double? quantity,
     DateTime? proposedPickupTime,
     String message = '',
+  }) => _withPickupSync(
+    () => _requestPickupImpl(
+      donationId,
+      quantity: quantity,
+      proposedPickupTime: proposedPickupTime,
+      message: message,
+    ),
+  );
+
+  PickupRequestModel _requestPickupImpl(
+    String donationId, {
+    double? quantity,
+    DateTime? proposedPickupTime,
+    String message = '',
   }) {
     final ngo = _requireNgo();
     // BR-04 / FR-24: only verified, active NGOs with a verified email
@@ -2586,6 +3193,7 @@ class DonorState extends ChangeNotifier {
     final request = PickupRequestModel(
       id: _nextId('req'),
       donationId: donation.id,
+      donorId: donation.donorId,
       donationName: donation.foodName,
       ngoId: ngo.id,
       ngoName: ngo.name,
@@ -2661,7 +3269,12 @@ class DonorState extends ChangeNotifier {
   /// NGO cancels its own pending request with a reason (SRS FR-32,
   /// BR-13). A Requested donation with no other pending request returns
   /// to Available.
-  void cancelPickupRequest(String requestId, {String reason = ''}) {
+  void cancelPickupRequest(String requestId, {String reason = ''}) =>
+      _withPickupSync(
+        () => _cancelPickupRequestImpl(requestId, reason: reason),
+      );
+
+  void _cancelPickupRequestImpl(String requestId, {String reason = ''}) {
     final ngo = _requireNgo();
     final request = _requireOwnRequest(ngo, requestId);
     if (request.status != PickupRequestStatus.pending) {
@@ -2717,6 +3330,13 @@ class DonorState extends ChangeNotifier {
   /// required. The NGO then records the collected quantity without the
   /// code. Allowed once, for a scheduled pickup.
   PickupRequestModel confirmHandoverWithoutCode(
+    String requestId, {
+    required String reason,
+  }) => _withPickupSync(
+    () => _confirmHandoverWithoutCodeImpl(requestId, reason: reason),
+  );
+
+  PickupRequestModel _confirmHandoverWithoutCodeImpl(
     String requestId, {
     required String reason,
   }) {
@@ -2780,6 +3400,23 @@ class DonorState extends ChangeNotifier {
   /// must be between 0 and it. Food past its safe-use deadline must not be
   /// collected. Collection can be recorded once only.
   void markRequestCollected(
+    String requestId, {
+    double? actualQuantity,
+    DateTime? collectedAt,
+    String? pickupCode,
+  }) => _withPickupSync(
+    () => _markRequestCollectedImpl(
+      requestId,
+      actualQuantity: actualQuantity,
+      collectedAt: collectedAt,
+      pickupCode: pickupCode,
+    ),
+    enteredPickupCodeByRequestId: (pickupCode ?? '').trim().isEmpty
+        ? const <String, String>{}
+        : {requestId: pickupCode!.trim()},
+  );
+
+  void _markRequestCollectedImpl(
     String requestId, {
     double? actualQuantity,
     DateTime? collectedAt,
@@ -2865,7 +3502,14 @@ class DonorState extends ChangeNotifier {
           'confirm the handover in the app.',
         );
       }
-      if (code != request.pickupCode) {
+      // Cross-device: the NGO's loaded request never carries the
+      // code (Phase 6 privacy split), so a non-empty entered code
+      // is accepted optimistically and verified by the repository
+      // + rules against the private record; a refusal reloads the
+      // persisted snapshot and surfaces [pickupSyncError].
+      final unverifiableLocally =
+          request.pickupCode.isEmpty && requestStore != null;
+      if (!unverifiableLocally && code != request.pickupCode) {
         final attempts = request.failedCodeAttempts + 1;
         _moveRequest(
           request,
@@ -2942,6 +3586,26 @@ class DonorState extends ChangeNotifier {
   /// figures are aggregate only and may not exceed the collected
   /// quantity.
   void markRequestDelivered(
+    String requestId, {
+    double? distributedQuantity,
+    double? remainingQuantity,
+    DistributionException? exception,
+    int? beneficiaryCount,
+    DateTime? distributedAt,
+    String note = '',
+  }) => _withPickupSync(
+    () => _markRequestDeliveredImpl(
+      requestId,
+      distributedQuantity: distributedQuantity,
+      remainingQuantity: remainingQuantity,
+      exception: exception,
+      beneficiaryCount: beneficiaryCount,
+      distributedAt: distributedAt,
+      note: note,
+    ),
+  );
+
+  void _markRequestDeliveredImpl(
     String requestId, {
     double? distributedQuantity,
     double? remainingQuantity,
@@ -3252,7 +3916,10 @@ class DonorState extends ChangeNotifier {
   /// cannot be removed; cancelled and already-removed listings are
   /// rejected with their own messages. Pending requests for the
   /// donation are cancelled and the NGOs notified.
-  void removeDonation(String donationId, {String reason = ''}) {
+  void removeDonation(String donationId, {String reason = ''}) =>
+      _withPickupSync(() => _removeDonationImpl(donationId, reason: reason));
+
+  void _removeDonationImpl(String donationId, {String reason = ''}) {
     _requireAdmin();
     _requireNotSuspended();
     final donation = donationRepository.getById(donationId);

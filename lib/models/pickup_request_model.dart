@@ -130,6 +130,7 @@ class PickupRequestModel {
   const PickupRequestModel({
     required this.id,
     required this.donationId,
+    this.donorId = '',
     required this.donationName,
     required this.ngoId,
     required this.ngoName,
@@ -163,6 +164,12 @@ class PickupRequestModel {
 
   final String id;
   final String donationId;
+
+  /// UID of the donor who owns the donation (Phase 6: persisted as
+  /// `donorUid` on the request document so donor-scoped queries and
+  /// rules do not need a join). Empty only on records created before
+  /// Phase 6; the repository fills it from the donation on write/load.
+  final String donorId;
   final String donationName;
   final String ngoId;
   final String ngoName;
@@ -265,6 +272,7 @@ class PickupRequestModel {
   PickupRequestModel copyWith({
     String? id,
     String? donationId,
+    String? donorId,
     String? donationName,
     String? ngoId,
     String? ngoName,
@@ -300,6 +308,7 @@ class PickupRequestModel {
     return PickupRequestModel(
       id: id ?? this.id,
       donationId: donationId ?? this.donationId,
+      donorId: donorId ?? this.donorId,
       donationName: donationName ?? this.donationName,
       ngoId: ngoId ?? this.ngoId,
       ngoName: ngoName ?? this.ngoName,
@@ -342,6 +351,7 @@ class PickupRequestModel {
     return {
       'id': id,
       'donationId': donationId,
+      'donorId': donorId,
       'donationName': donationName,
       'ngoId': ngoId,
       'ngoName': ngoName,
@@ -359,13 +369,49 @@ class PickupRequestModel {
       'deliveredAt': deliveredAt?.millisecondsSinceEpoch,
       'distributedQuantity': distributedQuantity,
       'beneficiaryCount': beneficiaryCount,
+      'distributionNote': distributionNote,
+      'rescheduleProposal': rescheduleProposal == null
+          ? null
+          : {
+              'proposedTime':
+                  rescheduleProposal!.proposedTime.millisecondsSinceEpoch,
+              'proposedByRole': rescheduleProposal!.proposedByRole,
+              'proposedById': rescheduleProposal!.proposedById,
+              'proposedByName': rescheduleProposal!.proposedByName,
+              'createdAt': rescheduleProposal!.createdAt.millisecondsSinceEpoch,
+              'reason': rescheduleProposal!.reason,
+            },
+      'noShowReport': noShowReport == null
+          ? null
+          : {
+              'reportedByRole': noShowReport!.reportedByRole,
+              'reportedById': noShowReport!.reportedById,
+              'reportedAt': noShowReport!.reportedAt.millisecondsSinceEpoch,
+              'notes': noShowReport!.notes,
+            },
       'expiredAt': expiredAt?.millisecondsSinceEpoch,
       'collectionRejectionReason': collectionRejection?.reason.name,
+      'collectionRejection': collectionRejection == null
+          ? null
+          : {
+              'reason': collectionRejection!.reason.name,
+              'recordedAt':
+                  collectionRejection!.recordedAt.millisecondsSinceEpoch,
+              'note': collectionRejection!.note,
+            },
       'remainingAfterDistribution': remainingAfterDistribution,
       'distributionException': distributionException?.name,
       'statusBeforeDispute': statusBeforeDispute?.name,
       'handoverMethod': handover?.method.name,
       'handoverAt': handover?.confirmedAt.millisecondsSinceEpoch,
+      'handover': handover == null
+          ? null
+          : {
+              'method': handover!.method.name,
+              'confirmedAt': handover!.confirmedAt.millisecondsSinceEpoch,
+              'confirmedById': handover!.confirmedById,
+              'reason': handover!.reason,
+            },
       // pickupCode and pickupInstructions are private (BR-15, FR-44):
       // they belong in a restricted document in the Firebase phase, not
       // in the public request map.
@@ -384,11 +430,29 @@ class PickupRequestModel {
       return DateTime.now();
     }
 
+    DateTime? readOptionalDate(Object? value) {
+      if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+      if (value is String) return DateTime.tryParse(value);
+      return null;
+    }
+
+    Map<String, dynamic>? readMap(Object? value) =>
+        value is Map ? Map<String, dynamic>.from(value) : null;
+
+    final proposalMap = readMap(map['rescheduleProposal']);
+    final noShowMap = readMap(map['noShowReport']);
+    final rejectionMap = readMap(map['collectionRejection']);
+    final handoverMap = readMap(map['handover']);
+    final rejectionReason =
+        rejectionMap?['reason'] ?? map['collectionRejectionReason'];
+    final handoverMethod = handoverMap?['method'] ?? map['handoverMethod'];
+
     return PickupRequestModel(
       id: map['id'] as String? ?? '',
       donationId: map['donationId'] as String? ?? '',
+      donorId: map['donorId'] as String? ?? map['donorUid'] as String? ?? '',
       donationName: map['donationName'] as String? ?? '',
-      ngoId: map['ngoId'] as String? ?? '',
+      ngoId: map['ngoId'] as String? ?? map['ngoUid'] as String? ?? '',
       ngoName: map['ngoName'] as String? ?? '',
       ngoContact: map['ngoContact'] as String? ?? '',
       requestedQuantity: (map['requestedQuantity'] as num?)?.toDouble() ?? 0,
@@ -398,27 +462,77 @@ class PickupRequestModel {
       createdAt: readDate('createdAt'),
       message: map['message'] as String? ?? '',
       decisionReason: map['reason'] as String? ?? '',
-      confirmedPickupTime: map['confirmedPickupTime'] is int
-          ? DateTime.fromMillisecondsSinceEpoch(
-              map['confirmedPickupTime'] as int,
-            )
-          : null,
+      confirmedPickupTime: readOptionalDate(map['confirmedPickupTime']),
       pickupInstructions: map['pickupInstructions'] as String? ?? '',
       collectedQuantity: (map['collectedQuantity'] as num?)?.toDouble(),
-      collectedAt: map['collectedAt'] is int
-          ? DateTime.fromMillisecondsSinceEpoch(map['collectedAt'] as int)
-          : null,
-      deliveredAt: map['deliveredAt'] is int
-          ? DateTime.fromMillisecondsSinceEpoch(map['deliveredAt'] as int)
-          : null,
+      collectedAt: readOptionalDate(map['collectedAt']),
+      deliveredAt: readOptionalDate(map['deliveredAt']),
       distributedQuantity: (map['distributedQuantity'] as num?)?.toDouble(),
-      beneficiaryCount: map['beneficiaryCount'] as int?,
-      expiredAt: map['expiredAt'] is int
-          ? DateTime.fromMillisecondsSinceEpoch(map['expiredAt'] as int)
-          : null,
+      beneficiaryCount: (map['beneficiaryCount'] as num?)?.toInt(),
+      distributionNote: map['distributionNote'] as String? ?? '',
+      rescheduleProposal: proposalMap == null
+          ? null
+          : RescheduleProposal(
+              proposedTime:
+                  readOptionalDate(proposalMap['proposedTime']) ??
+                  DateTime.now(),
+              proposedByRole: proposalMap['proposedByRole'] as String? ?? '',
+              proposedById: proposalMap['proposedById'] as String? ?? '',
+              proposedByName: proposalMap['proposedByName'] as String? ?? '',
+              createdAt:
+                  readOptionalDate(proposalMap['createdAt']) ?? DateTime.now(),
+              reason: proposalMap['reason'] as String? ?? '',
+            ),
+      noShowReport: noShowMap == null
+          ? null
+          : NoShowReport(
+              reportedByRole: noShowMap['reportedByRole'] as String? ?? '',
+              reportedById: noShowMap['reportedById'] as String? ?? '',
+              reportedAt:
+                  readOptionalDate(noShowMap['reportedAt']) ?? DateTime.now(),
+              notes: noShowMap['notes'] as String? ?? '',
+            ),
+      expiredAt: readOptionalDate(map['expiredAt']),
+      collectionRejection: rejectionReason == null
+          ? null
+          : CollectionRejection(
+              reason: CollectionRejectionReason.values.firstWhere(
+                (r) => r.name == rejectionReason,
+                orElse: () => CollectionRejectionReason.other,
+              ),
+              recordedAt:
+                  readOptionalDate(rejectionMap?['recordedAt']) ??
+                  readOptionalDate(map['expiredAt']) ??
+                  DateTime.now(),
+              note: rejectionMap?['note'] as String? ?? '',
+            ),
+      remainingAfterDistribution: (map['remainingAfterDistribution'] as num?)
+          ?.toDouble(),
+      distributionException: map['distributionException'] == null
+          ? null
+          : DistributionException.values.firstWhere(
+              (e) => e.name == map['distributionException'],
+              orElse: () => DistributionException.other,
+            ),
       statusBeforeDispute: map['statusBeforeDispute'] == null
           ? null
           : PickupRequestStatusX.parse(map['statusBeforeDispute']),
+      pickupCode: map['pickupCode'] as String? ?? '',
+      failedCodeAttempts: (map['failedCodeAttempts'] as num?)?.toInt() ?? 0,
+      handover: handoverMethod == null
+          ? null
+          : HandoverConfirmation(
+              method: HandoverMethod.values.firstWhere(
+                (m) => m.name == handoverMethod,
+                orElse: () => HandoverMethod.donorConfirmed,
+              ),
+              confirmedAt:
+                  readOptionalDate(handoverMap?['confirmedAt']) ??
+                  readOptionalDate(map['handoverAt']) ??
+                  DateTime.now(),
+              confirmedById: handoverMap?['confirmedById'] as String? ?? '',
+              reason: handoverMap?['reason'] as String? ?? '',
+            ),
     );
   }
 

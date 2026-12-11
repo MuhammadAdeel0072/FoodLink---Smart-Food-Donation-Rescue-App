@@ -69,10 +69,28 @@ class FirestoreDonationRepository implements DonationStore {
     }
     await ref.set({
       ..._toDocument(donation),
+      // Phase 6 workflow counters/moderation start clean.
+      'allocatedQuantity': 0,
+      'reservedQuantity': 0,
+      'collectedQuantity': 0,
+      'remainingQuantity': donation.quantity,
+      'expiredAt': null,
+      'moderationReason': '',
+      'statusBeforeReview': null,
+      'cancelledByAdmin': false,
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
-    return donation;
+    return donation.copyWith(
+      allocatedQuantity: 0,
+      reservedQuantity: 0,
+      collectedQuantity: 0,
+      remainingQuantity: donation.quantity,
+      clearExpiredAt: true,
+      moderationReason: '',
+      clearStatusBeforeReview: true,
+      cancelledByAdmin: false,
+    );
   }
 
   @override
@@ -94,13 +112,40 @@ class FirestoreDonationRepository implements DonationStore {
         '${existing.status.label} to ${donation.status.label}.',
       );
     }
+    // Phase 6: workflow counters and moderation state are preserved
+    // from the stored document, never overwritten with model
+    // defaults. Remaining is recomputed from the (possibly edited)
+    // total minus what is already allocated.
+    if (donation.quantity < existing.allocatedQuantity) {
+      throw StateError(
+        'The quantity cannot be less than the quantity already '
+        'allocated to pickup requests.',
+      );
+    }
+    final remaining = donation.quantity - existing.allocatedQuantity;
+    final preserved = donation.copyWith(
+      allocatedQuantity: existing.allocatedQuantity,
+      reservedQuantity: existing.reservedQuantity,
+      collectedQuantity: existing.collectedQuantity,
+      remainingQuantity: remaining < 0 ? 0 : remaining,
+      expiredAt: existing.expiredAt,
+      clearExpiredAt: existing.expiredAt == null,
+      moderationReason: existing.moderationReason,
+      statusBeforeReview: existing.statusBeforeReview,
+      clearStatusBeforeReview: existing.statusBeforeReview == null,
+      cancelledByAdmin: existing.cancelledByAdmin,
+    );
     await ref.update({
       ..._toDocument(donation),
+      'allocatedQuantity': preserved.allocatedQuantity,
+      'reservedQuantity': preserved.reservedQuantity,
+      'collectedQuantity': preserved.collectedQuantity,
+      'remainingQuantity': preserved.remainingQuantity,
       // createdAt is immutable and moderation fields are not the
       // owner's to write; neither is in the update map.
       'updatedAt': FieldValue.serverTimestamp(),
     });
-    return donation;
+    return preserved;
   }
 
   @override
@@ -230,64 +275,81 @@ class FirestoreDonationRepository implements DonationStore {
     };
   }
 
-  DonationModel _fromDocument(String id, Map<String, dynamic> data) {
-    DateTime readDate(String key) {
-      final value = data[key];
-      if (value is Timestamp) return value.toDate();
-      if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
-      if (value is String) return DateTime.tryParse(value) ?? DateTime.now();
-      return DateTime.now();
-    }
+  DonationModel _fromDocument(String id, Map<String, dynamic> data) =>
+      donationModelFromFirestoreDocument(id, data);
+}
 
-    DateTime? readOptionalDate(String key) {
-      final value = data[key];
-      if (value is Timestamp) return value.toDate();
-      if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
-      return null;
-    }
-
-    final prepared = readOptionalDate('preparedOrPackedAt');
-    final foodType = data['foodType'] as String? ?? '';
-    final storage = data['storageMethod'] as String? ?? '';
-    final packaging = data['packagingCondition'] as String? ?? '';
-    return DonationModel(
-      id: id,
-      donorId: data['donorUid'] as String? ?? '',
-      donorName: data['donorName'] as String? ?? '',
-      foodName: data['foodName'] as String? ?? '',
-      category: data['category'] as String? ?? 'Other',
-      quantity: (data['totalQuantity'] as num?)?.toDouble() ?? 0,
-      unit: data['unit'] as String? ?? 'portions',
-      safeUseDeadline: readDate('safeUseDeadline'),
-      pickupStart: readDate('pickupStart'),
-      pickupEnd: readDate('pickupEnd'),
-      pickupArea: data['generalArea'] as String? ?? '',
-      notes: data['description'] as String? ?? '',
-      status: DonationStatusX.parse(data['status']),
-      createdAt: readDate('createdAt'),
-      updatedAt: readDate('updatedAt'),
-      divisible: data['divisible'] as bool? ?? false,
-      foodInfo: (foodType.isEmpty && storage.isEmpty && packaging.isEmpty)
-          ? null
-          : FoodInfo(
-              foodTypeState: foodType,
-              storageMethod: storage,
-              packagingCondition: packaging,
-              preparedOrPackedAt: prepared,
-              ingredients: data['ingredients'] as String? ?? '',
-              allergens: data['allergens'] as String? ?? '',
-            ),
-      declarationAccepted: data['declarationAccepted'] as bool? ?? false,
-      cancellationReason: data['cancellationReason'] as String? ?? '',
-      imageRefs: [
-        for (final r in (data['imageRefs'] as List? ?? const [])) '$r',
-      ],
-      expiredAt: readOptionalDate('expiredAt'),
-      moderationReason: data['moderationReason'] as String? ?? '',
-      statusBeforeReview: data['statusBeforeReview'] == null
-          ? null
-          : DonationStatusX.parse(data['statusBeforeReview']),
-      cancelledByAdmin: data['cancelledByAdmin'] as bool? ?? false,
-    );
+/// Parses a `donations/{id}` document (Phase 5 fields plus the
+/// Phase 6 workflow counters, moderation and expiry fields).
+/// Shared with the Phase 6 pickup-request repository, which reads
+/// donation documents inside its transactions. A document written
+/// before the counters existed reads as allocated/reserved/collected
+/// 0 with the full quantity remaining.
+DonationModel donationModelFromFirestoreDocument(
+  String id,
+  Map<String, dynamic> data,
+) {
+  DateTime readDate(String key) {
+    final value = data[key];
+    if (value is Timestamp) return value.toDate();
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) return DateTime.tryParse(value) ?? DateTime.now();
+    return DateTime.now();
   }
+
+  DateTime? readOptionalDate(String key) {
+    final value = data[key];
+    if (value is Timestamp) return value.toDate();
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    return null;
+  }
+
+  final prepared = readOptionalDate('preparedOrPackedAt');
+  final foodType = data['foodType'] as String? ?? '';
+  final storage = data['storageMethod'] as String? ?? '';
+  final packaging = data['packagingCondition'] as String? ?? '';
+  return DonationModel(
+    id: id,
+    donorId: data['donorUid'] as String? ?? '',
+    donorName: data['donorName'] as String? ?? '',
+    foodName: data['foodName'] as String? ?? '',
+    category: data['category'] as String? ?? 'Other',
+    quantity: (data['totalQuantity'] as num?)?.toDouble() ?? 0,
+    unit: data['unit'] as String? ?? 'portions',
+    safeUseDeadline: readDate('safeUseDeadline'),
+    pickupStart: readDate('pickupStart'),
+    pickupEnd: readDate('pickupEnd'),
+    pickupArea: data['generalArea'] as String? ?? '',
+    notes: data['description'] as String? ?? '',
+    status: DonationStatusX.parse(data['status']),
+    createdAt: readDate('createdAt'),
+    updatedAt: readDate('updatedAt'),
+    divisible: data['divisible'] as bool? ?? false,
+    foodInfo: (foodType.isEmpty && storage.isEmpty && packaging.isEmpty)
+        ? null
+        : FoodInfo(
+            foodTypeState: foodType,
+            storageMethod: storage,
+            packagingCondition: packaging,
+            preparedOrPackedAt: prepared,
+            ingredients: data['ingredients'] as String? ?? '',
+            allergens: data['allergens'] as String? ?? '',
+          ),
+    declarationAccepted: data['declarationAccepted'] as bool? ?? false,
+    cancellationReason: data['cancellationReason'] as String? ?? '',
+    imageRefs: [for (final r in (data['imageRefs'] as List? ?? const [])) '$r'],
+    expiredAt: readOptionalDate('expiredAt'),
+    moderationReason: data['moderationReason'] as String? ?? '',
+    statusBeforeReview: data['statusBeforeReview'] == null
+        ? null
+        : DonationStatusX.parse(data['statusBeforeReview']),
+    cancelledByAdmin: data['cancelledByAdmin'] as bool? ?? false,
+    allocatedQuantity: (data['allocatedQuantity'] as num?)?.toDouble() ?? 0,
+    reservedQuantity: (data['reservedQuantity'] as num?)?.toDouble() ?? 0,
+    collectedQuantity: (data['collectedQuantity'] as num?)?.toDouble() ?? 0,
+    remainingQuantity:
+        (data['remainingQuantity'] as num?)?.toDouble() ??
+        (((data['totalQuantity'] as num?)?.toDouble() ?? 0) -
+            ((data['allocatedQuantity'] as num?)?.toDouble() ?? 0)),
+  );
 }

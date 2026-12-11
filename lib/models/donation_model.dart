@@ -191,6 +191,10 @@ class DonationModel {
     this.moderationReason = '',
     this.statusBeforeReview,
     this.cancelledByAdmin = false,
+    this.allocatedQuantity = 0,
+    this.reservedQuantity = 0,
+    this.collectedQuantity = 0,
+    this.remainingQuantity,
   });
 
   final String id;
@@ -258,6 +262,19 @@ class DonationModel {
   /// action (hide or remove).
   final String moderationReason;
 
+  /// Phase 6 workflow counters persisted on the donation document.
+  /// [allocatedQuantity] is quantity committed to active allocations
+  /// plus allocations refused at collection (the full lot for a
+  /// non-divisible donation once allocated); [reservedQuantity] is
+  /// quantity in uncollected active allocations; [collectedQuantity]
+  /// is the recorded collected sum. [remainingQuantity] is
+  /// `quantity - allocatedQuantity`; it is nullable so records that
+  /// predate the counters can be told apart from a genuine zero.
+  final double allocatedQuantity;
+  final double reservedQuantity;
+  final double collectedQuantity;
+  final double? remainingQuantity;
+
   /// Expired (SRS §6.3), or past the safe-use deadline while still open
   /// and waiting for the expiry check (FR-48, BR-14).
   bool get isExpired {
@@ -295,10 +312,16 @@ class DonationModel {
     List<LocalAttachment>? photos,
     List<String>? imageRefs,
     DateTime? expiredAt,
+    bool clearExpiredAt = false,
     String? moderationReason,
     DonationStatus? statusBeforeReview,
     bool clearStatusBeforeReview = false,
     bool? cancelledByAdmin,
+    double? allocatedQuantity,
+    double? reservedQuantity,
+    double? collectedQuantity,
+    double? remainingQuantity,
+    bool clearRemainingQuantity = false,
   }) {
     return DonationModel(
       id: id ?? this.id,
@@ -322,12 +345,18 @@ class DonationModel {
       cancellationReason: cancellationReason ?? this.cancellationReason,
       photos: photos ?? this.photos,
       imageRefs: imageRefs ?? this.imageRefs,
-      expiredAt: expiredAt ?? this.expiredAt,
+      expiredAt: clearExpiredAt ? null : (expiredAt ?? this.expiredAt),
       moderationReason: moderationReason ?? this.moderationReason,
       statusBeforeReview: clearStatusBeforeReview
           ? null
           : (statusBeforeReview ?? this.statusBeforeReview),
       cancelledByAdmin: cancelledByAdmin ?? this.cancelledByAdmin,
+      allocatedQuantity: allocatedQuantity ?? this.allocatedQuantity,
+      reservedQuantity: reservedQuantity ?? this.reservedQuantity,
+      collectedQuantity: collectedQuantity ?? this.collectedQuantity,
+      remainingQuantity: clearRemainingQuantity
+          ? null
+          : (remainingQuantity ?? this.remainingQuantity),
     );
   }
 
@@ -359,6 +388,10 @@ class DonationModel {
       'moderationReason': moderationReason,
       'statusBeforeReview': statusBeforeReview?.name,
       'cancelledByAdmin': cancelledByAdmin,
+      'allocatedQuantity': allocatedQuantity,
+      'reservedQuantity': reservedQuantity,
+      'collectedQuantity': collectedQuantity,
+      'remainingQuantity': remainingQuantity,
     };
   }
 
@@ -415,6 +448,10 @@ class DonationModel {
           : DonationStatusX.parse(map['statusBeforeReview']),
       cancelledByAdmin:
           map['cancelledByAdmin'] as bool? ?? map['status'] == 'removed',
+      allocatedQuantity: (map['allocatedQuantity'] as num?)?.toDouble() ?? 0,
+      reservedQuantity: (map['reservedQuantity'] as num?)?.toDouble() ?? 0,
+      collectedQuantity: (map['collectedQuantity'] as num?)?.toDouble() ?? 0,
+      remainingQuantity: (map['remainingQuantity'] as num?)?.toDouble(),
     );
   }
 }

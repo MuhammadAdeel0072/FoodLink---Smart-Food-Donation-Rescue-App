@@ -136,7 +136,20 @@ class InMemoryDonationRepository implements DonationRepository, DonationStore {
     if (getById(donation.id) != null) {
       throw StateError('A donation with this ID already exists.');
     }
-    return create(donation);
+    // Phase 6: workflow counters start at zero with the full
+    // quantity remaining, whatever the caller put on the model.
+    return create(
+      donation.copyWith(
+        allocatedQuantity: 0,
+        reservedQuantity: 0,
+        collectedQuantity: 0,
+        remainingQuantity: donation.quantity,
+        clearExpiredAt: true,
+        moderationReason: '',
+        clearStatusBeforeReview: true,
+        cancelledByAdmin: false,
+      ),
+    );
   }
 
   @override
@@ -155,7 +168,24 @@ class InMemoryDonationRepository implements DonationRepository, DonationStore {
         '${existing.status.label} to ${donation.status.label}.',
       );
     }
-    return update(donation);
+    // Phase 6: an owner edit never overwrites workflow counters or
+    // moderation state with model defaults. Remaining is recomputed
+    // from the (possibly edited) total minus what is allocated.
+    final remaining = donation.quantity - existing.allocatedQuantity;
+    return update(
+      donation.copyWith(
+        allocatedQuantity: existing.allocatedQuantity,
+        reservedQuantity: existing.reservedQuantity,
+        collectedQuantity: existing.collectedQuantity,
+        remainingQuantity: remaining < 0 ? 0 : remaining,
+        expiredAt: existing.expiredAt,
+        clearExpiredAt: existing.expiredAt == null,
+        moderationReason: existing.moderationReason,
+        statusBeforeReview: existing.statusBeforeReview,
+        clearStatusBeforeReview: existing.statusBeforeReview == null,
+        cancelledByAdmin: existing.cancelledByAdmin,
+      ),
+    );
   }
 
   @override

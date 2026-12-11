@@ -128,6 +128,20 @@ extension AdminWorkflow on DonorState {
     String donationId = '',
     String requestId = '',
   }) {
+    // Phase 6: with a durable store, administrators are addressed
+    // by role (recipientUid null, recipientRole Admin) because a
+    // donor/NGO client does not know admin UIDs.
+    if (requestStore != null) {
+      _notify(
+        recipientId: 'role:Admin',
+        type: type,
+        title: title,
+        body: body,
+        donationId: donationId,
+        requestId: requestId,
+      );
+      return;
+    }
     for (final admin in auth.users.where(
       (u) => u.role == 'Admin' && u.status == AccountStatus.active,
     )) {
@@ -283,7 +297,10 @@ extension AdminWorkflow on DonorState {
   /// Temporarily hides a listing from NGOs while it is reviewed. Pending
   /// requests stay pending (they hold no quantity, BR-09) but cannot be
   /// approved until the hold is lifted. Approved pickups are unaffected.
-  void hideDonation(String donationId, {required String reason}) {
+  void hideDonation(String donationId, {required String reason}) =>
+      _withPickupSync(() => _hideDonationImpl(donationId, reason: reason));
+
+  void _hideDonationImpl(String donationId, {required String reason}) {
     _requireAdmin();
     _requireNotSuspended();
     final donation = donationRepository.getById(donationId);
@@ -329,7 +346,10 @@ extension AdminWorkflow on DonorState {
   }
 
   /// Lifts a moderation hold; the listing returns to its real state.
-  void restoreDonation(String donationId, {required String reason}) {
+  void restoreDonation(String donationId, {required String reason}) =>
+      _withPickupSync(() => _restoreDonationImpl(donationId, reason: reason));
+
+  void _restoreDonationImpl(String donationId, {required String reason}) {
     _requireAdmin();
     _requireNotSuspended();
     final donation = donationRepository.getById(donationId);
@@ -628,6 +648,18 @@ extension AdminWorkflow on DonorState {
     String issueId, {
     required String resolution,
     bool cancelPickup = false,
+  }) => _withPickupSync(
+    () => _resolveIssueImpl(
+      issueId,
+      resolution: resolution,
+      cancelPickup: cancelPickup,
+    ),
+  );
+
+  void _resolveIssueImpl(
+    String issueId, {
+    required String resolution,
+    bool cancelPickup = false,
   }) {
     _closeIssue(
       issueId,
@@ -640,7 +672,10 @@ extension AdminWorkflow on DonorState {
 
   /// Dismisses the report with a reason (FR-61); a dispute it opened ends
   /// and the pickup continues.
-  void dismissIssue(String issueId, {required String reason}) {
+  void dismissIssue(String issueId, {required String reason}) =>
+      _withPickupSync(() => _dismissIssueImpl(issueId, reason: reason));
+
+  void _dismissIssueImpl(String issueId, {required String reason}) {
     _closeIssue(issueId, IssueStatus.dismissed, reason, 'issueDismissed');
   }
 
