@@ -1,6 +1,63 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../models/user_model.dart';
+import '../models/user_role.dart';
+
+/// The client-owned registration shell for an account whose trusted
+/// role has not been provisioned yet: the `users/{uid}` document the
+/// client wrote at registration (display name, phone, donor type)
+/// plus whether an `ngoProfiles/{uid}` shell exists.
+///
+/// This is what lets a sign-in that finds no trusted role stay in
+/// the provisioning-pending state and retry the
+/// `completeRegistration` callable with the role the user originally
+/// registered for, instead of failing closed into a dead end. The
+/// requested role is inferred, never trusted: an NGO shell means
+/// the account registered as an NGO; a non-empty donor type with
+/// no NGO shell means a Donor. An empty donor type with no NGO
+/// shell is ambiguous — an owner-provisioned Admin shell
+/// (`addUser`, DEC-06) looks exactly like that, as does an NGO
+/// registration whose NGO shell write failed — so no role is
+/// inferred and provisioning is never auto-retried for it: asking
+/// trusted logic for Donor/NGO would provision the wrong role and
+/// block the owner's Admin provisioning with `already-exists`.
+/// The inference only chooses what to *ask* trusted logic for —
+/// the Function re-validates and is the only writer of the actual
+/// role, and no dashboard or privileged read is granted on the
+/// strength of a shell.
+class ProvisioningShell {
+  const ProvisioningShell({
+    required this.uid,
+    required this.displayName,
+    required this.phone,
+    required this.email,
+    required this.donorType,
+    required this.hasNgoProfile,
+    required this.hasTrustedRole,
+  });
+
+  final String uid;
+  final String displayName;
+  final String phone;
+  final String email;
+  final String donorType;
+  final bool hasNgoProfile;
+
+  /// True when the document already carries a (possibly malformed)
+  /// role value. Such an account is NOT awaiting provisioning:
+  /// [ProfileRepository.fetchProfile] returning null for it means
+  /// the trusted document is malformed and sign-in must fail
+  /// closed, never retry registration over it.
+  final bool hasTrustedRole;
+
+  /// The role this account registered for, or null when the shell
+  /// does not establish one (see the class doc).
+  UserRole? get requestedRole {
+    if (hasNgoProfile) return UserRole.ngo;
+    if (donorType.isNotEmpty) return UserRole.donor;
+    return null;
+  }
+}
 
 /// Persistent user profiles in Cloud Firestore (Phase 4, DEC-10).
 ///
@@ -48,6 +105,13 @@ abstract class ProfileRepository {
   /// wrote): only client-owned fields are merged, trusted fields are
   /// never touched.
   Future<void> createProfile(UserModel user);
+
+  /// Reads the registration shell for [uid] (see [ProvisioningShell]),
+  /// or null when there is no `users` document or the read fails.
+  /// Used only to distinguish "registered but not yet provisioned"
+  /// (retryable provisioning-pending) from "trusted document
+  /// malformed" (fail closed) when [fetchProfile] returns null.
+  Future<ProvisioningShell?> fetchProvisioningShell(String uid);
 
   /// Writes [user]'s client-owned fields to the profile documents.
   /// Trusted fields are not part of the write — a record whose role,
@@ -111,6 +175,37 @@ class FirestoreProfileRepository implements ProfileRepository {
     } catch (_) {
       // Any read failure (network, permissions, missing project)
       // fails closed exactly like a missing document.
+      return null;
+    }
+  }
+
+  @override
+  Future<ProvisioningShell?> fetchProvisioningShell(String uid) async {
+    try {
+      final userDoc = await _firestore
+          .collection(usersCollection)
+          .doc(uid)
+          .get();
+      final userData = userDoc.data();
+      if (userData == null) return null;
+      final ngoDoc = await _firestore
+          .collection(ngoProfilesCollection)
+          .doc(uid)
+          .get();
+      final role = userData['role'];
+      return ProvisioningShell(
+        uid: uid,
+        displayName: userData['displayName'] as String? ?? '',
+        phone: userData['phone'] as String? ?? '',
+        email: userData['email'] as String? ?? '',
+        donorType: userData['donorType'] as String? ?? '',
+        hasNgoProfile: ngoDoc.exists,
+        hasTrustedRole: role is String && role.isNotEmpty,
+      );
+    } catch (_) {
+      // A failed shell read is "no shell": the caller keeps the
+      // account provisioning-pending (no dashboard, retry offered)
+      // rather than guessing.
       return null;
     }
   }

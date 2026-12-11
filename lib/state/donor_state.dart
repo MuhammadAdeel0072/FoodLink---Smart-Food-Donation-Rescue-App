@@ -115,7 +115,9 @@ class DonorState extends ChangeNotifier {
     pushService: PushNotificationService(
       client: FirebasePushMessagingClient(),
       tokenStore: FirestoreDeviceTokenStore(),
-      platform: defaultTargetPlatform.name,
+      // Rules allow lowercase only ('ios', 'macos', …);
+      // TargetPlatform names are 'iOS'/'macOS'.
+      platform: defaultTargetPlatform.name.toLowerCase(),
     ),
   );
 
@@ -319,45 +321,68 @@ class DonorState extends ChangeNotifier {
     await loadPickupData();
   }
 
-  /// Loads persisted donations into the synchronous cache: the
-  /// donor's own plus open listings (donor), open listings (NGO
-  /// browse), or everything (admin monitoring). No-op without a
-  /// store or a signed-in user.
+  /// Loads persisted donations into the synchronous cache, scoped
+  /// to exactly what `firestore.rules` lets the signed-in role
+  /// read. Rules are not filters: a query whose result set could
+  /// contain a document the caller may not read is denied whole,
+  /// so the query itself must be scoped per role —
+  ///
+  /// * Donor: only their own donations ([DonationStore.listByDonor]).
+  ///   Open listings belong to other donors and are not readable
+  ///   by a donor; querying them denied the whole load live and
+  ///   discarded even the donor's own fetched donations.
+  /// * Verified NGO: open listings ([DonationStore.listAvailable])
+  ///   for browsing.
+  /// * Unverified NGO (not submitted / pending / rejected /
+  ///   suspended verification), guest (signed out), unknown role
+  ///   and provisioning-pending accounts: no query at all. The
+  ///   rules would deny it; the graceful state is an empty browse
+  ///   list with no sync error (the verification / pending-setup
+  ///   surfaces explain why), never a failed load.
+  /// * Admin: everything ([DonationStore.listAll], monitoring).
+  ///
+  /// Each source merges into the cache as soon as it lands and a
+  /// failure is recorded in [donationSyncError] without discarding
+  /// donations already fetched or cached.
   Future<void> loadDonations() async {
     final store = donationStore;
     final user = currentDonor;
-    if (store == null || user == null) return;
-    try {
-      final loaded = <String, DonationModel>{};
-      void merge(List<DonationModel> list) {
-        for (final d in list) {
-          loaded[d.id] = d;
-        }
-      }
-
-      switch (user.role) {
-        case 'Donor':
-          merge(await store.listByDonor(user.id));
-          merge(await store.listAvailable());
-        case 'NGO':
-          merge(await store.listAvailable());
-        case 'Admin':
-          merge(await store.listAll());
-        default:
-          return;
-      }
-      for (final d in loaded.values) {
-        if (donationRepository.getById(d.id) == null) {
-          donationRepository.create(d);
-        } else {
-          donationRepository.update(d);
-        }
-      }
+    if (store == null) return;
+    if (user == null || user.provisioningPending) {
+      // Guest / provisioning-pending: nothing readable yet, and
+      // that is a normal state, not an error.
       donationsLoaded = true;
       donationSyncError = null;
-    } catch (e) {
-      donationSyncError = e;
+      notifyListeners();
+      return;
     }
+    final queries = switch (user.role) {
+      'Donor' => <Future<List<DonationModel>> Function()>[
+        () => store.listByDonor(user.id),
+      ],
+      'NGO' when user.verificationStatus == NgoVerificationStatus.verified =>
+        <Future<List<DonationModel>> Function()>[store.listAvailable],
+      'NGO' => const <Future<List<DonationModel>> Function()>[],
+      'Admin' => <Future<List<DonationModel>> Function()>[store.listAll],
+      _ => const <Future<List<DonationModel>> Function()>[],
+    };
+    Object? failure;
+    for (final query in queries) {
+      try {
+        for (final d in await query()) {
+          if (donationRepository.getById(d.id) == null) {
+            donationRepository.create(d);
+          } else {
+            donationRepository.update(d);
+          }
+        }
+      } catch (e) {
+        // Keep whatever already landed; surface the failure.
+        failure ??= e;
+      }
+    }
+    donationsLoaded = true;
+    donationSyncError = failure;
     notifyListeners();
   }
 

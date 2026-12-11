@@ -350,6 +350,42 @@ void main() {
       expect(rules, isNot(contains('allow read, write: if true')));
       expect(rules, isNot(contains('allow write: if true')));
     });
+
+    test('verified NGO read is claims-only (2-document limit)', () {
+      // Exact mirrored-claims triple (DEC-10): the NGO photo read
+      // must not cross-read users/ngoProfiles, or the production
+      // Storage limit of 2 unique Firestore documents per
+      // evaluation denies it (donations + lock already use both).
+      expect(rules, contains('hasVerifiedNgoClaim()'));
+      expect(
+        rules,
+        contains("request.auth.token.get('role', '') == 'NGO'"),
+      );
+      expect(
+        rules,
+        contains(
+          "request.auth.token.get('accountStatus', '') == 'active'",
+        ),
+      );
+      expect(
+        rules,
+        contains(
+          "request.auth.token.get('verificationStatus', '')",
+        ),
+      );
+      expect(rules, contains("== 'verified'"));
+      expect(rules, isNot(contains('documents/ngoProfiles')));
+      expect(rules, isNot(contains('ngoProfileData')));
+      expect(rules, isNot(contains('isVerifiedNgo()')));
+    });
+
+    test('admin read keeps claim + trusted document check', () {
+      expect(
+        rules,
+        contains("request.auth.token.get('role', '') == 'Admin'"),
+      );
+      expect(rules, contains("hasActiveRole('Admin')"));
+    });
   });
 
   testWidgets('photo strip shows uploaded photos from references', (

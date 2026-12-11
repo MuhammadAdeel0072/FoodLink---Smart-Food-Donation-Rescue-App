@@ -47,12 +47,15 @@ class FirestoreDeviceTokenStore implements DeviceTokenStore {
   }) async {
     _requireOwn(actorUid, uid);
     if (token.isEmpty) throw ArgumentError('Token must not be empty.');
+    // Rules allow lowercase platform values only ('ios', 'macos');
+    // normalise at the write boundary as defence in depth.
+    final platformValue = platform.toLowerCase();
     final existing = await _ownTokenDocs(uid, token);
     if (existing.docs.isEmpty) {
       await _tokens.add({
         'uid': uid,
         'token': token,
-        'platform': platform,
+        'platform': platformValue,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -61,7 +64,7 @@ class FirestoreDeviceTokenStore implements DeviceTokenStore {
       // already-stored value): refresh in place, never duplicate.
       for (final doc in existing.docs) {
         await doc.reference.update({
-          'platform': platform,
+          'platform': platformValue,
           'updatedAt': FieldValue.serverTimestamp(),
         });
       }

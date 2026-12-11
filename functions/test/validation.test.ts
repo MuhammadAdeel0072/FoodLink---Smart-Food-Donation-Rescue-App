@@ -800,10 +800,26 @@ test("phase8 provisionAdmin password and suspended/disabled semantics", () => {
   }
   assert.deepEqual(planProvisionAdmin({ created: true,
     existingAccountStatus: undefined, authDisabled: false }),
-    { preserveCreatedAt: false });
+    { preserveCreatedAt: false, alreadyAdmin: false });
   assert.deepEqual(planProvisionAdmin({ created: false,
+    existingRole: "Donor",
     existingAccountStatus: "active", authDisabled: false }),
-    { preserveCreatedAt: true });
+    { preserveCreatedAt: true, alreadyAdmin: false });
+  // Duplicate protection: already an active Admin is idempotent…
+  assert.deepEqual(planProvisionAdmin({ created: false,
+    existingRole: "Admin",
+    existingAccountStatus: "active", authDisabled: false }),
+    { preserveCreatedAt: true, alreadyAdmin: true });
+  // …but a suspended/disabled Admin is still refused, never
+  // silently reactivated by the idempotent path.
+  throwsValidation(() => planProvisionAdmin({ created: false,
+    existingRole: "Admin",
+    existingAccountStatus: "suspended", authDisabled: false }),
+    "failed-precondition", "not active");
+  throwsValidation(() => planProvisionAdmin({ created: false,
+    existingRole: "Admin",
+    existingAccountStatus: "active", authDisabled: true }),
+    "failed-precondition", "disabled");
   // Promotion never silently reactivates.
   throwsValidation(() => planProvisionAdmin({ created: false,
     existingAccountStatus: "suspended", authDisabled: true }),
@@ -1120,4 +1136,113 @@ test("phase9 token pruning: invalid errors, staleness, one-owner cleanup", () =>
     planDeviceTokenCleanup(
       [{ id: "only", uid: "user-a", token: "tok" }], "only"),
     []);
+});
+
+/* Production-release chunk B — claims mirroring, owner secret
+ * gate, syncEmailVerified. */
+import {
+  buildCustomClaims,
+  planSyncEmailVerified,
+  requireOwnerUid,
+} from "../src/validation";
+
+test("claims mirror always writes all three keys, exact doc values", () => {
+  // Registration (Donor): verificationStatus present but null.
+  assert.deepEqual(
+    buildCustomClaims({ role: "Donor", accountStatus: "active" }),
+    { role: "Donor", accountStatus: "active",
+      verificationStatus: null });
+  // Registration (NGO): preserved/default verification state.
+  assert.deepEqual(
+    buildCustomClaims({ role: "NGO", accountStatus: "active",
+      verificationStatus: "notSubmitted" }),
+    { role: "NGO", accountStatus: "active",
+      verificationStatus: "notSubmitted" });
+  // provisionAdmin: Admin mirrors null even with a stray NGO
+  // profile value (promoted NGO must not keep "verified").
+  assert.deepEqual(
+    buildCustomClaims({ role: "Admin", accountStatus: "active",
+      verificationStatus: "verified" }),
+    { role: "Admin", accountStatus: "active",
+      verificationStatus: null });
+  // NGO with missing/unrecognised profile value grants nothing.
+  assert.deepEqual(
+    buildCustomClaims({ role: "NGO", accountStatus: "active",
+      verificationStatus: undefined }),
+    { role: "NGO", accountStatus: "active",
+      verificationStatus: "notSubmitted" });
+  assert.equal(buildCustomClaims({ role: "NGO",
+    accountStatus: "active", verificationStatus: "bogus" })
+    .verificationStatus, "notSubmitted");
+});
+
+test("claims mirror: suspension/approval never drop other keys", () => {
+  // setAccountStatus suspends a verified NGO: role + verification
+  // survive, only accountStatus changes.
+  assert.deepEqual(
+    buildCustomClaims({ role: "NGO", accountStatus: "suspended",
+      verificationStatus: "verified" }),
+    { role: "NGO", accountStatus: "suspended",
+      verificationStatus: "verified" });
+  // Reactivation restores the exact verified-NGO triple storage
+  // rules consume.
+  assert.deepEqual(
+    buildCustomClaims({ role: "NGO", accountStatus: "active",
+      verificationStatus: "verified" }),
+    { role: "NGO", accountStatus: "active",
+      verificationStatus: "verified" });
+  // reviewNGOVerification approves: role + accountStatus survive.
+  assert.deepEqual(
+    buildCustomClaims({ role: "NGO", accountStatus: "active",
+      verificationStatus: "pending" }),
+    { role: "NGO", accountStatus: "active",
+      verificationStatus: "pending" });
+  // Restrictive decision on a suspended NGO mirrors both facts.
+  assert.deepEqual(
+    buildCustomClaims({ role: "NGO", accountStatus: "suspended",
+      verificationStatus: "rejected" }),
+    { role: "NGO", accountStatus: "suspended",
+      verificationStatus: "rejected" });
+  // Corrupt role/status fails closed — no claim write at all.
+  throwsValidation(() => buildCustomClaims(
+    { role: "superuser", accountStatus: "active" }),
+    "failed-precondition", "unrecognised role");
+  throwsValidation(() => buildCustomClaims(
+    { role: "Donor", accountStatus: "banned" }),
+    "failed-precondition", "unrecognised status");
+  throwsValidation(() => buildCustomClaims(
+    { role: undefined, accountStatus: undefined }),
+    "failed-precondition", "unrecognised role");
+});
+
+test("owner gate: unconfigured secret vs non-owner caller", () => {
+  requireOwnerUid("owner-1", "owner-1");
+  throwsValidation(() => requireOwnerUid("owner-1", undefined),
+    "failed-precondition", "OWNER_UID is not configured");
+  throwsValidation(() => requireOwnerUid("owner-1", ""),
+    "failed-precondition", "OWNER_UID is not configured");
+  throwsValidation(() => requireOwnerUid("admin-1", "owner-1"),
+    "permission-denied", "Only the project owner");
+  throwsValidation(() => requireOwnerUid(undefined, "owner-1"),
+    "permission-denied", "Only the project owner");
+});
+
+test("syncEmailVerified plan: token UID + Auth value only", () => {
+  assert.deepEqual(planSyncEmailVerified({
+    callerUid: "user-1", profileExists: true,
+    authEmailVerified: true }),
+    { uid: "user-1", emailVerified: true });
+  // Mirror follows Auth in both directions (revoked un-mirrors).
+  assert.deepEqual(planSyncEmailVerified({
+    callerUid: "user-1", profileExists: true,
+    authEmailVerified: false }),
+    { uid: "user-1", emailVerified: false });
+  throwsValidation(() => planSyncEmailVerified({
+    callerUid: undefined, profileExists: true,
+    authEmailVerified: true }),
+    "unauthenticated", "Sign in");
+  throwsValidation(() => planSyncEmailVerified({
+    callerUid: "user-1", profileExists: false,
+    authEmailVerified: true }),
+    "not-found", "Profile not found");
 });

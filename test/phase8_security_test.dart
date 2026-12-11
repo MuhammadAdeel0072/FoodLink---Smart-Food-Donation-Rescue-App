@@ -266,6 +266,60 @@ void main() {
       expect(firestore.contains('if true'), isFalse);
       expect(storage.contains('if true'), isFalse);
     });
+
+    test('storage NGO read uses claims, never ngoProfiles doc', () {
+      // Production Storage rules read at most 2 unique Firestore
+      // documents per evaluation; donations (+ lock when closed)
+      // already spend that budget, so NGO authorisation must come
+      // from the mirrored claims triple alone.
+      expect(storage, contains('hasVerifiedNgoClaim()'));
+      expect(
+        storage,
+        contains("request.auth.token.get('role', '') == 'NGO'"),
+      );
+      expect(
+        storage,
+        contains(
+          "request.auth.token.get('accountStatus', '') == 'active'",
+        ),
+      );
+      expect(
+        storage,
+        contains(
+          "request.auth.token.get('verificationStatus', '')",
+        ),
+      );
+      expect(storage, isNot(contains('documents/ngoProfiles')));
+    });
+
+    test('indexes file wired; only the expiry-sweep composite', () {
+      final config = File('firebase.json')
+          .readAsStringSync()
+          .replaceAll('\r\n', '\n');
+      expect(config, contains('"rules": "firestore.rules"'));
+      expect(config, contains('"indexes": "firestore.indexes.json"'));
+      expect(config, contains('"rules": "storage.rules"'));
+      expect(config, isNot(contains('"hosting"')));
+      final indexes = File('firestore.indexes.json')
+          .readAsStringSync()
+          .replaceAll('\r\n', '\n');
+      expect(indexes, contains('"collectionGroup": "donations"'));
+      expect(indexes, contains('"fieldPath": "status"'));
+      expect(indexes, contains('"fieldPath": "safeUseDeadline"'));
+      expect(indexes, contains('"fieldOverrides": []'));
+    });
+
+    test('.firebaserc defaults to dev, never prod', () {
+      final rc = File('.firebaserc')
+          .readAsStringSync()
+          .replaceAll('\r\n', '\n');
+      expect(
+        rc,
+        contains('"default": "foodlink-donor-app-dev-2026"'),
+      );
+      expect(rc, contains('"dev": "foodlink-donor-app-dev-2026"'));
+      expect(rc, contains('"prod": "foodlink-donor-app-2026"'));
+    });
   });
 
   group('unguessable ids (state layer)', () {

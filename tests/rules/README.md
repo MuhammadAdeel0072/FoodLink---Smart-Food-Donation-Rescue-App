@@ -43,16 +43,23 @@ the Phase 8 rules are deployed.
   wrong type, oversize, empty, extension mismatch, custom
   metadata and download-token metadata denied; NGO/Admin/
   suspended/other-donor/nonexistent/non-open uploads denied;
-  read model (owner/Admin/verified NGO open-or-active-lock,
-  referenced images only, orphan denied, released lock denied);
+  read model (owner/Admin/verified-NGO-claims open-or-active-lock,
+  referenced images only, orphan denied, released lock denied,
+  unverified/suspended/wrong-role/missing claims denied,
+  stale-claim photo-read lag pinned);
   NGO list denied, owner/Admin list allowed; delete only by the
   owner in draft/available/cancelled.
 
 Trusted seed data (roles, account status, NGO verification,
 counters, locks, markers) is written with
 `withSecurityRulesDisabled` in `helpers.js`, mirroring trusted
-logic. Admin contexts carry the `role: Admin` custom claim; the
-rules additionally require the active trusted Admin document.
+logic. Contexts carry the full mirrored claims triple
+(`{role, accountStatus, verificationStatus}`, DEC-10) matching
+their seeded documents, except named mismatch actors.
+`storage.rules` authorises verified-NGO photo reads from claims
+alone (production 2-document limit); the Admin storage path and
+all of `firestore.rules` additionally require the trusted
+documents.
 
 ## Prerequisites (Windows)
 
@@ -74,7 +81,7 @@ firebase emulators:exec --only firestore,storage --project demo-foodlink "npm te
 
 The first run downloads the emulator jars (needs network once).
 Both emulators must run together: `storage.rules` cross-reads
-Firestore (`users`, `ngoProfiles`, `donations`, locks), so
+Firestore (`users`, `donations`, locks), so
 running storage alone will fail those checks. Emulator ports
 come from `firebase.json` (Firestore 8080, Storage 9199); the
 rules file paths there are unchanged.

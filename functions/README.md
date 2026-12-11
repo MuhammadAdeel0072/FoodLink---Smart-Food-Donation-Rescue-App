@@ -10,10 +10,11 @@ app has no API for it.
 
 | Function | Type | Who can call | What it does |
 |---|---|---|---|
-| `completeRegistration` | callable | the signed-in user, for themselves | Claims Donor/NGO at registration: creates `users/{uid}` (+ `ngoProfiles/{uid}` for NGOs) with the server-set role and mirrors it into custom claims. Refuses Admin and any second role. |
-| `reviewNGOVerification` | callable | Admin (claim or role document) | Decides an NGO verification (pending → verified/rejected, verified → suspended, suspended → verified), writes the decision record + audit entry. |
-| `setAccountStatus` | callable | Admin | Suspends/reactivates an account: same guards as the app (reason required, no self-suspension, never the only active admin). Suspension disables the Auth user and revokes refresh tokens. |
-| `provisionAdmin` | callable | project owner only | Creates or promotes an administrator account. |
+| `completeRegistration` | callable | the signed-in user, for themselves | Claims Donor/NGO at registration: creates `users/{uid}` (+ `ngoProfiles/{uid}` for NGOs) with the server-set role and mirrors the full claims object. Refuses Admin and any second role (`already-exists`). Request `{role: 'donor'\|'ngo', displayName, phone, donorType}` → `{uid, role: 'Donor'\|'NGO', accountStatus}`. |
+| `syncEmailVerified` | callable | the signed-in user, for themselves | Refreshes `users/{uid}.emailVerified` (+ `updatedAt`) from the caller's Auth record. Request `{}` — UID from the token, value from Auth; no payload field is read or trusted. → `{uid, emailVerified}`; `unauthenticated` signed out, `not-found` when no profile document exists yet. |
+| `reviewNGOVerification` | callable | Admin (claim or role document) | Decides an NGO verification (pending → verified/rejected, verified → suspended, suspended → verified), writes the decision record + audit entry, re-mirrors full claims. |
+| `setAccountStatus` | callable | Admin | Suspends/reactivates an account: same guards as the app (reason required, no self-suspension, never the only active admin). Suspension disables the Auth user and revokes refresh tokens. Re-mirrors full claims (also on the idempotent-repair path). |
+| `provisionAdmin` | callable | project owner only (`OWNER_UID` secret, bound via `defineSecret` + `secrets: [...]`) | Creates or promotes an administrator account; already an active Admin → idempotent (`alreadyAdmin: true`, claims re-mirrored, no duplicate audit). |
 | `submitPickupRequest` | callable | verified-email, verified, active NGO | Creates a `pending` request (holds no quantity) + active lock; notifies the donor. |
 | `decidePickupRequest` | callable | the donation's donor | Approve (re-checks NGO eligibility + allocation) or reject with reason. |
 | `confirmPickup` | callable | the donation's donor | Schedules an approved/no-show pickup; issues the one-time code + private instructions. |
@@ -28,12 +29,84 @@ app has no API for it.
 | `pruneDeviceTokens` | **scheduled** (weekly) | system | Deletes device tokens untouched for 270 days. |
 
 The pure rules (role parsing, transition tables, status guards,
-owner check, pickup eligibility/allocation/collection/
-distribution/cancel/expiry) live in `src/validation.ts` —
-dependency-free, unit tested with `npm test`. The handler wiring
-in `src/index.ts` (callable plumbing, Admin SDK calls,
-transactions) is reviewed by reading and exercised end-to-end
-after deployment (below). No emulator run is claimed.
+owner check, claims construction, pickup eligibility/allocation/
+collection/distribution/cancel/expiry) live in
+`src/validation.ts` — dependency-free, unit tested with
+`npm test`. The handler wiring in `src/index.ts` (callable
+plumbing, Admin SDK calls, transactions) is reviewed by reading
+and exercised end-to-end after deployment (below). No emulator
+run is claimed.
+
+## Custom claims mirror (DEC-10)
+
+Documents are the source of truth; custom claims are a
+read-optimised copy so `storage.rules` can authorise from the
+token alone instead of reading `users/{uid}` +
+`ngoProfiles/{uid}` (over the production cross-service
+document-read limit). **Every** trusted writer that changes role,
+account status or verification — `completeRegistration`,
+`reviewNGOVerification`, `setAccountStatus`, `provisionAdmin`
+(the only such writers; `syncEmailVerified` changes none of
+them) — re-mirrors the **full** object after its transaction
+commits, computed fresh from the source documents
+(`mirrorCustomClaims` in `src/index.ts`, `buildCustomClaims` in
+`src/validation.ts`). `setCustomUserClaims` overwrites the whole
+object, so no partial `{role}`-only write exists anywhere: a
+suspension cannot drop role/verification, an NGO approval cannot
+drop role/accountStatus.
+
+Exact claim keys/values (identical to the document values, all
+three keys written every time):
+
+- `role`: `"Donor"` | `"NGO"` | `"Admin"`
+- `accountStatus`: `"active"` | `"suspended"`
+- `verificationStatus`: NGOs — `"notSubmitted"` | `"pending"` |
+  `"verified"` | `"rejected"` | `"suspended"` (missing/corrupt
+  profile value mirrors as `"notSubmitted"`, which grants
+  nothing); Donor/Admin — `null` (key present, value null, even
+  if a stray `ngoProfiles` document exists).
+
+A verified NGO in rules is exactly `role == "NGO" &&
+accountStatus == "active" && verificationStatus == "verified"`
+on `request.auth.token`. Claims reach the client on the next ID
+token; after a change affecting the signed-in user the client
+must force-refresh (`getIdToken(true)`) before claim-reading rule
+checks pass. If a claims write fails after the document commit,
+the document stays authoritative and the mirror is repaired by
+repeating an idempotent writer (`setAccountStatus` same-state,
+`provisionAdmin` already-admin) or by the backfill below.
+
+### Backfill existing accounts' claims (owner script, not committed)
+
+Accounts created before this mirror (role-only claims, or none)
+need a one-time backfill per project. The script is **not**
+committed and no credentials live in the repo; the owner runs it
+locally with Application Default Credentials or a service-account
+key kept outside the repo:
+
+1. Target one project explicitly (`foodlink-donor-app-2026` prod
+   or `foodlink-donor-app-dev-2026` dev — never both in one run);
+   print the project ID and require a typed confirmation.
+2. Page through `users` (e.g. 500/page, ordered by document ID).
+   For each doc with a valid `role` (`Donor|NGO|Admin`) and
+   `accountStatus` (`active|suspended`): read
+   `ngoProfiles/{uid}` when `role == "NGO"`, build
+   `{role, accountStatus, verificationStatus}` exactly as
+   `buildCustomClaims` does (NGO verification value as stored,
+   missing/corrupt → `"notSubmitted"`; non-NGO → `null`), and
+   `setCustomUserClaims(uid, claims)`. Skip and log (UID only)
+   docs with missing/corrupt role/status — never guess; fix the
+   document through the audited paths first.
+3. Support `--dry-run` first: log UID + the three claim values
+   that would be written, write nothing. Review, then run for
+   real. The backfill is idempotent — re-running writes the same
+   values.
+4. Verify: spot-check several accounts (Donor, pending NGO,
+   verified NGO, suspended account, Admin) in the Console
+   (Authentication → user → Custom claims) against their
+   documents; confirm counts (scanned = written + skipped) and
+   that every skip was explained. Users pick the new claims up
+   on their next token refresh/sign-in.
 
 ## Phase 6 pickup functions — inputs / outputs
 
@@ -226,23 +299,40 @@ explicit approval. Do not deploy from this machine without it.
 
 ## Before deploying (owner)
 
-1. **Confirm DEC-09** (Functions language/runtime/region — still
-   pending). This scaffold uses TypeScript, Node 20 and the default
-   region (us-central1). If the owner picks otherwise, change
-   `package.json` (`engines`), `tsconfig.json` and the deploy
-   command; the rules in `src/validation.ts` do not change.
-2. **Decide the environment** (DEC-05): which Firebase project
-   this deploys to — `foodlink-donor-app-2026` is the project
-   configured in the repo; confirm whether it serves as Dev or Prod
-   when the second environment is created.
-3. **Set the owner secret** for `provisionAdmin` (never commit it):
+1. **Runtime: Node 22** (`engines.node: "22"` in `package.json` —
+   the locked firebase-admin 14.6.0 requires >= 22 and the Node 20
+   runtime is decommissioned; firebase-functions 7.4.0 supports
+   it). **Region: provisional asia-south1**, centralised in the
+   single `setGlobalOptions({ region: "asia-south1" })` call in
+   `src/index.ts` (the client provisioner defaults to it). Before
+   the production deploy, confirm the Firestore database and
+   Storage bucket locations in the Console (DEC-09); if they are
+   not asia-south1, change that one line **and** construct the
+   client provisioner with the same region, or every callable
+   fails `unavailable`/`not-found`. TypeScript is the scaffold
+   language; the rules in `src/validation.ts` do not change with
+   runtime/region.
+2. **Environments** (DEC-05): production project
+   `foodlink-donor-app-2026`, development project
+   `foodlink-donor-app-dev-2026`. Deploy to dev first
+   (`firebase deploy --only functions --project
+   foodlink-donor-app-dev-2026`), verify, then prod with the same
+   command naming the prod project explicitly — never rely on a
+   default project alias.
+3. **Set the owner secret** for `provisionAdmin` (name only here;
+   never commit the value), once **per project**:
    ```powershell
-   firebase functions:secrets:set OWNER_UID
-   # paste the owner's Firebase Auth UID when prompted
+   firebase functions:secrets:set OWNER_UID --project foodlink-donor-app-dev-2026
+   firebase functions:secrets:set OWNER_UID --project foodlink-donor-app-2026
+   # paste that project's owner Firebase Auth UID when prompted
    ```
    Find the UID in the Firebase console (Authentication → Users →
-   the owner's account → User UID). Until it is set,
-   `provisionAdmin` refuses every call.
+   the owner's account → User UID; UIDs differ per project). The
+   code binds it with `defineSecret("OWNER_UID")` +
+   `secrets: [ownerUidSecret]` on `provisionAdmin` — 2nd gen
+   requires both the set **and** the binding; either alone leaves
+   `provisionAdmin` refusing every call
+   (`failed-precondition`).
 4. **Enable Blaze** on the target project (console → Upgrade),
    only with the owner's explicit approval. Phase 6 also needs
    **Cloud Scheduler** (created automatically for
@@ -277,20 +367,31 @@ firebase deploy --only firestore:rules
 
 1. Register a Donor in the app → the app calls
    `completeRegistration` → check in the console that
-   `users/{uid}` has `role: Donor` and the custom claim is set
-   (Authentication → user → Custom claims).
+   `users/{uid}` has `role: Donor` and the custom claims are the
+   full triple `{role: "Donor", accountStatus: "active",
+   verificationStatus: null}` (Authentication → user → Custom
+   claims).
 2. Register an NGO → `ngoProfiles/{uid}` exists with
-   `verificationStatus: notSubmitted`.
+   `verificationStatus: notSubmitted` and claims
+   `{role: "NGO", accountStatus: "active",
+   verificationStatus: "notSubmitted"}`.
 3. Sign in as the provisioned Admin → approve the NGO in the app
    (or call `reviewNGOVerification`) → `ngoProfiles/{uid}` shows
-   `verified`.
+   `verified` and the NGO's claims show `verificationStatus:
+   "verified"` with role/accountStatus intact.
 4. Suspend the NGO (`setAccountStatus`) → the NGO's next sign-in
-   fails with "This account is suspended." and its Auth user shows
-   Disabled in the console.
+   fails with "This account is suspended.", its Auth user shows
+   Disabled, and its claims show `accountStatus: "suspended"`
+   with role/verificationStatus intact. Reactivate → claims back
+   to the verified triple.
 5. Call `completeRegistration` a second time for the same account
    → `already-exists`. Call it with `role: "admin"` →
    `invalid-argument`. Call `provisionAdmin` as a non-owner →
-   `permission-denied`.
+   `permission-denied`; as the owner for an existing active Admin
+   → `alreadyAdmin: true` and no new `auditLogs` entry. Verify an
+   email, sign in again → `users/{uid}.emailVerified` matches
+   Auth (via `syncEmailVerified`); call it signed out →
+   `unauthenticated`.
 6. Phase 6: as a verified NGO submit a request twice with the
    same `idempotencyKey` → one request, second call
    `idempotent:true`; submit again with a new key →
@@ -324,4 +425,4 @@ firebase deploy --only firestore:rules
 - `src/validation.ts` — the pure, tested rules.
 - `test/validation.test.ts` — the rule tests (`node:test`).
 - `package.json` — `firebase-functions ^7.4.0`,
-  `firebase-admin ^14.6.0`, TypeScript, Node 20 engines.
+  `firebase-admin ^14.6.0`, TypeScript, Node 22 engines.

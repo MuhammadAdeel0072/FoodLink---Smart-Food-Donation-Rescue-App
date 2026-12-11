@@ -20,6 +20,16 @@
  *   suspension).
  * - `provisionAdmin` — the project owner only: creates or promotes
  *   an administrator account.
+ * - `syncEmailVerified` — refreshes the caller's
+ *   `users/{uid}.emailVerified` mirror from their Auth record
+ *   (token UID only; no payload value is ever trusted).
+ * Every writer that changes role / accountStatus /
+ * verificationStatus (`completeRegistration`,
+ * `reviewNGOVerification`, `setAccountStatus`, `provisionAdmin`)
+ * re-mirrors the FULL claims object `{role, accountStatus,
+ * verificationStatus}` from the source documents afterwards —
+ * `setCustomUserClaims` overwrites the whole object, so a partial
+ * write would drop the other keys (see `buildCustomClaims`).
  * Phase 6 adds the pickup workflow: `submitPickupRequest`,
  * `decidePickupRequest`, `confirmPickup`, `cancelPickupRequest`,
  * `confirmHandover`, `confirmCollection`, `refuseCollection`,
@@ -44,9 +54,13 @@
  * owner's explicit approval. See README.md for the deploy steps,
  * including the `OWNER_UID` secret `provisionAdmin` requires.
  *
- * PROVISIONAL (DEC-09 still pending): TypeScript, Node 20 and the
- * default region (us-central1) are the scaffold's defaults, not
- * owner decisions. Confirm DEC-09 before deploying.
+ * Runtime: Node 22 (locked firebase-admin 14.6.0 requires >= 22).
+ * PROVISIONAL (DEC-09 still pending): TypeScript and the region
+ * (asia-south1, centralised in the one `setGlobalOptions` call
+ * below — the client provisioner defaults to it; change that one
+ * line once the Firestore/bucket location is confirmed in the
+ * Console, and construct the client provisioner with the same
+ * region) are not final owner decisions.
  */
 
 import { createHash, randomInt } from "node:crypto";
@@ -67,6 +81,8 @@ import {
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { onDocumentCreated } from
   "firebase-functions/v2/firestore";
+import { setGlobalOptions } from "firebase-functions/v2";
+import { defineSecret } from "firebase-functions/params";
 import { getMessaging } from "firebase-admin/messaging";
 import {
   parseRequestedRole,
@@ -93,7 +109,9 @@ import {
   maxNgoContactLength,
   maxOrganizationNameLength,
   maxPhoneLength,
-  isOwnerUid,
+  requireOwnerUid,
+  buildCustomClaims,
+  planSyncEmailVerified,
   ValidationError,
   checkActiveLock,
   deriveDonationCounters,
@@ -128,6 +146,19 @@ import {
 
 initializeApp();
 
+// PROVISIONAL region (DEC-09 pending Firestore/bucket location
+// check in the Console): asia-south1, matching the client
+// provisioner's default. This one line is the only place the
+// region is named; every function inherits it.
+setGlobalOptions({ region: "asia-south1" });
+
+// Owner UID for `provisionAdmin`. 2nd gen: the secret must be
+// BOTH set (`firebase functions:secrets:set OWNER_UID`) AND bound
+// here + in the function's `secrets: [...]` option, or it never
+// reaches the runtime. Read via `.value()` inside the handler
+// only — never at module scope, never logged.
+const ownerUidSecret = defineSecret("OWNER_UID");
+
 const db = getFirestore();
 const auth = getAuth();
 
@@ -150,6 +181,34 @@ async function guard<T>(fn: () => Promise<T>): Promise<T> {
   } catch (error) {
     throw toHttpsError(error);
   }
+}
+
+/**
+ * Re-mirrors the FULL custom-claims object
+ * `{role, accountStatus, verificationStatus}` for [uid], computed
+ * fresh from the source-of-truth documents (`users/{uid}` +
+ * `ngoProfiles/{uid}`) after the writer's transaction commits.
+ * `setCustomUserClaims` overwrites the whole object, so this is
+ * the only claims write in the codebase and it always writes all
+ * three keys — a suspension cannot drop role/verification, an NGO
+ * approval cannot drop role/accountStatus. Callers must already
+ * have committed the document change; a failure here propagates
+ * (documents remain authoritative and the claim is repaired by
+ * repeating an idempotent writer or the owner backfill — README).
+ */
+async function mirrorCustomClaims(uid: string): Promise<void> {
+  const [userSnap, ngoSnap] = await Promise.all([
+    db.collection("users").doc(uid).get(),
+    db.collection("ngoProfiles").doc(uid).get(),
+  ]);
+  const user = userSnap.data() as Record<string, unknown> | undefined;
+  const ngo = ngoSnap.data() as Record<string, unknown> | undefined;
+  const claims = buildCustomClaims({
+    role: user?.role,
+    accountStatus: user?.accountStatus,
+    verificationStatus: ngo?.verificationStatus,
+  });
+  await auth.setCustomUserClaims(uid, { ...claims });
 }
 
 /**
@@ -302,10 +361,52 @@ export const completeRegistration = onCall(async (request) => {
     }
     // Outside the transaction: if this fails after the documents
     // committed, the role is still authoritative in the document
-    // (the client and requireAdmin both read it), and the claim is
-    // repaired by the next role write.
-    await auth.setCustomUserClaims(uid, { role: label });
+    // (the client and requireAdmin both read it), and the claims
+    // are repaired by the next trusted write or the backfill.
+    // Full merged claims (preserved suspension/verification
+    // included), never a role-only overwrite.
+    await mirrorCustomClaims(uid);
     return { uid, role: label, accountStatus: plan.accountStatus };
+  });
+});
+
+/**
+ * Refreshes the caller's `users/{uid}.emailVerified` mirror from
+ * their Firebase Auth record (the authoritative source the
+ * donor-approval rules ultimately trust via the mirror).
+ *
+ * Contract: request `{}` — the UID comes from the Auth token and
+ * the value from the Admin SDK Auth record; the request payload
+ * is never read, so no client-supplied UID or boolean can be
+ * trusted or forged. Returns `{uid, emailVerified}`.
+ * `unauthenticated` when signed out, `not-found` when no profile
+ * document exists yet (provisioning has not run — this path never
+ * creates one). Idempotent; safe to call on every sign-in.
+ */
+export const syncEmailVerified = onCall(async (request) => {
+  return guard(async () => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "Sign in to sync email verification.",
+      );
+    }
+    const uid = request.auth.uid;
+    const userRef = db.collection("users").doc(uid);
+    const [fbUser, profile] = await Promise.all([
+      auth.getUser(uid),
+      userRef.get(),
+    ]);
+    const plan = planSyncEmailVerified({
+      callerUid: uid,
+      profileExists: profile.exists,
+      authEmailVerified: fbUser.emailVerified,
+    });
+    await userRef.update({
+      emailVerified: plan.emailVerified,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { uid: plan.uid, emailVerified: plan.emailVerified };
   });
 });
 
@@ -388,6 +489,11 @@ export const reviewNGOVerification = onCall(async (request) => {
         metadata: { decision },
       });
     });
+    // Full merged claims from the committed documents: the new
+    // verificationStatus lands without dropping role/accountStatus
+    // (a restrictive decision on a suspended NGO mirrors
+    // accountStatus "suspended" too).
+    await mirrorCustomClaims(ngoUid);
     return { ngoUid, verificationStatus: decision };
   });
 });
@@ -485,6 +591,10 @@ export const setAccountStatus = onCall(async (request) => {
     } else {
       await auth.updateUser(targetUid, { disabled: false });
     }
+    // Full merged claims from the committed documents, on both the
+    // change and idempotent-repair paths: the new accountStatus
+    // lands without dropping role/verificationStatus.
+    await mirrorCustomClaims(targetUid);
     return { uid: targetUid, accountStatus: status,
       idempotent: alreadyInState };
   });
@@ -494,32 +604,34 @@ export const setAccountStatus = onCall(async (request) => {
  * Owner-only administrator provisioning (DEC-06 Option B).
  *
  * Only the project owner may call this: the caller's UID must equal
- * the `OWNER_UID` secret (set with
- * `firebase functions:secrets:set OWNER_UID=<uid>` — never commit
- * it). An existing account with the email is promoted to Admin; a
- * new one is created with the supplied password (at least 8
- * characters) and then given the Admin role and claim. Either way
- * the provisioning is audited.
+ * the `OWNER_UID` secret, bound via `defineSecret` +
+ * `secrets: [ownerUidSecret]` below (2nd gen — set it with
+ * `firebase functions:secrets:set OWNER_UID`, never commit the
+ * value; `secrets:set` alone, without this binding, never reaches
+ * the runtime). An existing account with the email is promoted to
+ * Admin; a new one is created with the supplied password (at
+ * least 8 characters) and then given the Admin role and claims.
+ * Either way the provisioning is audited; provisioning an account
+ * that is already an active Admin is idempotent (claims
+ * re-mirrored as repair, no duplicate audit entry).
  */
-export const provisionAdmin = onCall(async (request) => {
+export const provisionAdmin = onCall(
+  { secrets: [ownerUidSecret] },
+  async (request) => {
   return guard(async () => {
     if (!request.auth) {
       throw new HttpsError("unauthenticated", "Sign in to provision admins.");
     }
-    const ownerUid = process.env.OWNER_UID;
-    if (!ownerUid) {
-      throw new HttpsError(
-        "failed-precondition",
-        "OWNER_UID is not configured for this project. Ask the " +
-          "project owner to set it before provisioning administrators.",
-      );
+    let configuredOwnerUid: string | undefined;
+    try {
+      configuredOwnerUid = ownerUidSecret.value() || undefined;
+    } catch {
+      // Secret unset/unavailable in this environment (e.g. local
+      // emulator without .secret.local): treated as unconfigured,
+      // which requireOwnerUid refuses as failed-precondition.
+      configuredOwnerUid = undefined;
     }
-    if (!isOwnerUid(request.auth.uid, ownerUid)) {
-      throw new HttpsError(
-        "permission-denied",
-        "Only the project owner can provision administrators.",
-      );
-    }
+    requireOwnerUid(request.auth.uid, configuredOwnerUid);
     const owner = await auth.getUser(request.auth.uid);
     if (owner.disabled) {
       throw new HttpsError(
@@ -586,15 +698,22 @@ export const provisionAdmin = onCall(async (request) => {
     // the orphan Auth account has no role and a retry promotes it
     // through this same path (Auth + Firestore cannot commit
     // atomically together).
-    await db.runTransaction(async (tx) => {
+    const provisionPlan = await db.runTransaction(async (tx) => {
       const existing = await tx.get(userRef);
       const existingData = existing.data() as
         Record<string, unknown> | undefined;
       const plan = planProvisionAdmin({
         created,
+        existingRole: existingData?.role,
         existingAccountStatus: existingData?.accountStatus,
         authDisabled: userRecord.disabled,
       });
+      if (plan.alreadyAdmin) {
+        // Idempotent duplicate: already an active Admin — no
+        // profile rewrite, no duplicate audit entry. The claims
+        // re-mirror below still runs as repair.
+        return plan;
+      }
       const name = displayName !== "" ? displayName
         : (typeof existingData?.displayName === "string" &&
             existingData.displayName !== ""
@@ -634,14 +753,18 @@ export const provisionAdmin = onCall(async (request) => {
         reason: "",
         metadata: {},
       });
+      return plan;
     });
-    // Claim mirror after the document (the source of truth); a
-    // failure leaves a document-admin requireAdmin still accepts
-    // and a retry re-mirrors.
-    await auth.setCustomUserClaims(userRecord.uid, { role: "Admin" });
-    return { uid: userRecord.uid, role: "Admin", created };
+    // Full merged claims after the document (the source of truth);
+    // a failure leaves a document-admin requireAdmin still accepts
+    // and an idempotent retry re-mirrors. verificationStatus
+    // mirrors as null for Admin even if a stray ngoProfiles
+    // document exists.
+    await mirrorCustomClaims(userRecord.uid);
+    return { uid: userRecord.uid, role: "Admin", created,
+      alreadyAdmin: provisionPlan.alreadyAdmin };
   });
-});
+  });
 
 /* ------------------------------------------------------------------ */
 /* Phase 6 — pickup workflow. Source only, NOT deployed (Blaze +     */

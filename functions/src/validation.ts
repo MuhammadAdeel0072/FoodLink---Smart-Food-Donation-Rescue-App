@@ -15,12 +15,16 @@
  * enforces what the app already promises — a client that bypasses
  * the app and calls the Function directly gets the same refusals.
  *
- * PROVISIONAL (DEC-09 still pending): the Functions language
- * (TypeScript), Node runtime (20) and region (default,
- * us-central1) are the scaffold's defaults, not owner decisions.
- * Confirm DEC-09 before deploying; if the owner picks JavaScript
- * or a different runtime/region, only `package.json`, `tsconfig`
- * and the deploy command change — this module's rules do not.
+ * Runtime: Node 22 (`engines.node` in `package.json`; the locked
+ * firebase-admin 14.6.0 requires >= 22 and the Node 20 runtime is
+ * decommissioned). PROVISIONAL (DEC-09 still pending): the
+ * Functions language (TypeScript) and region (us-central1,
+ * centralised in one `setGlobalOptions` call in `index.ts` until
+ * the Firestore/bucket location is confirmed in the Console) are
+ * not final owner decisions. If the owner picks JavaScript or a
+ * different region, only `package.json`, `tsconfig`, that one
+ * options call and the deploy command change — this module's
+ * rules do not.
  */
 
 export type RequestedRole = "donor" | "ngo";
@@ -274,14 +278,37 @@ export function validateAccountStatusChange(
 
 /**
  * Whether [callerUid] is the project owner, by the configured owner
- * UID. The owner UID comes from the `OWNER_UID` environment
- * variable (see README); when it is unset no caller is the owner.
+ * UID. The owner UID comes from the `OWNER_UID` secret, bound to
+ * `provisionAdmin` with `defineSecret` + `secrets: [...]` in
+ * `index.ts` (2nd gen: `functions:secrets:set` alone never reaches
+ * `process.env`); when it is unset no caller is the owner.
  */
 export function isOwnerUid(
   callerUid: string | undefined,
   ownerUid: string | undefined,
 ): boolean {
   return !!callerUid && !!ownerUid && callerUid === ownerUid;
+}
+
+/**
+ * Owner-only gate for `provisionAdmin`: an unconfigured secret is a
+ * deployment fault (`failed-precondition`, fixable by the owner
+ * setting the secret), a configured secret with any other caller
+ * is `permission-denied`. The secret value itself is never echoed.
+ */
+export function requireOwnerUid(
+  callerUid: string | undefined,
+  configuredOwnerUid: string | undefined,
+): void {
+  if (!configuredOwnerUid) {
+    throw new ValidationError("failed-precondition",
+      "OWNER_UID is not configured for this project. Ask the " +
+        "project owner to set it before provisioning administrators.");
+  }
+  if (!isOwnerUid(callerUid, configuredOwnerUid)) {
+    throw new ValidationError("permission-denied",
+      "Only the project owner can provision administrators.");
+  }
 }
 
 /** Trimmed bounded text; `required` demands a non-empty value. */
@@ -446,13 +473,18 @@ export function validateAdminPassword(password: unknown): string {
  * Provisioning must not silently reactivate: a suspended or
  * Auth-disabled account is refused (reactivate it through the
  * audited account-status path first), and an existing account
- * keeps its original createdAt.
+ * keeps its original createdAt. Provisioning an account that is
+ * already an active Admin is idempotent (`alreadyAdmin`): the
+ * handler re-mirrors the claims (repair) but writes no duplicate
+ * audit entry and changes nothing else. A suspended/disabled
+ * Admin is still refused above — idempotence never reactivates.
  */
 export function planProvisionAdmin(i: {
   created: boolean;
+  existingRole?: unknown;
   existingAccountStatus: unknown;
   authDisabled: boolean;
-}): { preserveCreatedAt: boolean } {
+}): { preserveCreatedAt: boolean; alreadyAdmin: boolean } {
   if (!i.created && i.authDisabled) {
     throw failedPrecondition(
       "This account is disabled. Reactivate it before making it " +
@@ -465,7 +497,102 @@ export function planProvisionAdmin(i: {
       "This account is not active. Reactivate it before making " +
       "it an administrator.");
   }
-  return { preserveCreatedAt: !i.created };
+  return {
+    preserveCreatedAt: !i.created,
+    alreadyAdmin: !i.created && i.existingRole === "Admin" &&
+      i.existingAccountStatus === "active",
+  };
+}
+
+/**
+ * The full custom-claims mirror (DEC-10, storage-rules 2-doc fix).
+ * Documents stay the source of truth; claims are a read-optimised
+ * copy so `storage.rules` can authorise from the token alone
+ * instead of reading `users/{uid}` + `ngoProfiles/{uid}` (which
+ * exceeds the production cross-service document-read limit).
+ *
+ * `setCustomUserClaims` overwrites the WHOLE object, so every
+ * trusted writer must write all three keys every time, computed
+ * from the source documents — never a partial `{role}`-only write,
+ * which would silently drop the other two.
+ *
+ * Exact keys/values (identical to the document values):
+ * - `role`: "Donor" | "NGO" | "Admin"
+ * - `accountStatus`: "active" | "suspended"
+ * - `verificationStatus`: for NGOs one of "notSubmitted" |
+ *   "pending" | "verified" | "rejected" | "suspended"; for Donor
+ *   and Admin always `null` (key present, value null — even if a
+ *   stray `ngoProfiles` document exists, e.g. an NGO promoted to
+ *   Admin). A verified NGO in rules is therefore exactly
+ *   role == "NGO" && accountStatus == "active" &&
+ *   verificationStatus == "verified".
+ *
+ * An unrecognised role/accountStatus fails closed (no claim write
+ * at all) rather than mirroring a corrupt value into the token.
+ * An NGO whose profile verification value is missing/unrecognised
+ * mirrors as "notSubmitted" — the registration default, which
+ * grants nothing.
+ */
+export interface CustomClaims {
+  role: RoleLabel;
+  accountStatus: AccountStatusValue;
+  verificationStatus: VerificationState | null;
+}
+
+export function buildCustomClaims(i: {
+  role: unknown;
+  accountStatus: unknown;
+  verificationStatus?: unknown;
+}): CustomClaims {
+  if (i.role !== "Donor" && i.role !== "NGO" && i.role !== "Admin") {
+    throw failedPrecondition(
+      "This account has an unrecognised role and its claims " +
+      "cannot be mirrored.");
+  }
+  if (i.accountStatus !== "active" && i.accountStatus !== "suspended") {
+    throw failedPrecondition(
+      "This account has an unrecognised status and its claims " +
+      "cannot be mirrored.");
+  }
+  let verificationStatus: VerificationState | null = null;
+  if (i.role === "NGO") {
+    const v = i.verificationStatus;
+    verificationStatus =
+      v === "notSubmitted" || v === "pending" || v === "verified" ||
+        v === "rejected" || v === "suspended"
+        ? v
+        : "notSubmitted";
+  }
+  return {
+    role: i.role,
+    accountStatus: i.accountStatus,
+    verificationStatus,
+  };
+}
+
+/**
+ * `syncEmailVerified` plan: the UID comes from the Auth token
+ * only and the value from the caller's Auth record only — no
+ * client-supplied field is an input here, so none can be trusted
+ * by construction. Unauthenticated → `unauthenticated`; no
+ * `users/{uid}` profile yet (provisioning has not run) →
+ * `not-found`. Otherwise the mirror is written to match Auth,
+ * in either direction (a revoked verification un-mirrors too).
+ */
+export function planSyncEmailVerified(i: {
+  callerUid: string | undefined;
+  profileExists: boolean;
+  authEmailVerified: boolean;
+}): { uid: string; emailVerified: boolean } {
+  if (!i.callerUid) {
+    throw new ValidationError("unauthenticated",
+      "Sign in to sync email verification.");
+  }
+  if (!i.profileExists) {
+    throw new ValidationError("not-found",
+      "Profile not found. Complete registration first.");
+  }
+  return { uid: i.callerUid, emailVerified: i.authEmailVerified === true };
 }
 
 /* ------------------------------------------------------------------ */

@@ -8,9 +8,16 @@
 // writes under test always go through an authenticated (or guest)
 // context so the real firestore.rules / storage.rules decide.
 //
-// Admin contexts carry the mirrored custom claim role=Admin
-// (DEC-10); the rules additionally require an active trusted
-// users/{uid} Admin document, so both are seeded/set here.
+// Contexts carry the full mirrored claims object (DEC-10:
+// {role, accountStatus, verificationStatus}, verificationStatus
+// null for Donor/Admin) exactly as trusted Functions write it,
+// matching each actor's seeded documents — except the named
+// claim/document mismatch actors (adminNoClaim, adminClaimOnly,
+// and the storage claim-matrix actors below), which exist so
+// claim-vs-document combinations can be tested separately.
+// storage.rules authorises verified-NGO photo reads from claims
+// alone (production 2-document limit); firestore.rules and the
+// admin storage path still require the trusted documents.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -61,22 +68,57 @@ export async function cleanupEnv() {
   contexts.clear();
 }
 
-// uid -> auth token claims. email_verified defaults true; the
-// Admin claim is only present where named, so claim-vs-document
-// combinations can be tested separately.
+// uid -> auth token claims. email_verified defaults true.
+// Provisioned actors carry the full mirrored claims triple
+// matching their seeded documents (see header). Mismatch actors:
+// adminNoClaim (Admin document, no claims), adminClaimOnly
+// (Admin claims, Donor document), ngoNoClaims (verified NGO
+// documents, no claims — the pre-backfill account storage.rules
+// must deny), ngoWrongRoleClaim (verified verificationStatus
+// but Donor role), ngoVerificationSuspended / ngoRejectedClaim
+// (active NGO, non-verified verification claim),
+// ngoStaleVerifiedClaim (verified claims; the storage test seeds
+// suspended/pending documents under it to pin the accepted
+// ~1h revocation lag, bounded to photo reads).
 const ACTORS = {
-  donor1: {},
-  donor2: {},
-  donorSuspended: {},
-  ngo1: {},
-  ngo2: {},
-  ngoUnverified: {},
-  ngoSuspended: {},
-  ngoNoEmail: { email_verified: false },
-  admin1: { role: 'Admin' },
+  donor1: { role: 'Donor', accountStatus: 'active', verificationStatus: null },
+  donor2: { role: 'Donor', accountStatus: 'active', verificationStatus: null },
+  donorSuspended: {
+    role: 'Donor', accountStatus: 'suspended', verificationStatus: null,
+  },
+  ngo1: { role: 'NGO', accountStatus: 'active', verificationStatus: 'verified' },
+  ngo2: { role: 'NGO', accountStatus: 'active', verificationStatus: 'verified' },
+  ngoUnverified: {
+    role: 'NGO', accountStatus: 'active', verificationStatus: 'pending',
+  },
+  ngoSuspended: {
+    role: 'NGO', accountStatus: 'suspended', verificationStatus: 'verified',
+  },
+  ngoNoEmail: {
+    email_verified: false,
+    role: 'NGO', accountStatus: 'active', verificationStatus: 'verified',
+  },
+  admin1: { role: 'Admin', accountStatus: 'active', verificationStatus: null },
   adminNoClaim: {},
-  adminClaimOnly: { role: 'Admin' },
-  adminSuspended: { role: 'Admin' },
+  adminClaimOnly: {
+    role: 'Admin', accountStatus: 'active', verificationStatus: null,
+  },
+  adminSuspended: {
+    role: 'Admin', accountStatus: 'suspended', verificationStatus: null,
+  },
+  ngoNoClaims: {},
+  ngoWrongRoleClaim: {
+    role: 'Donor', accountStatus: 'active', verificationStatus: 'verified',
+  },
+  ngoVerificationSuspended: {
+    role: 'NGO', accountStatus: 'active', verificationStatus: 'suspended',
+  },
+  ngoRejectedClaim: {
+    role: 'NGO', accountStatus: 'active', verificationStatus: 'rejected',
+  },
+  ngoStaleVerifiedClaim: {
+    role: 'NGO', accountStatus: 'active', verificationStatus: 'verified',
+  },
   unprovisioned: {},
   shellUser: {},
   newUser: {},

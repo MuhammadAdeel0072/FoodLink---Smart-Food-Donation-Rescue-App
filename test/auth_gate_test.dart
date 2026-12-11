@@ -269,5 +269,34 @@ void main() {
       expect(find.text('Get Started'), findsNothing);
       await state.auth.logout();
     });
+    testWidgets('provisioning-pending account with no established role '
+        'sees the pending-setup screen with a retry, not an error '
+        'sign-out', (tester) async {
+      final state = testState();
+      await state.auth.addUser(
+        const UserModel(
+          id: 'pending-1',
+          name: 'Pending User',
+          email: 'pending@foodlink.test',
+          phone: '',
+          role: '',
+          provisioningPending: true,
+        ),
+        password: 'Pass1234',
+      );
+      await pumpGate(tester, state);
+      await state.auth.login(
+        email: 'pending@foodlink.test',
+        password: 'Pass1234',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Your account is being set up.'), findsOneWidget);
+      expect(find.text('Check again'), findsOneWidget);
+      expect(find.text("We couldn't open your account."), findsNothing);
+      expect(find.text('Donor Dashboard'), findsNothing);
+      // The session is kept so Check again can retry provisioning.
+      expect(state.auth.currentUser?.provisioningPending, isTrue);
+    });
   });
 }

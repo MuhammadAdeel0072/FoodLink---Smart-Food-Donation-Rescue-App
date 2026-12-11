@@ -88,8 +88,13 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
   void _onAuthEvent(UserModel? user) {
     if (!mounted) return;
     final wasSignedIn = _user != null;
+    // A provisioning-pending account may not have an established
+    // role yet (registration shell only): it is not unresolvable —
+    // build() shows the pending-setup screen with its retry, never
+    // a dashboard. A suspended account is always ended here.
     if (user != null &&
-        (!_isKnownRole(user.role) || user.status == AccountStatus.suspended)) {
+        (user.status == AccountStatus.suspended ||
+            (!_isKnownRole(user.role) && !user.provisioningPending))) {
       // The Firebase session is real but the app has no profile — and
       // therefore no role — for it (Phase 1 profiles are session-only;
       // Phase 4 persists them). Never route an account without an

@@ -2,8 +2,13 @@
 
 Status: **implemented in code, not deployed.** `storage.rules` is in
 the repo and wired in `firebase.json`; deploying it is owner-only
-(`firebase deploy --only storage`) and has not been done. No Blaze
-billing, no Console changes.
+and has not been done. No Blaze billing, no Console changes.
+Production project `foodlink-donor-app-2026`, development project
+`foodlink-donor-app-dev-2026` (`.firebaserc` aliases `prod`/`dev`,
+with `default` = dev so a bare deploy never targets production).
+Deploy to dev first, verify, then prod naming the project
+explicitly. **Backfill existing accounts' custom claims before
+deploying these rules** (see "Claims model" below).
 
 ## Layout
 
@@ -49,18 +54,92 @@ Enforced in three places:
 
 Mirrors the Firestore donation read model (Phase 8 audit aligned
 the pair): the active owner, an admin (mirrored claim **and**
-active Admin document — closed until Functions mirror the claim),
-or a verified active NGO while the listing is open or while it
-holds an **active** pickup lock. Admin/NGO reads are bound to an
-image actually referenced by the donation's `imageRefs`;
-unreferenced/orphan objects are unreadable, and listing object
-names is owner/Admin only (NGOs never list). The checks read the
-trusted Firestore documents via cross-service `firestore.get()`.
+active Admin document), or a verified active NGO while the listing
+is open or while it holds an **active** pickup lock. Admin/NGO
+reads are bound to an image actually referenced by the donation's
+`imageRefs`; unreferenced/orphan objects are unreadable, and
+listing object names is owner/Admin only (NGOs never list).
+
+### Claims model (DEC-10) and the production 2-document limit
+
+`users/{uid}.role` is the source of truth; trusted Cloud Functions
+mirror the **full** claims object `{role, accountStatus,
+verificationStatus}` into the ID token on every trusted write
+(`role` `"Donor"|"NGO"|"Admin"`, `accountStatus`
+`"active"|"suspended"`, `verificationStatus` for NGOs
+`"notSubmitted"|"pending"|"verified"|"rejected"|"suspended"`,
+`null` for Donor/Admin — see `functions/README.md`). All trusted
+writers maintain the full merged object; no partial write exists.
+
+Production Storage rules may read at most **2 unique Firestore
+documents per evaluation** via cross-service `firestore.get()`;
+the emulator does not enforce this. The pre-fix verified-NGO read
+read `users` + `ngoProfiles` + `donations` (3), plus
+`activePickupRequests` on the closed-listing lock path (4), so it
+was expected to deny in production despite emulator passes. The
+NGO read now authorises from claims alone
+(`role == "NGO" && accountStatus == "active" &&
+verificationStatus == "verified"` on `request.auth.token`) and
+keeps only the donation read (plus the lock read when closed).
+The admin path keeps its trusted-document check as stale-claim
+defence (it already fits); owner paths are unchanged. Unique
+documents read per success path (`exists()` + `get()` of one
+document count once; claim checks read none; `get` branches are
+ordered claim-only-NGO → admin → owner so a preceding failed
+branch adds no document beyond the succeeding branch's set):
+
+| Success path | Unique Firestore docs | Count |
+|---|---|---|
+| Owner get / list | `users/{uid}` | 1 |
+| Owner create/update (upload) | `users/{uid}`, `donations/{id}` | 2 |
+| Owner delete | `users/{uid}`, `donations/{id}` | 2 |
+| Admin get | `users/{uid}`, `donations/{id}` | 2 |
+| Admin list | `users/{uid}` | 1 |
+| Verified-NGO get, open listing | `donations/{id}` | 1 |
+| Verified-NGO get, closed + active lock | `donations/{id}`, `activePickupRequests/{id}_{uid}` | 2 |
+
+**Revocation lag (accepted residual):** claims refresh on
+sign-in, roughly hourly, or on a forced client token refresh, so
+a just-suspended or just-unverified NGO may keep reading donation
+photos for up to ~1 hour after the document change. The lag is
+bounded to photo reads — Firestore rules and Functions read the
+trusted documents, so requests, approvals, private
+address/contact and every write stop immediately. The admin path
+has no lag (document check kept). This behaviour is pinned by an
+emulator test (`tests/rules/storage.test.js`, stale-claim case).
+
+**Backfill before deploy:** accounts created before claims
+mirroring may carry role-only claims or none; the NGO photo read
+denies on missing/partial claims (fail closed). Run the owner
+backfill in `functions/README.md` ("Backfill existing accounts'
+claims") in each project before deploying these rules there.
 
 Interim boundary: any future read branch added to `firestore.rules`
 must be mirrored in `storage.rules` by hand. NGO verification
 documents have no Storage path yet — their upload phase has not
 landed, and the catch-all denies them.
+
+### Production verification still required (in dev)
+
+Two emulator divergences mean emulator passes do **not** prove
+these production behaviours; both must be verified against the
+dev project before production deploy:
+
+1. **Null fields:** the Storage emulator's cross-service
+   `firestore.get()` throws when the target document contains a
+   null field (firebase-tools #5251), so the emulator suite seeds
+   donations without null-valued keys. Production donation
+   documents do contain nulls (`preparedOrPackedAt`, `expiredAt`,
+   `moderationReason`, `statusBeforeReview`,
+   `lastWorkflowRequestId`). Verify in dev that a real donation
+   document with those nulls still authorises owner/admin/NGO
+   photo reads.
+2. **Download tokens:** the emulator strips/consumes
+   `firebaseStorageDownloadTokens` before rules evaluation, so a
+   token-only upload succeeds there; the rules deny it twice over
+   (explicit key + empty metadata) and production stores the token
+   as object custom metadata visible to rules. Verify in dev that
+   a client-set download token is denied.
 
 ## Orphan cleanup
 
@@ -82,13 +161,26 @@ landed, and the catch-all denies them.
 
 ## Owner actions still required
 
-1. Review and deploy `storage.rules`
-   (`firebase deploy --only storage`).
-2. Confirm the Storage bucket exists for
-   `foodlink-donor-app-2026` in the Console (creating it is a
-   Console action; if it needs Blaze, that is the DEC-05 decision).
-3. Windows verification: register/sign in as a donor, create a
+1. Run the emulator rules suite on Windows
+   (`tests/rules/README.md`) — it cannot run in the build VM.
+2. Backfill existing accounts' claims in dev, then prod
+   (`functions/README.md`), before deploying these rules to
+   either project.
+3. Confirm the Storage bucket exists in each project in the
+   Console (creating it is a Console action; if it needs Blaze,
+   that is the DEC-05 decision), and confirm bucket/Firestore
+   locations for the DEC-09 region check.
+4. Deploy to dev first
+   (`firebase deploy --only storage --project
+   foodlink-donor-app-dev-2026`), run the null-field and
+   download-token production verifications above plus the photo
+   lifecycle checks there, then deploy to prod naming
+   `foodlink-donor-app-2026` explicitly. Never deploy these rules
+   as-is without the backfill + dev verification steps.
+5. Windows verification: register/sign in as a donor, create a
    donation with photos, confirm upload progress, the objects under
    `donations/{uid}/{donationId}/images/`, display on donor + NGO
-   details, replace/remove, cancel cleanup, and a second donor
-   being refused write access to the first donor's path.
+   details, replace/remove, cancel cleanup, a second donor being
+   refused write access to the first donor's path, and a verified
+   NGO (fresh claims) reading photos of an open listing and of a
+   closed listing it holds an active lock on.

@@ -1,7 +1,11 @@
 // Storage rules tests (DEC-19 / Phase 8): upload validation,
 // read model mirroring Firestore, list split, delete cleanup.
 // Requires BOTH firestore and storage emulators: storage.rules
-// cross-reads Firestore (users, ngoProfiles, donations, locks).
+// cross-reads Firestore (users, donations, locks). Verified-NGO
+// photo reads authorise from mirrored custom claims alone
+// (DEC-10; production 2-document limit — see storage.rules
+// header), so NGO actors carry the full claims triple in
+// helpers.js and ngoProfiles is NOT read by storage.rules.
 //
 // EMULATOR LIMITATION (firebase-tools issue #5251): the Storage
 // emulator's cross-service firestore.get() throws an
@@ -222,14 +226,56 @@ describe('storage read model', () => {
     await assertSucceeds(getBytes(sref(storage('donor1'), IMG)));
     await assertSucceeds(getBytes(sref(storage('admin1'), IMG)));
   });
-  it('verified NGO can read a referenced image of an open listing', async () => {
+  it('verified NGO (claims) can read a referenced image of an open listing', async () => {
     await assertSucceeds(getBytes(sref(storage('ngo1'), IMG)));
+    await assertSucceeds(getBytes(sref(storage('ngo2'), IMG)));
   });
-  it('unverified / suspended NGO and guest cannot read', async () => {
+  it('unverified / suspended NGO claims and guest cannot read', async () => {
+    // ngoUnverified: pending verification claim.
+    // ngoSuspended: suspended accountStatus claim.
+    // ngoVerificationSuspended / ngoRejectedClaim: active NGO
+    // whose verification claim is not 'verified'.
     await assertFails(getBytes(sref(storage('ngoUnverified'), IMG)));
     await assertFails(getBytes(sref(storage('ngoSuspended'), IMG)));
+    await assertFails(
+      getBytes(sref(storage('ngoVerificationSuspended'), IMG)),
+    );
+    await assertFails(getBytes(sref(storage('ngoRejectedClaim'), IMG)));
     await assertFails(getBytes(sref(storage('guest'), IMG)));
     await assertFails(getBytes(sref(storage('donor2'), IMG)));
+  });
+  it('wrong-role and missing claims cannot read (fail closed)', async () => {
+    // verificationStatus 'verified' but role 'Donor': not an NGO.
+    await assertFails(getBytes(sref(storage('ngoWrongRoleClaim'), IMG)));
+    // Verified NGO documents but NO claims (pre-backfill account):
+    // storage.rules reads claims only for this path, so it denies
+    // until the owner backfills — documents alone grant nothing.
+    await seedDoc('users/ngoNoClaims', {
+      role: 'NGO', accountStatus: 'active',
+    });
+    await seedDoc('ngoProfiles/ngoNoClaims', {
+      verificationStatus: 'verified',
+    });
+    await assertFails(getBytes(sref(storage('ngoNoClaims'), IMG)));
+    await assertFails(getBytes(sref(storage('unprovisioned'), IMG)));
+  });
+  // Accepted residual, pinned loudly: claims refresh on sign-in /
+  // ~hourly / forced refresh, so a just-suspended or
+  // just-unverified NGO whose token still carries the verified
+  // triple keeps PHOTO reads for up to ~1h. Firestore rules and
+  // Functions read the documents, so every other surface stops
+  // immediately. If this behaviour is ever tightened, this test
+  // must be changed deliberately, not silently.
+  it('stale verified claims still read photos (revocation lag, photo-only)', async () => {
+    await seedDoc('users/ngoStaleVerifiedClaim', {
+      role: 'NGO', accountStatus: 'suspended',
+    });
+    await seedDoc('ngoProfiles/ngoStaleVerifiedClaim', {
+      verificationStatus: 'suspended',
+    });
+    await assertSucceeds(
+      getBytes(sref(storage('ngoStaleVerifiedClaim'), IMG)),
+    );
   });
   it('orphan / unreferenced object is denied to NGO and admin', async () => {
     await assertFails(getBytes(sref(storage('ngo1'), ORPHAN)));
@@ -254,6 +300,12 @@ describe('storage read model', () => {
       lockDoc({ status: 'released' }),
     );
     await assertFails(getBytes(sref(storage('ngo1'), IMG)));
+    // An active lock does not rescue non-verified claims.
+    await seedDoc(
+      'activePickupRequests/don1_ngoUnverified',
+      lockDoc({ ngoUid: 'ngoUnverified' }),
+    );
+    await assertFails(getBytes(sref(storage('ngoUnverified'), IMG)));
   });
   it('admin claim/doc combinations are enforced for reads', async () => {
     await assertFails(getBytes(sref(storage('adminNoClaim'), IMG)));

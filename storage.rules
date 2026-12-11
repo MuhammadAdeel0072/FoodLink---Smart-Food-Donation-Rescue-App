@@ -1,5 +1,5 @@
 // FoodLink — Firebase Storage security rules (Phase 7, DEC-19;
-// Phase 8 security audit).
+// Phase 8 security audit; production-release claims fix).
 //
 // Deny by default: nothing grants access except the explicit rules
 // below, and the catch-all at the end denies every other path.
@@ -19,26 +19,63 @@
 // Reads mirror the Firestore donation read model: the owner, an
 // admin (mirrored claim + trusted active Admin document), or a
 // verified active NGO while the listing is open or while it holds
-// an ACTIVE pickup lock (a released lock grants nothing). NGO and
-// admin reads are bound to the real donation: its donorUid must
+// an ACTIVE pickup lock (a released lock grants nothing). Admin
+// and NGO reads are bound to the real donation: its donorUid must
 // match the path and the object path must be listed in imageRefs,
 // so removed/orphan objects are not readable. `get` and `list`
 // are split: NGOs never list; only owner/admin may.
 //
-// Deploy (owner only, after review):
-//   firebase deploy --only storage
-// Never edit in the console without copying back here.
+// CLAIMS MODEL (DEC-10): users/{uid}.role remains the source of
+// truth; trusted Cloud Functions mirror the full claims object
+// {role, accountStatus, verificationStatus} into the ID token
+// (role "Donor"|"NGO"|"Admin", accountStatus
+// "active"|"suspended", verificationStatus for NGOs
+// "notSubmitted"|"pending"|"verified"|"rejected"|"suspended",
+// null for Donor/Admin). The verified-NGO read below authorises
+// from those claims alone and deliberately does NOT read
+// users/{uid} or ngoProfiles/{uid}. The admin read keeps its
+// trusted-document check as stale-claim defence (it fits the
+// limit below); owner paths keep their document checks unchanged.
 //
-// PRODUCTION LIMIT (owner decision pending): Storage rules may
-// read at most 2 unique Firestore documents per evaluation. The
-// owner/admin paths read users + donations (2, OK), but the
-// verified-NGO read path reads users + ngoProfiles + donations
-// (3), plus activePickupRequests on the closed-listing lock path
-// (4). That path is expected to fail in production until the
-// owner chooses a fix (e.g. mirroring role/verification into
-// custom claims so the NGO read needs only donations + lock).
-// The emulator does not enforce this limit, so emulator passes
-// do not prove the NGO read path in production.
+// PRODUCTION 2-DOCUMENT LIMIT: production Storage rules may read
+// at most 2 unique Firestore documents per evaluation via
+// cross-service firestore.get()/exists(); the emulator does not
+// enforce this, so emulator passes alone do not prove a path in
+// production. Unique documents read on each success path
+// (exists()+get() of the same document count once; claim checks
+// read none; get branches are ordered so a preceding failed
+// branch adds no document beyond the succeeding branch's set):
+//   owner get / list:        users/{uid}                          = 1
+//   owner create/update:     users/{uid} + donations/{id}         = 2
+//   owner delete:            users/{uid} + donations/{id}         = 2
+//   admin get:               users/{uid} + donations/{id}         = 2
+//   admin list:              users/{uid}                          = 1
+//   verified-NGO open get:   donations/{id}                       = 1
+//   verified-NGO closed get: donations/{id} +
+//                            activePickupRequests/{id}_{uid}    = 2
+// (The pre-fix NGO path read users + ngoProfiles + donations,
+// plus the lock when closed: 3-4 documents, expected to deny in
+// production. That is the defect this claims rewrite removes.)
+//
+// REVOCATION LAG (accepted residual): claims refresh on sign-in,
+// roughly hourly, or on a forced client token refresh, so a
+// just-suspended or just-unverified NGO may keep reading donation
+// photos for up to ~1 hour after the document change. The lag is
+// bounded to photo reads: Firestore rules and Functions still
+// read the trusted documents, so requests, approvals, private
+// address/contact and every write stop immediately. The admin
+// path has no lag (document check kept).
+//
+// BACKFILL BEFORE DEPLOY: accounts created before claims
+// mirroring may carry role-only claims or none, and the NGO read
+// denies when claims are missing (fail closed). Existing
+// accounts in each project must be backfilled with the full
+// claims object before these rules deploy — see
+// functions/README.md ("Backfill existing accounts' claims").
+//
+// Deploy (owner only, after review + backfill, dev first):
+//   firebase deploy --only storage --project <dev-or-prod>
+// Never edit in the console without copying back here.
 
 rules_version = '2';
 
@@ -49,10 +86,6 @@ service firebase.storage {
     function userData(uid) {
       return firestore.get(
         /databases/(default)/documents/users/$(uid)).data;
-    }
-    function ngoProfileData(uid) {
-      return firestore.get(
-        /databases/(default)/documents/ngoProfiles/$(uid)).data;
     }
     function donationData(id) {
       return firestore.get(
@@ -73,13 +106,17 @@ service firebase.storage {
         && request.auth.token.get('role', '') == 'Admin'
         && hasActiveRole('Admin');
     }
-    function isVerifiedNgo() {
-      let p = isSignedIn()
-        && firestore.exists(
-             /databases/(default)/documents/ngoProfiles/$(request.auth.uid))
-        ? ngoProfileData(request.auth.uid) : {};
-      return hasActiveRole('NGO')
-        && p.get('verificationStatus', '') == 'verified';
+    // Verified NGO from mirrored claims ONLY (see header): no
+    // Firestore document read, which is what keeps the NGO read
+    // paths within the production 2-document limit. Missing or
+    // partial claims (pre-mirroring accounts) deny: fail closed
+    // until the owner backfills claims.
+    function hasVerifiedNgoClaim() {
+      return isSignedIn()
+        && request.auth.token.get('role', '') == 'NGO'
+        && request.auth.token.get('accountStatus', '') == 'active'
+        && request.auth.token.get('verificationStatus', '')
+             == 'verified';
     }
     function donationExists(donationId) {
       return firestore.exists(
@@ -151,14 +188,18 @@ service firebase.storage {
     }
 
     match /donations/{donorUid}/{donationId}/images/{imageId} {
-      allow get: if (isSignedIn() && request.auth.uid == donorUid
-                      && hasActiveRole('Donor'))
-        || (isAdmin()
-            && isReferencedImage(donorUid, donationId, imageId))
-        || (isVerifiedNgo()
+      // Branch order matters for the 2-document limit (header):
+      // the claim-only NGO branch first (a failed claim check
+      // reads no document), then admin, then owner — so no
+      // success path reads more than 2 unique documents.
+      allow get: if (hasVerifiedNgoClaim()
             && isReferencedImage(donorUid, donationId, imageId)
             && (isOpenDonation(donationId)
-                || hasActiveDonationLock(donationId)));
+                || hasActiveDonationLock(donationId)))
+        || (isAdmin()
+            && isReferencedImage(donorUid, donationId, imageId))
+        || (isSignedIn() && request.auth.uid == donorUid
+            && hasActiveRole('Donor'));
       // Listing object names is owner/admin only; NGOs receive
       // exact references from the donation document.
       allow list: if (isSignedIn() && request.auth.uid == donorUid

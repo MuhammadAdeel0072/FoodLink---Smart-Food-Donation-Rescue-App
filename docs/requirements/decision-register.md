@@ -20,7 +20,7 @@ user records a decision here (with date and who decided).
 | DEC-06 | Administrator account provisioning process and who may approve NGOs | SRS App. B; §13.1 | Admin claims, `reviewNGOVerification` | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-07 | Local food-handling guidance and legal obligations for the pilot | SRS App. B; §2.3 | Safety copy (FR-71), declaration text (FR-12) | **PENDING USER DECISION** |
 | DEC-08 | Flutter state management going forward: keep `ChangeNotifier`/`DonorState`, split into per-feature notifiers, or adopt a package (Provider, Riverpod, Bloc…) | Audit; NFR-08 | Async/Firebase migration | **DECIDED 2026-12-11** (see Decision log) |
-| DEC-09 | Cloud Functions language (TypeScript or JavaScript), Node runtime version and region | Audit; §8.1 | `functions/` scaffold | **PENDING USER DECISION** |
+| DEC-09 | Cloud Functions language (TypeScript or JavaScript), Node runtime version and region | Audit; §8.1 | `functions/` scaffold | **DECIDED 2026-12-12** — TypeScript + Node 22 + region asia-south1 (co-located with Firestore; see Decision log) |
 | DEC-10 | Role source of truth: Auth custom claims, server-written `users/{uid}.role`, or both (claims mirrored) | Audit; FR-04, §13.1 | Security rules, Functions auth checks | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-11 | What to do with the untracked `legacy/` folder (keep untracked, exclude from analyzer, move outside the repo, delete, or commit). It currently causes 61 `flutter analyze` errors | Audit | Clean analyzer baseline | **PENDING USER DECISION** |
 | DEC-12 | Migration of status enums to SRS §6.2/§6.3 (handling of `requested`, `delivered`, `removed`; whether Draft is used; stored vs computed Expired) | Audit; FR-38 | Data model, all workflow code and tests | **DECIDED 2026-12-10** (see Decision log) |
@@ -276,3 +276,43 @@ Record each decision when it is made:
   live in the emulator only (DEC-18). Auth plan §8 #10, §6 #11.
 - Affected requirements / docs updated: Phase 1 test setup (`USE_EMULATORS`
   dart-define wiring); firebase-implementation-plan.md §2 step 5.
+
+### DEC-09 — Cloud Functions language, runtime and region
+- Decision: TypeScript, Node 22 (`engines.node: "22"`), region
+  **asia-south1**, co-located with Firestore. Verified in the
+  Firebase Console 2026-12-12: dev project
+  `foodlink-donor-app-dev-2026` Firestore database created in
+  asia-south1 (production/locked mode); production project
+  `foodlink-donor-app-2026` had no database yet and its database
+  is to be created in asia-south1 as well. The single
+  `setGlobalOptions` region in `functions/src/index.ts` and the
+  client provisioner default region both name asia-south1.
+- Recorded / date: 2026-12-12, per the owner's production-release
+  brief and the production-readiness audit. Node 22 is forced by
+  the locked dependencies (firebase-admin 14.6.0 requires Node
+  ≥22; the Node 20 runtime is decommissioned), and TypeScript is
+  the existing scaffold language. This entry does **not** decide
+  Blaze billing or any release identity — those remain owner
+  decisions (DEC-05 billing gate unchanged).
+- Rationale: the Node 20 pin was undeployable with the locked
+  firebase-admin; region must match where Firestore/Storage
+  actually live or every callable fails.
+- Affected requirements / docs updated: §8.1;
+  `functions/package.json`, `functions/README.md`,
+  `docs/firebase/final-report.md`, `docs/firebase/security-audit.md`.
+
+### DEC-05 — Environment project IDs (note)
+- Note: the owner has named the environments — production
+  `foodlink-donor-app-2026`, development
+  `foodlink-donor-app-dev-2026` (emulator `demo-foodlink`).
+  `.firebaserc` records aliases `prod`/`dev` with `default` =
+  dev, so a bare deploy never targets production; deploys should
+  still name `--project` explicitly, dev first.
+- Recorded / date: 2026-12-12, per the owner's production-release
+  brief. This note does not change the DEC-05 decision above:
+  Blaze billing and Functions deployment still need explicit
+  owner approval, and the backup approach / deployment owner
+  points remain open.
+- Affected requirements / docs updated: `.firebaserc`,
+  `docs/firebase/final-report.md`, `docs/firebase/storage.md`,
+  `functions/README.md`.

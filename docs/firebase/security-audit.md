@@ -1,12 +1,55 @@
 # FoodLink — Phase 8 Security Rules and Authorization Audit
 
-Status: audit + in-repo fixes complete (2026-12-11). **Nothing in
-this document has been deployed.** Firestore rules, Storage rules
-and Cloud Functions remain undeployed; Blaze billing and DEC-09
-(Functions language/runtime/region) are still pending owner
-decisions (DEC-05). Production guarantees therefore still depend
-on whatever rules currently exist in the `foodlink-donor-app-2026`
-project, which this phase did not inspect or change.
+Status: audit + in-repo fixes complete (2026-12-11), plus the
+production-release code fixes below. **Nothing in this document
+has been deployed.** Firestore rules, Storage rules and Cloud
+Functions remain undeployed; Blaze billing is still a pending
+owner decision (DEC-05), and the DEC-09 region is provisional
+pending the Firestore/bucket location check (Node 22 +
+TypeScript are decided — see the decision register). Production
+guarantees therefore still depend on whatever rules currently
+exist in the `foodlink-donor-app-2026` (prod) project, which
+this phase did not inspect or change; dev is
+`foodlink-donor-app-dev-2026`.
+
+## Production-release update (code only, undeployed)
+
+- **Storage 2-document limit — resolved in code, pending
+  backfill + deploy.** Production Storage rules read at most 2
+  unique Firestore documents per evaluation (emulator does not
+  enforce). The verified-NGO photo read previously read `users`
+  + `ngoProfiles` + `donations` (+ lock when closed) = 3–4 and
+  was expected to deny in production. It now authorises from the
+  mirrored claims triple (`role`/`accountStatus`/
+  `verificationStatus`, DEC-10; documents remain the source of
+  truth, every trusted writer re-mirrors the full object) and
+  reads only `donations` (open, 1) or `donations` +
+  `activePickupRequests` (closed with lock, 2). Owner/admin
+  paths unchanged (≤2; admin keeps claim + trusted-document
+  check). Full enumeration: `storage.md`. Existing accounts
+  must be claims-backfilled per project before these rules
+  deploy (`functions/README.md`); missing claims deny (fail
+  closed).
+- **Claims revocation lag — accepted residual.** Claims refresh
+  on sign-in, roughly hourly, or on forced refresh, so a
+  just-suspended/unverified NGO may keep **photo reads only**
+  for up to ~1 hour. Firestore rules/Functions read the trusted
+  documents, so requests, approvals, private data and writes
+  stop immediately; admin reads have no lag. Pinned by an
+  emulator test so any tightening is a deliberate change.
+- Also fixed in code in the same release train (details in
+  `final-report.md`): donor/unverified-NGO browse query scoping,
+  device-token platform casing, `completeRegistration` +
+  `syncEmailVerified` client wiring, `OWNER_UID` secret binding
+  (`defineSecret` + `secrets: [...]`), Node 22 engines,
+  `firestore.indexes.json` (single composite
+  `donations(status, safeUseDeadline)`), `.firebaserc`
+  (default alias = dev).
+- Still deployment-blocked: Blaze approval, Functions/rules/
+  indexes deployment (dev first), claims backfill, emulator
+  suite on Windows, and dev-project verification of the two
+  emulator divergences (null-field cross-service reads,
+  download-token metadata denial — `storage.md`).
 
 ## Scope and method
 
@@ -129,16 +172,28 @@ login/reset errors non-enumerating; Admin monitoring-only.
    `flutter test`; `npm test` in `functions/`; run the emulator
    rules tests (`tests/rules/README.md`) against a demo project.
    Fix any rule-syntax or access-limit failures before deploying.
-2. Confirm which environment `foodlink-donor-app-2026` is
-   (DEC-05 remnant: dev or prod) and take a Firestore backup /
-   decide the backup approach.
-3. Deploy Firestore rules: `firebase deploy --only firestore:rules`.
-4. Deploy Storage rules: `firebase deploy --only storage`
-   (confirm the bucket first).
-5. Decide DEC-09, approve Blaze, deploy Functions:
-   `firebase deploy --only functions`.
+2. Environments are named: prod `foodlink-donor-app-2026`, dev
+   `foodlink-donor-app-dev-2026` (`.firebaserc` default = dev).
+   Take a Firestore backup / decide the backup approach
+   (DEC-05 remnant), and confirm Firestore/bucket locations
+   against the provisional DEC-09 region (us-central1).
+3. Deploy to **dev first**, naming the project explicitly:
+   Firestore rules + indexes
+   (`firebase deploy --only firestore --project
+   foodlink-donor-app-dev-2026`).
+4. Backfill existing accounts' claims in dev
+   (`functions/README.md`), confirm the bucket, then deploy
+   Storage rules to dev and verify the null-field and
+   download-token behaviours there (`storage.md`). Do not deploy
+   storage rules as-is to any project before its backfill.
+   Repeat rules/indexes/backfill/storage for prod only after dev
+   verification.
+5. Approve Blaze (DEC-05), set the `OWNER_UID` secret per
+   project, deploy Functions (Node 22) to dev, verify, then
+   prod: `firebase deploy --only functions --project <project>`.
 6. Provision/verify Admin accounts (owner-only, DEC-06) and
-   confirm custom-claim mirroring (`role` claim + active Admin
+   confirm full custom-claim mirroring
+   (`{role, accountStatus, verificationStatus}` + active Admin
    document both present) before relying on Admin branches.
 7. Re-audit after deployment: cross-user denial checks against
    the real project, registration → provisioning → re-login,
@@ -155,3 +210,9 @@ login/reset errors non-enumerating; Admin monitoring-only.
   with no related donation/request remaining session-only
   (no durable collection yet) are documented, not silently
   accepted as solved.
+- Claims revocation lag on NGO photo reads (up to ~1h, bounded
+  to photos; see the production-release update above) is an
+  accepted residual of the 2-document-limit fix. The 2-document
+  defect itself is resolved in code only — it stays a live risk
+  until claims backfill + rules deployment + dev verification
+  complete, in that order.

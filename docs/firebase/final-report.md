@@ -1,11 +1,14 @@
 # FoodLink — Firebase Implementation Final Report (Phase 10)
 
-Date: 2026-12-11. Repository:
+Date: 2026-12-11; production-release status update 2026-12-12.
+Repository:
 `MuhammadAdeel0072/FoodLink---Smart-Food-Donation-Rescue-App`, branch
-`main`, HEAD at report time `1252978b` (Phase 9) plus this Phase 10
-change set (uncommitted at writing; see §14). Firebase project
-configured in repo: `foodlink-donor-app-2026` (DEC-05 dev/prod
-identity still to confirm).
+`main`, HEAD at original report time `1252978b` (Phase 9) plus the
+Phase 10 change set (see §14). Firebase projects (DEC-05):
+production `foodlink-donor-app-2026`, development
+`foodlink-donor-app-dev-2026`; emulator project `demo-foodlink`.
+`.firebaserc` aliases `prod`/`dev` with `default` = dev, so a bare
+deploy never targets production.
 
 ## Final status
 
@@ -13,17 +16,41 @@ identity still to confirm).
 
 Justification, from evidence rather than optimism: Phases 0–9 are
 implemented in code, rules, Functions source and tests, and Phase 10
-acceptance verification passes in the build VM (§11–§13). But the
-critical workflows do **not** yet work against the live project:
-Firestore/Storage rules are undeployed, Cloud Functions are
-undeployed (Blaze billing + DEC-09 pending owner approval), trusted
-role provisioning therefore cannot run (a newly registered user
-cannot sign back in after logout — the deliberate fail-closed
-boundary), and FCM delivery is not operational. Those unblock only
-with the owner actions in §15–§16, in the order given in the
-deployment checklist at the end. This is therefore not "fully
-implemented and verified", and more than Console setup alone: it
-needs the owner's billing/deployment approval.
+acceptance verification passes in the build VM (§11–§13). The
+production-release code fixes are also done (next paragraph). But
+the critical workflows do **not** yet work against the live
+projects: Firestore/Storage rules and indexes are undeployed,
+Cloud Functions are undeployed (Blaze billing still needs owner
+approval; DEC-09 region provisional pending the Firestore/bucket
+location check), trusted role provisioning therefore cannot run
+until Functions deploy (a newly registered user cannot sign back
+in after logout — the deliberate fail-closed boundary), existing
+accounts' custom claims are not yet backfilled, and FCM delivery
+is not operational. Those unblock only with the owner actions in
+§15–§16, in the order given in the deployment checklist at the
+end. This is therefore not "fully implemented and verified", and
+more than Console setup alone: it needs the owner's
+billing/deployment approval, then live verification. The label
+above stays until Blaze, deployment and live verification are
+done.
+
+Production-release code fixes (done in code, undeployed):
+donor/unverified-NGO browse query scoping so `loadDonations`
+matches the donations read rule; device-token platform values
+lowercased (`ios`/`macos`) to match the rules; the app now calls
+`completeRegistration` and `syncEmailVerified` (registration no
+longer dead-ends after logout once Functions deploy);
+`provisionAdmin` binds the `OWNER_UID` secret via `defineSecret`
++ `secrets: [...]`; Functions engines moved to Node 22
+(firebase-admin 14.6.0 requires ≥22; Node 20 runtime
+decommissioned); full custom-claims mirroring
+(`{role, accountStatus, verificationStatus}`, DEC-10) in every
+trusted writer plus the `storage.rules` verified-NGO read
+rewritten to claims, fixing the production 2-document limit
+(§7, `storage.md`); `firestore.indexes.json` created (single
+composite `donations(status ASC, safeUseDeadline ASC)`) and wired
+in `firebase.json`; `.firebaserc` added (default = dev). No
+Hosting was added.
 
 Proven in VM vs static-only vs deployment-blocked is distinguished
 throughout; §13 states the emulator position honestly.
@@ -73,9 +100,11 @@ All implemented in-repo and pushed to `main` (hashes in §14):
 ## 2. Partially completed phases
 
 - **Phase 4 (trusted provisioning):** code/rules/Functions source
-  complete; operationally partial — `completeRegistration` is not
-  called by the app and cannot run until Functions deploy; interim
-  provisioning is the owner Admin-SDK script (`admin-provisioning.md`).
+  complete and the app now calls `completeRegistration` +
+  `syncEmailVerified`; operationally partial until Functions
+  deploy (Blaze) — interim provisioning is the owner Admin-SDK
+  script (`admin-provisioning.md`), and existing accounts need
+  the claims backfill (`functions/README.md`).
 - **Phase 6 (race-proofing):** eligibility/lock/counter-delta/
   transition rules encoded client+rules; full counter derivation
   under concurrency and approval-time Auth-email recheck wait for
@@ -97,21 +126,29 @@ No phase is blocked in implementation. Deployment is blocked by:
    Functions (and scheduled jobs); explicitly not enabled without
    owner approval. Blocks trusted provisioning, claims mirroring,
    scheduled expiry, FCM delivery, server audit.
-2. **DEC-09 pending** — Functions language/Node runtime/region.
-   Scaffold defaults are provisional: TypeScript, Node 20,
-   us-central1. Note the dependency finding in §5: locked
-   `firebase-admin 14.6.0` declares Node ≥22, conflicting with the
-   Node 20 pin — resolve as part of DEC-09 before deploying.
-3. **Rules deployment is owner-only** — Firestore + Storage rules
-   undeployed; production is governed by whatever rules already
+2. **DEC-09 region provisional** — TypeScript + Node 22 decided
+   (decision register); region is provisionally asia-south1
+   pending confirmation of the Firestore database and Storage
+   bucket locations. If they differ, change the one
+   `setGlobalOptions` line and the client provisioner region
+   before deploying, or callables fail.
+3. **Rules/indexes deployment is owner-only** — Firestore rules,
+   `firestore.indexes.json` and Storage rules undeployed (dev
+   first); production is governed by whatever rules already
    exist in `foodlink-donor-app-2026` (not inspected or changed).
-4. **Emulator verification not run** — no Firebase CLI/Java in the
-   build VM (§13); must pass on Windows before rules deploy.
-5. **DEC-05 remnants** — which environment `foodlink-donor-app-2026`
-   serves as, backup approach, deployment owner.
+   Storage rules must not deploy to a project before that
+   project's claims backfill.
+4. **Emulator verification not run in this VM** — the suite
+   cannot run here (§13); must pass on Windows before rules
+   deploy. Null-field and download-token behaviours additionally
+   need dev-project verification (`storage.md`).
+5. **DEC-05 remnants** — backup approach and deployment owner
+   (project identities are settled: prod
+   `foodlink-donor-app-2026`, dev
+   `foodlink-donor-app-dev-2026`, default alias dev).
 6. **Pending decisions** (reported, not decided here): DEC-01 pilot
    city/testers, DEC-02 food categories, DEC-07 food-handling
-   guidance/legal, DEC-09 (above), DEC-11 `legacy/` disposition,
+   guidance/legal, DEC-09 region (above), DEC-11 `legacy/` disposition,
    DEC-14 stale `pubspec.lock` item (may be moot), DEC-15
    retention/deletion, DEC-16 branch strategy (register text
    predates direct-to-main), DEC-17 theme consolidation, DEC-20
@@ -158,9 +195,9 @@ matching platform-interface/web companions):
 
 Functions (`functions/package.json`, lockfile present):
 `firebase-admin ^14.6.0`, `firebase-functions ^7.4.0`, dev
-`typescript ^5.6.0` (5.9.3); `engines.node: "20"` — **conflicts
-with firebase-admin 14.6.0's Node ≥22 requirement; fix under
-DEC-09 before deployment.**
+`typescript ^5.6.0` (5.9.3); `engines.node: "22"` (DEC-09:
+firebase-admin 14.6.0 requires Node ≥22 and the Node 20 runtime
+is decommissioned).
 
 Rules tests (`tests/rules/package.json`, no lockfile tracked):
 dev `@firebase/rules-unit-testing ^4.0.1`, `firebase ^11.0.0`,
@@ -197,17 +234,24 @@ denied, trusted fields never client-writable:
 
 Plan-only, not built: `donationImages`, `complaints`, `reviews`
 collections (images are `imageRefs` paths; issue reports
-session-only). Composite indexes needed at deploy:
-`donations(status, safeUseDeadline)`,
-`pickupRequests(donationId, status)` — no `firestore.indexes.json`
-yet.
+session-only). `firestore.indexes.json` now exists with the single
+genuine composite index, `donations(status ASC, safeUseDeadline
+ASC)` for the expiry sweep (`fieldOverrides: []`), wired as
+`firestore.indexes` in `firebase.json`; deploying it is
+owner-only, dev first.
 
 ## 7. Storage structure
 
 `donations/{donorUid}/{donationId}/images/{imageId}.jpg|png` only,
 plus deny catch-all. UID segment lets rules prove ownership from the
 path (documented deviation from plan §5); Phase 8 additionally
-cross-reads Firestore. DEC-19: JPEG/PNG, ≤5 MB, ≤5 per donation
+cross-reads Firestore. Verified-NGO reads authorise from mirrored
+custom claims (DEC-10) so every success path reads ≤2 unique
+Firestore documents, the production Storage limit (open listing 1,
+closed-with-lock 2; owner/admin ≤2 with document checks kept) —
+enumeration, ~1h photo-only revocation lag and the
+backfill-before-deploy requirement are in `storage.md`. DEC-19:
+JPEG/PNG, ≤5 MB, ≤5 per donation
 (count enforced app-side + `imageRefs` bound; not expressible in
 Storage rules). `imageRefs` stores paths, never URLs/binaries;
 display via authenticated byte download (no `getDownloadURL()`
@@ -236,10 +280,11 @@ only when the emulator suites pass (§13).
 
 ## 9. Cloud Functions implemented
 
-16 functions, source/tests/docs only, **not deployed**
+17 functions, source/tests/docs only, **not deployed**
 (`functions/src/index.ts` + `validation.ts` pure logic):
 
-- Callable (12): `completeRegistration`, `reviewNGOVerification`,
+- Callable (13): `completeRegistration`, `syncEmailVerified`,
+  `reviewNGOVerification`,
   `setAccountStatus`, `provisionAdmin`, `submitPickupRequest`,
   `decidePickupRequest`, `confirmPickup`, `cancelPickupRequest`,
   `confirmHandover`, `confirmCollection`, `refuseCollection`,
@@ -348,15 +393,19 @@ Phase 0.
 
 ## 15. Required manual Firebase Console actions
 
-In deployment-checklist order (below): confirm whether
-`foodlink-donor-app-2026` is Dev or Prod and create/name the second
-environment (DEC-05); decide Firestore backup approach; confirm
-the Storage bucket exists (creating it is a Console action, may
+In deployment-checklist order (below): environments are named
+(prod `foodlink-donor-app-2026`, dev
+`foodlink-donor-app-dev-2026`, `.firebaserc` default = dev);
+decide Firestore backup approach; confirm Firestore/bucket
+locations (DEC-09 region check) and that the Storage bucket
+exists in each project (creating it is a Console action, may
 need Blaze); Blaze upgrade (owner approval only);
-`firebase functions:secrets:set OWNER_UID`; verify custom claims,
-Auth Disabled state after suspension, and Cloud Scheduler jobs;
-set Console password policy to the decided policy; create the two
-composite indexes (§6) or `firestore.indexes.json`; iOS/APNs —
+`firebase functions:secrets:set OWNER_UID` once per project;
+backfill existing accounts' claims per project before deploying
+storage rules there; verify custom claims, Auth Disabled state
+after suspension, and Cloud Scheduler jobs; set Console password
+policy to the decided policy; deploy `firestore.indexes.json`
+(§6) with the Firestore rules, dev first; iOS/APNs —
 APNs Auth Key upload (needs Mac + Apple Developer account; never
 commit the `.p8`), Xcode push capability, physical-iPhone verify.
 Android needs no Console change beyond the existing registration;
@@ -368,8 +417,8 @@ Console without copying back to the repo.
 Blaze (pay-as-you-go) is required for Cloud Functions deployment
 and its scheduled jobs, and possibly Storage bucket creation. It
 has **not** been enabled and must not be without explicit owner
-approval (DEC-05). DEC-09 (runtime/region — including the Node
-20 vs ≥22 conflict in §5) must be decided with it. FCM itself
+approval (DEC-05). DEC-09 language/runtime are decided
+(TypeScript, Node 22); only the region check remains. FCM itself
 needs no separate billing step. No other paid service is used.
 
 ## 17. Exact Windows commands for final local verification
@@ -402,20 +451,39 @@ deliver, image upload/display, push delivery on a real device.
 
 ## Owner deployment checklist (in order)
 
+Dev first for every step; name the project explicitly on every
+deploy (`.firebaserc` default is dev, but do not rely on it).
+Repeat for prod only after dev verification passes.
+
 1. Windows verification above; fix any emulator rule-syntax or
    access-limit failures first.
-2. Confirm Dev/Prod identity of `foodlink-donor-app-2026`, backup
-   decision, Storage bucket, composite indexes.
-3. `firebase deploy --only firestore:rules`
-4. `firebase deploy --only storage`
-5. Decide DEC-09 (incl. Node runtime fix), approve Blaze, set
-   `OWNER_UID` secret, `firebase deploy --only functions`; confirm
-   Scheduler jobs enabled; land client callable wiring + rules
-   denying direct workflow writes in the same release train.
-6. Provision/verify Admins (owner-only, DEC-06); confirm claim +
-   active Admin doc before relying on Admin branches.
-7. Live re-audit: cross-user denials, registration→provisioning→
-   re-login, NGO verification review, mid-session suspension,
-   image lifecycle, expiry job, push end-to-end, plus the
-   `security-audit.md` residuals.
-8. Later/separate: App Check, iOS/APNs, pending decisions (§3).
+2. Backup decision; confirm Firestore/bucket locations against
+   the provisional DEC-09 region (asia-south1) and that each
+   project's Storage bucket exists.
+3. Approve Blaze (DEC-05); set `OWNER_UID` secret per project;
+   deploy Functions to dev
+   (`firebase deploy --only functions --project
+   foodlink-donor-app-dev-2026`); confirm Scheduler jobs enabled.
+4. Deploy Firestore rules + indexes to dev
+   (`firebase deploy --only firestore --project
+   foodlink-donor-app-dev-2026`).
+5. Backfill existing accounts' claims in dev
+   (`functions/README.md`), **then** deploy Storage rules to dev
+   (`firebase deploy --only storage --project
+   foodlink-donor-app-dev-2026`). Never deploy storage rules
+   as-is to a project before its backfill — pre-mirroring NGO
+   accounts would lose photo reads (fail closed), and the
+   null-field / download-token behaviours must be verified in
+   dev first (`storage.md`).
+6. Provision/verify Admins (owner-only, DEC-06); confirm full
+   claims triple + active Admin doc before relying on Admin
+   branches.
+7. Live re-audit in dev: cross-user denials,
+   registration→provisioning→re-login, NGO verification review,
+   mid-session suspension, image lifecycle (incl. verified-NGO
+   open/closed photo reads), expiry job, push end-to-end, plus
+   the `security-audit.md` residuals. Then repeat steps 3–6 for
+   prod (`foodlink-donor-app-2026`) and re-audit there.
+8. Later/separate: App Check, iOS/APNs, pending decisions (§3),
+   rules denying direct workflow writes once callable wiring is
+   live-proven.

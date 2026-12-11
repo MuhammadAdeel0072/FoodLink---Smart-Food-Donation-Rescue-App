@@ -258,13 +258,18 @@ class PushNotificationService {
   PushNotificationService({
     required this.client,
     required this.tokenStore,
-    required this.platform,
-  });
+    required String platform,
+  }) : platform = platform.toLowerCase();
 
   final PushMessagingClient client;
   final DeviceTokenStore tokenStore;
 
-  /// Platform label stored with the token ('android', 'ios', …).
+  /// Platform label stored with the token, always lowercase
+  /// ('android', 'ios', 'macos', …): `firestore.rules` allows only
+  /// the lowercase enum, while `TargetPlatform.name` yields
+  /// 'iOS'/'macOS' — which the rules denied, silently breaking
+  /// device-token registration on Apple platforms. Normalised
+  /// here so no caller can reintroduce the casing.
   final String platform;
 
   PushPermissionStatus _permission = PushPermissionStatus.notDetermined;
