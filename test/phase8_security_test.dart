@@ -226,8 +226,12 @@ void main() {
   });
 
   group('static rules invariants (Phase 8)', () {
-    final firestore = File('firestore.rules').readAsStringSync();
-    final storage = File('storage.rules').readAsStringSync();
+    final firestore = File('firestore.rules')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
+    final storage = File('storage.rules')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
 
     test('guests get no existence oracle', () {
       // Every resource == null read requires sign-in.

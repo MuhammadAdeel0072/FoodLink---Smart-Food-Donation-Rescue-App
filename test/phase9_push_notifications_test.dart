@@ -427,7 +427,9 @@ void main() {
   });
 
   group('rules shape (static; emulator run is owner-side)', () {
-    final rules = File('firestore.rules').readAsStringSync();
+    final rules = File('firestore.rules')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
 
     test('deviceTokens: own-token only, closed fields, deny default', () {
       expect(rules, contains('match /deviceTokens/{id}'));

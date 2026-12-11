@@ -18,7 +18,10 @@ void main() {
   late String rules;
 
   setUpAll(() {
-    rules = File('firestore.rules').readAsStringSync();
+    // Normalize CRLF (Windows checkout) so multi-line literals match.
+    rules = File('firestore.rules')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
   });
 
   test('the rules file exists and targets Firestore', () {

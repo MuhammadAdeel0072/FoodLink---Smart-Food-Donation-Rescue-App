@@ -323,7 +323,9 @@ void main() {
   });
 
   group('storage.rules invariants', () {
-    final rules = File('storage.rules').readAsStringSync();
+    final rules = File('storage.rules')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
 
     test('deny by default with a catch-all', () {
       expect(rules, contains('match /{allPaths=**}'));
