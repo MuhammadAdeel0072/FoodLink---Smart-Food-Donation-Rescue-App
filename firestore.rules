@@ -757,15 +757,22 @@ service cloud.firestore {
                       && oldS in ['collected', 'completed',
                                   'partiallyCollected'])))
             // Named single-request transition with exact delta.
-            // Actor: active donor owner, the request's NGO holding
-            // an active lock (pre-batch; collect/cancel release it
-            // in this batch), or admin dispute-close.
+            // Actor: active donor owner, admin dispute-close, or
+            // the request's NGO holding an active lock (pre-batch;
+            // collect/cancel release it in this batch). Pure OR
+            // reorder (expression budget): the admin alternative
+            // is checked before the NGO role read, and the cheap
+            // claim check gates the request read (isAdmin implies
+            // the claim, so the added conjunct changes nothing;
+            // namedWorkflowDeltaMatches already proved the named
+            // request exists, so the read cannot error here).
             || (namedWorkflowDeltaMatches(id)
               && ((isDonationOwner() && isActiveDonor())
-                  || (isActiveNgoRole() && hasDonationLock(id))
-                  || (requestData(request.resource.data.get('lastWorkflowRequestId', ''))
-                        .get('status', '') == 'disputed'
-                      && isAdmin())))
+                  || (hasAdminClaim()
+                      && requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                           .get('status', '') == 'disputed'
+                      && isAdmin())
+                  || (isActiveNgoRole() && hasDonationLock(id))))
           );
       }
 
@@ -859,24 +866,53 @@ service cloud.firestore {
       // when it can possibly grant. The owner branch requires
       // ownership, no lastWorkflowRequestId change, and an
       // owner transition; the admin branch requires the mirrored
-      // Admin claim (isAdmin also rechecks the trusted doc).
-      // When a discriminator fails the branch is provably false,
-      // so skipping it preserves the exact OR semantics,
-      // including overlaps (donor cancel via owner or workflow,
-      // admin expiry via admin or workflow). The affected set is
-      // computed once and shared.
+      // Admin claim (isAdmin also rechecks the trusted doc), an
+      // admin-moderation transition, and unchanged counters;
+      // the workflow branch requires no moderation keys in the
+      // affected set. When a discriminator fails the branch is
+      // provably false (see below), so skipping it preserves
+      // the exact OR semantics, including overlaps (donor
+      // cancel via owner or workflow, admin expiry via admin
+      // or workflow). The affected set is computed once and
+      // shared.
       function donationUpdateOk(id) {
         let aff = affected();
+        let oldS = oldStatus();
+        let newS = newStatus();
         let ownerCandidate = isDonationOwner()
           && !('lastWorkflowRequestId' in aff)
-          && ((oldStatus() in ['draft', 'available']
-                && newStatus() == oldStatus())
-              || (oldStatus() == 'draft' && newStatus() == 'available')
-              || (oldStatus() in ['draft', 'available']
-                && newStatus() == 'cancelled'));
+          && ((oldS in ['draft', 'available'] && newS == oldS)
+              || (oldS == 'draft' && newS == 'available')
+              || (oldS in ['draft', 'available']
+                && newS == 'cancelled'));
+        // Admin branch proof: its four sub-branches grant only
+        // hide (newS underReview), restore (oldS underReview),
+        // remove (newS cancelled), or expire (newS expired), and
+        // its preamble requires allocated/reserved/collected
+        // unchanged (same get-with-default equality as the
+        // branch, so legacy absent counters initialising to 0
+        // stay candidates). A workflow write by an admin (e.g.
+        // dispute-cancel moving counters to available) fails
+        // this discriminator and skips the branch entirely.
+        let adminCandidate = hasAdminClaim()
+          && (newS in ['underReview', 'cancelled', 'expired']
+              || oldS == 'underReview')
+          && request.resource.data.get('allocatedQuantity', 0)
+               == resource.data.get('allocatedQuantity', 0)
+          && request.resource.data.get('reservedQuantity', 0)
+               == resource.data.get('reservedQuantity', 0)
+          && request.resource.data.get('collectedQuantity', 0)
+               == resource.data.get('collectedQuantity', 0);
+        // Workflow branch proof: its affected-keys allowlist
+        // excludes the three moderation keys, so any of them in
+        // the affected set makes its hasOnly false. Pure admin
+        // moderation writes therefore skip the workflow branch.
+        let workflowCandidate = !('moderationReason' in aff)
+          && !('statusBeforeReview' in aff)
+          && !('cancelledByAdmin' in aff);
         return (ownerCandidate && donationOwnerOk(id, aff))
-          || (hasAdminClaim() && donationAdminOk(id, aff))
-          || donationWorkflowOk(id, aff);
+          || (adminCandidate && donationAdminOk(id, aff))
+          || (workflowCandidate && donationWorkflowOk(id, aff));
       }
 
       allow update: if donationUpdateOk(id);
