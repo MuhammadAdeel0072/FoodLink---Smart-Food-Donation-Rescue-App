@@ -48,11 +48,17 @@ class AccountFieldError extends ArgumentError {
 ///   performs no credential check by design (DEC-18 interim; removal
 ///   belongs to Phase 5). They never touch Firebase.
 ///
+/// Phase 3 adds email verification and password reset (FR-03):
+/// [sendEmailVerification], [sendPasswordResetEmail] and
+/// [refreshCurrentUser]. The verification flag lives on [UserModel]
+/// ([UserModel.emailVerified], mirrored from the Firebase user) and is
+/// refreshed with [refreshCurrentUser] — never set by client code
+/// ([checkUpdateAllowed] refuses changes to it through [updateUser]).
+/// Only NGO pickup requests are gated on it; it is separate from NGO
+/// verification and never implies it.
+///
 /// Deliberately NOT in this phase (later phases own them):
 ///
-/// * email verification and password reset (Phase 3) — there is no
-///   `sendPasswordResetEmail`, no `sendEmailVerification`, and no
-///   `emailVerified` field on [UserModel] yet;
 /// * server-controlled roles, custom claims and Firestore user documents
 ///   (Phase 4) — [UserModel.role] is still a client-side string in
 ///   Phase 1, and the profile data held here is session-only: a restart
@@ -111,6 +117,25 @@ abstract class AuthRepository {
 
   /// Ends the session.
   Future<void> logout();
+
+  /// Sends a verification email to the signed-in user (FR-03, Phase 3).
+  /// Called after registration and again from the resend action.
+  /// Throws [StateError] when nobody is signed in.
+  Future<void> sendEmailVerification();
+
+  /// Sends a password-reset email to [email] (FR-03, Phase 3). Never
+  /// reveals whether the email is registered: an unknown email
+  /// succeeds exactly like a known one (FR-09). Throws
+  /// [AccountFieldError] for a malformed email address.
+  Future<void> sendPasswordResetEmail(String email);
+
+  /// Re-reads the signed-in user's verification state from the server
+  /// and returns the updated user (FR-03, Phase 3). The refreshed
+  /// [UserModel.emailVerified] is emitted on [authStateChanges], so
+  /// the verification banner and the NGO request guard see it without
+  /// a re-login. Returns null when nobody is signed in. Never signs
+  /// the user out.
+  Future<UserModel?> refreshCurrentUser();
 
   /// Updates the signed-in user's own name and phone. The email, role,
   /// account status and ID cannot change here.
@@ -233,19 +258,23 @@ abstract class AuthRepository {
     }
   }
 
-  /// The [updateUser] guard (SRS §8.3): the stored record's ID, email
-  /// and role cannot change. Profile fields, account status and
-  /// verification status may change; everything else goes through the
-  /// dedicated methods. Throws [ArgumentError] on a forbidden change.
+  /// The [updateUser] guard (SRS §8.3): the stored record's ID, email,
+  /// role and email-verification flag cannot change. Profile fields,
+  /// account status and verification status may change; everything else
+  /// goes through the dedicated methods. [emailVerified] is read from
+  /// Firebase only (Phase 3: `reload()`), never written by client code.
+  /// Throws [ArgumentError] on a forbidden change.
   static void checkUpdateAllowed({
     required UserModel existing,
     required UserModel updated,
   }) {
     if (updated.id != existing.id ||
         updated.email.toLowerCase() != existing.email.toLowerCase() ||
-        updated.role != existing.role) {
+        updated.role != existing.role ||
+        updated.emailVerified != existing.emailVerified) {
       throw ArgumentError(
-        'Email, role and ID cannot be changed through updateUser.',
+        'Email, role, email verification and ID cannot be changed '
+        'through updateUser.',
       );
     }
   }

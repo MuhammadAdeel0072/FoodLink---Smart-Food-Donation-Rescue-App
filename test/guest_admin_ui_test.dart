@@ -445,6 +445,11 @@ void main() {
       s.auth.loginAsSampleAdmin();
       s.reviewNgoVerification(ngo.id, decision: NgoVerificationStatus.verified);
 
+      // Phase 3 (FR-03): pickup requests need a verified email, so
+      // the NGO completes the verification round trip before
+      // requesting — separate from the admin's approval above.
+      await verifyTestEmail(s, 'bright@foodlink.test');
+
       // Workflow 1: NGO requests part of a divisible listing (don-2 is
       // seeded single-lot, so the donor lists a divisible one).
       s.auth.loginAsSampleDonor();

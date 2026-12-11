@@ -293,6 +293,11 @@ void main() {
       submit(s);
       s.auth.loginAsSampleAdmin();
       s.reviewNgoVerification(ngo.id, decision: NgoVerificationStatus.verified);
+      // Phase 3 (FR-03): pickup requests need a verified email, so
+      // the NGO completes the verification round trip before
+      // requesting — the verification itself stays separate from the
+      // admin's NGO approval above.
+      await verifyTestEmail(s, 'new.ngo@foodlink.test');
       await s.auth.login(email: 'new.ngo@foodlink.test', password: 'password123');
       expect(s.myNgoRequestBlockedReason, isNull);
       final r = s.requestPickup('don-2', quantity: 1);

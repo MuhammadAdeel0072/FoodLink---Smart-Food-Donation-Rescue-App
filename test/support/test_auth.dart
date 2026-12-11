@@ -21,6 +21,21 @@ const Map<String, String> sampleTestCredentials = <String, String>{
 InMemoryLocalAuthRepository testAuthRepository() =>
     InMemoryLocalAuthRepository(credentials: sampleTestCredentials);
 
+/// Simulates the email-verification round trip for a test account
+/// (Phase 3, FR-03): the "user" clicks the link in the verification
+/// email (the fake's stored record flips), then the app reloads the
+/// session ([AuthRepository.refreshCurrentUser]). Use it in flows that
+/// must reach a step gated on a verified email — NGO pickup requests
+/// — so the new requirement is an explicit step in the test, not
+/// hidden inside a registration helper.
+Future<void> verifyTestEmail(DonorState s, String email) async {
+  final auth = s.auth;
+  if (auth is InMemoryLocalAuthRepository) {
+    auth.setEmailVerified(email: email, verified: true);
+  }
+  await s.auth.refreshCurrentUser();
+}
+
 /// A fresh [DonorState] wired to the test fake (same as [testAuthRepository]).
 /// Tests that sign in or register with a password must use this instead
 /// of the bare `DonorState()` constructor — the app default is the

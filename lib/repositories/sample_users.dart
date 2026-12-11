@@ -17,6 +17,13 @@ import '../models/user_model.dart';
 /// preview and the admin user lists. Test credentials for these
 /// accounts live only in test code (see `test/support/test_auth.dart`);
 /// production code never holds them.
+///
+/// Every sample account is marked `emailVerified: true` (Phase 3):
+/// there is no real email behind a fictional demo account, so there
+/// is nothing to verify — and the demo preview must keep working
+/// (including a sample NGO requesting donations) without a verification
+/// inbox that does not exist. Registered accounts always start
+/// unverified; only these fixtures are exempt.
 const List<UserModel> sampleUsers = <UserModel>[
   UserModel(
     id: 'donor-1',
@@ -25,6 +32,7 @@ const List<UserModel> sampleUsers = <UserModel>[
     phone: '0300-1234567',
     role: 'Donor',
     isSampleAccount: true,
+    emailVerified: true,
   ),
   UserModel(
     id: 'ngo-1',
@@ -34,6 +42,7 @@ const List<UserModel> sampleUsers = <UserModel>[
     phone: '0301-1111111',
     role: 'NGO',
     isSampleAccount: true,
+    emailVerified: true,
     // Demo only (DEC-18): "verified" is sample data, not a real
     // administrator review, and is labelled "(demo)" in the app.
     verificationStatus: NgoVerificationStatus.verified,
@@ -51,6 +60,7 @@ const List<UserModel> sampleUsers = <UserModel>[
     phone: '0302-2222222',
     role: 'NGO',
     isSampleAccount: true,
+    emailVerified: true,
     // Demo only (DEC-18): "verified" is sample data, not a real
     // administrator review, and is labelled "(demo)" in the app.
     verificationStatus: NgoVerificationStatus.verified,
@@ -68,6 +78,7 @@ const List<UserModel> sampleUsers = <UserModel>[
     phone: '0303-3333333',
     role: 'NGO',
     isSampleAccount: true,
+    emailVerified: true,
     // Demo only (DEC-18): "verified" is sample data, not a real
     // administrator review, and is labelled "(demo)" in the app.
     verificationStatus: NgoVerificationStatus.verified,
@@ -87,6 +98,7 @@ const List<UserModel> sampleUsers = <UserModel>[
     phone: '+923001112223',
     role: 'NGO',
     isSampleAccount: true,
+    emailVerified: true,
     ngoDescription: 'Supporting local communities through food rescue.',
     workingArea: 'Islamabad',
     communitiesServed: 'Families in need',
@@ -107,5 +119,6 @@ const List<UserModel> sampleUsers = <UserModel>[
     phone: '',
     role: 'Admin',
     isSampleAccount: true,
+    emailVerified: true,
   ),
 ];

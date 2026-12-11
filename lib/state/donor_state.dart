@@ -2407,7 +2407,9 @@ class DonorState extends ChangeNotifier {
     String message = '',
   }) {
     final ngo = _requireNgo();
-    // BR-04 / FR-24: only verified, active NGOs make live requests.
+    // BR-04 / FR-24: only verified, active NGOs with a verified email
+    // make live requests (FR-03: email verification is separate from
+    // NGO verification and is checked independently).
     final blocked = ngoRequestBlockedReason(ngo);
     if (blocked != null) throw StateError(blocked);
     _expireDue();

@@ -52,6 +52,11 @@ class _FakeAuthRecord {
   final String password;
   String? displayName;
   bool disabled = false;
+
+  /// Whether the user has verified this email (Phase 3). Tests flip
+  /// it through [ _FakeFirebaseAuthPlatform.setEmailVerified] to
+  /// simulate the user clicking the link in a real inbox.
+  bool emailVerified = false;
 }
 
 class _FakeMultiFactor extends MultiFactorPlatform {
@@ -61,12 +66,16 @@ class _FakeMultiFactor extends MultiFactorPlatform {
 /// A [UserPlatform] backed by a [_FakeAuthRecord]. Only the profile
 /// surface the repository uses is implemented.
 class _FakeUserPlatform extends UserPlatform {
-  _FakeUserPlatform(FirebaseAuthPlatform auth, InternalUserDetails details)
-    : _details = details,
+  _FakeUserPlatform(
+    FirebaseAuthPlatform auth,
+    InternalUserDetails details,
+    this._record,
+  ) : _details = details,
       _displayName = details.userInfo.displayName,
       super(auth, _FakeMultiFactor(auth), details);
 
   final InternalUserDetails _details;
+  final _FakeAuthRecord _record;
   String? _displayName;
 
   @override
@@ -79,6 +88,29 @@ class _FakeUserPlatform extends UserPlatform {
       _displayName = name;
       _details.userInfo.displayName = name;
     }
+  }
+
+  @override
+  Future<void> reload() async {
+    // The record is the server state: re-read the verification flag
+    // from it, mirroring a real reload from Firebase.
+    _details.userInfo.isEmailVerified = _record.emailVerified;
+  }
+
+  @override
+  Future<void> sendEmailVerification([
+    ActionCodeSettings? actionCodeSettings,
+  ]) async {
+    final platform = auth as _FakeFirebaseAuthPlatform;
+    final forced = platform.throwNextVerificationCode;
+    platform.throwNextVerificationCode = null;
+    if (forced != null) {
+      // ignore: invalid_use_of_protected_member — a test fake
+      // simulating the platform layer, which constructs this exception
+      // the same way.
+      throw FirebaseAuthException(code: forced);
+    }
+    platform.verificationEmailsSent.add(_record.email);
   }
 }
 
@@ -102,11 +134,35 @@ class _FakeFirebaseAuthPlatform extends FirebaseAuthPlatform {
   /// Set by a test to force the next create/sign-in failure.
   String? throwNextCode;
 
+  /// Set by a test to force the next verification-email send to fail.
+  String? throwNextVerificationCode;
+
+  /// Set by a test to force the next password-reset send to fail.
+  String? throwNextResetCode;
+
+  /// Emails a verification email was "sent" to, in order (Phase 3).
+  final List<String> verificationEmailsSent = <String>[];
+
+  /// Emails a password-reset email was "sent" to, in order (Phase 3).
+  final List<String> passwordResetEmailsSent = <String>[];
+
+  /// Simulates the user clicking the verification link in a real
+  /// inbox: flips the server-side flag, which the repository only
+  /// sees after a `reload()` (see `refreshCurrentUser`).
+  void setEmailVerified(String email, bool verified) {
+    final record = _byEmail[email.trim().toLowerCase()];
+    if (record != null) record.emailVerified = verified;
+  }
+
   void reset() {
     _byEmail.clear();
     _byUid.clear();
     _currentUser = null;
     throwNextCode = null;
+    throwNextVerificationCode = null;
+    throwNextResetCode = null;
+    verificationEmailsSent.clear();
+    passwordResetEmailsSent.clear();
   }
 
   @override
@@ -142,11 +198,33 @@ class _FakeFirebaseAuthPlatform extends FirebaseAuthPlatform {
           email: record.email,
           displayName: record.displayName,
           isAnonymous: false,
-          isEmailVerified: false,
+          isEmailVerified: record.emailVerified,
         ),
         providerData: const [],
       ),
+      record,
     );
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(
+    String email, [
+    ActionCodeSettings? actionCodeSettings,
+  ]) async {
+    final forced = throwNextResetCode;
+    throwNextResetCode = null;
+    if (forced != null) {
+      // ignore: invalid_use_of_protected_member — see _throwIfForced.
+      throw FirebaseAuthException(code: forced);
+    }
+    final clean = email.trim().toLowerCase();
+    if (!_byEmail.containsKey(clean)) {
+      // Real Firebase throws `user-not-found` here when enumeration
+      // protection is off; the repository must swallow it (FR-09).
+      // ignore: invalid_use_of_protected_member — see _throwIfForced.
+      throw FirebaseAuthException(code: 'user-not-found');
+    }
+    passwordResetEmailsSent.add(clean);
   }
 
   void _throwIfForced() {
@@ -626,6 +704,144 @@ void main() {
       );
       expect(signedIn.id, admin.id);
       expect(signedIn.role, 'Admin');
+    });
+  });
+
+  group('FirebaseAuthRepository email verification + reset (Phase 3)', () {
+    test('registration sends the verification email; user starts unverified',
+        () async {
+      final repo = repository();
+      final user = await repo.register(
+        name: 'Unverified Donor',
+        email: 'unverified@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      expect(user.emailVerified, isFalse);
+      expect(
+        authFake.verificationEmailsSent,
+        contains('unverified@foodlink.demo'),
+      );
+    });
+
+    test('sendEmailVerification sends again; signed out throws', () async {
+      final repo = repository();
+      await repo.register(
+        name: 'Resender',
+        email: 'resend@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      expect(authFake.verificationEmailsSent, hasLength(1));
+      await repo.sendEmailVerification();
+      expect(authFake.verificationEmailsSent, hasLength(2));
+      await repo.logout();
+      await expectLater(repo.sendEmailVerification(), throwsStateError);
+    });
+
+    test('reload reflects the verified flag without a re-login', () async {
+      final repo = repository();
+      await repo.register(
+        name: 'Clicker',
+        email: 'click@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      expect(repo.currentUser?.emailVerified, isFalse);
+      // The user clicks the link in a real inbox (server-side flip);
+      // the app only sees it after a reload.
+      authFake.setEmailVerified('click@foodlink.demo', true);
+      expect(repo.currentUser?.emailVerified, isFalse);
+      final updated = await repo.refreshCurrentUser();
+      expect(updated?.emailVerified, isTrue);
+      expect(repo.currentUser?.emailVerified, isTrue);
+    });
+
+    test('login syncs the verified flag from Firebase', () async {
+      final repo = repository();
+      await repo.register(
+        name: 'Syncer',
+        email: 'sync@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      authFake.setEmailVerified('sync@foodlink.demo', true);
+      await repo.logout();
+      final user = await repo.login(
+        email: 'sync@foodlink.demo',
+        password: 'secret1',
+      );
+      expect(user.emailVerified, isTrue);
+    });
+
+    test('refresh returns null when signed out and never signs in', () async {
+      final repo = repository();
+      expect(await repo.refreshCurrentUser(), isNull);
+      expect(repo.currentUser, isNull);
+    });
+
+    test('password reset never reveals whether the email exists', () async {
+      final repo = repository();
+      await repo.register(
+        name: 'Known',
+        email: 'known-reset@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      // Known and unknown emails succeed identically (FR-09).
+      await repo.sendPasswordResetEmail('known-reset@foodlink.demo');
+      await repo.sendPasswordResetEmail('nobody@foodlink.demo');
+      expect(
+        authFake.passwordResetEmailsSent,
+        contains('known-reset@foodlink.demo'),
+      );
+      expect(repo.currentUser?.email, 'known-reset@foodlink.demo');
+    });
+
+    test('password reset maps invalid email and throttling', () async {
+      final repo = repository();
+      await expectLater(
+        repo.sendPasswordResetEmail('not-an-email'),
+        throwsA(
+          isA<AccountFieldError>().having(
+            (e) => e.field,
+            'field',
+            AccountField.email,
+          ),
+        ),
+      );
+      authFake.throwNextResetCode = 'too-many-requests';
+      await expectLater(
+        repo.sendPasswordResetEmail('known@foodlink.demo'),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'Too many reset emails. Please try again later.',
+          ),
+        ),
+      );
+    });
+
+    test('verification send maps throttling', () async {
+      final repo = repository();
+      await repo.register(
+        name: 'Throttled',
+        email: 'throttled@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      authFake.throwNextVerificationCode = 'too-many-requests';
+      await expectLater(
+        repo.sendEmailVerification(),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'Too many verification emails. Please try again later.',
+          ),
+        ),
+      );
     });
   });
 }

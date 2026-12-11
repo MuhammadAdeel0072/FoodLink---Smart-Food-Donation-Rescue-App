@@ -35,6 +35,36 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   /// constructor and by [register]/[addUser].
   final Map<String, String> _credentials;
 
+  /// Emails a verification email was "sent" to, in order (Phase 3).
+  /// Tests assert on this instead of real delivery, which never
+  /// happens in the VM.
+  final List<String> verificationEmailsSent = <String>[];
+
+  /// Emails a password-reset email was "sent" to, in order (Phase 3).
+  final List<String> passwordResetEmailsSent = <String>[];
+
+  /// Set by a test to force the next [sendEmailVerification] to fail
+  /// with a [StateError] carrying this message.
+  String? throwNextVerificationError;
+
+  /// Set by a test to force the next [sendPasswordResetEmail] to fail
+  /// with an [ArgumentError] carrying this message.
+  String? throwNextResetError;
+
+  /// Test-only: flips the stored record's [UserModel.emailVerified]
+  /// without touching the session — the server-side change a test
+  /// simulates (the user clicked the link in a real inbox). The
+  /// session sees it only through [refreshCurrentUser], exactly like
+  /// the Firebase `reload()` flow.
+  void setEmailVerified({required String email, required bool verified}) {
+    final cleanEmail = email.trim().toLowerCase();
+    final index = _users.indexWhere(
+      (u) => u.email.toLowerCase() == cleanEmail,
+    );
+    if (index < 0) return;
+    _users[index] = _users[index].copyWith(emailVerified: verified);
+  }
+
   UserModel? _currentUser;
   final StreamController<UserModel?> _controller =
       StreamController<UserModel?>.broadcast();
@@ -107,6 +137,10 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     // The credential lives only in this fake's map, never on the model.
     _credentials[cleanEmail] = password;
     _setCurrentUser(user);
+    // Phase 3 (FR-03): registration sends the verification email,
+    // mirroring the Firebase implementation (best effort there; the
+    // fake never fails a send except through throwNextVerificationError).
+    verificationEmailsSent.add(cleanEmail);
     return user;
   }
 
@@ -166,6 +200,50 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   @override
   Future<void> logout() async {
     _setCurrentUser(null);
+  }
+
+  @override
+  Future<void> sendEmailVerification() async {
+    if (_currentUser == null) {
+      throw StateError(
+        'Please sign in with a registered account to verify your email.',
+      );
+    }
+    final forced = throwNextVerificationError;
+    throwNextVerificationError = null;
+    if (forced != null) throw StateError(forced);
+    verificationEmailsSent.add(_currentUser!.email);
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (!AuthRepository.isValidEmail(cleanEmail)) {
+      throw AccountFieldError(
+        AccountField.email,
+        'Please enter a valid email address.',
+      );
+    }
+    final forced = throwNextResetError;
+    throwNextResetError = null;
+    if (forced != null) throw ArgumentError(forced);
+    // Never reveals whether the email is registered (FR-09): unknown
+    // emails are recorded exactly like known ones.
+    passwordResetEmailsSent.add(cleanEmail);
+  }
+
+  @override
+  Future<UserModel?> refreshCurrentUser() async {
+    final user = _currentUser;
+    if (user == null) return null;
+    final stored = _users.where((u) => u.id == user.id);
+    if (stored.isEmpty) return user;
+    final updated = stored.first;
+    if (identical(updated, user)) return user;
+    // Emit so the gate, the banner and the NGO request guard see the
+    // new flag without a re-login. This never signs the user out.
+    _setCurrentUser(updated);
+    return updated;
   }
 
   @override

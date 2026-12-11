@@ -6,6 +6,7 @@ import '../core/utils/validators.dart';
 import '../models/user_role.dart';
 import '../repositories/auth_repository.dart';
 import '../state/donor_state.dart';
+import 'forgot_password_screen.dart';
 import 'role_selection_screen.dart';
 
 /// Authentication screen (shared entry point, SRS FR-01 / FR-02).
@@ -15,7 +16,10 @@ import 'role_selection_screen.dart';
 /// messages beside each field) and again in the repository, whose
 /// field errors are shown beside the same field (FR-09). Credentials
 /// live only in Firebase Auth — no password is stored in the app.
-/// There is no email verification or password reset yet (Phase 3).
+/// Email verification and password reset are Phase 3 (FR-03):
+/// registration sends a verification email (the banner above the
+/// dashboard offers a resend), and "Forgot password?" on the login
+/// form opens the reset flow.
 ///
 /// There is no demo shortcut here (Phase C): the sample accounts are
 /// reached only through the separate, labelled Demo preview on the
@@ -498,6 +502,25 @@ class _AuthScreenState extends State<AuthScreen> {
                               onPressed: _submitting ? null : _submit,
                               child: Text(signup ? 'Create Account' : 'Log In'),
                             ),
+                            if (!signup) ...[
+                              const SizedBox(height: DonorSpace.sm),
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: TextButton(
+                                  onPressed: () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ForgotPasswordScreen(
+                                        state: widget.state,
+                                      ),
+                                    ),
+                                  ),
+                                  child: const Text(
+                                    AccountStrings.forgotPassword,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

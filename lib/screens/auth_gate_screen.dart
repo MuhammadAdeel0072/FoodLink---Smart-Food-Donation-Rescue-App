@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/user_model.dart';
 import '../state/donor_state.dart';
 import 'dashboard_screen.dart';
+import 'verify_email_banner.dart';
 import 'welcome_screen.dart';
 
 /// The authentication gate (Phase 2): the only place that decides which
@@ -174,6 +175,20 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
     final user = _user;
     if (user == null) {
       return const WelcomeScreen();
+    }
+    // Phase 3 (FR-03): an unverified user still reaches their
+    // dashboard — only NGO pickup requests are gated on verification,
+    // never the dashboard itself. The banner above the dashboard is
+    // the persistent surface for the resend / check-again actions; it
+    // is dismissible and disappears on its own once the email is
+    // verified (the refresh emits a new user on the stream).
+    if (!user.emailVerified) {
+      return Column(
+        children: [
+          VerifyEmailBanner(key: ValueKey(user.id), state: _state),
+          Expanded(child: DashboardScreen(role: user.role, state: _state)),
+        ],
+      );
     }
     return DashboardScreen(role: user.role, state: _state);
   }

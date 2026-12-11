@@ -141,6 +141,17 @@ extension NgoWorkflow on DonorState {
     if (ngo.status != AccountStatus.active) {
       return 'Your account is suspended.';
     }
+    // Phase 3 (FR-03, approved decision): a pickup request needs a
+    // verified email. This is separate from NGO verification — it
+    // never changes the verification status, and a verified NGO still
+    // needs a verified email to request. Checked before the NGO
+    // verification states so the NGO gets the one thing it can fix
+    // immediately (resend from the dashboard banner).
+    if (!ngo.emailVerified) {
+      return 'Please verify your email address before requesting '
+          'donations. Use "Resend verification email" on your '
+          'dashboard to get a new verification email.';
+    }
     switch (ngo.verificationStatus) {
       case NgoVerificationStatus.verified:
         return null;

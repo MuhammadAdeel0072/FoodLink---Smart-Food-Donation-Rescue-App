@@ -71,6 +71,13 @@ extension NgoVerificationStatusLabel on NgoVerificationStatus {
 /// or placed in [toMap]. Role, account status and verification status
 /// are still client-side strings in Phase 1; server-controlled roles
 /// land in Phase 4 (DEC-10).
+///
+/// Phase 3: [emailVerified] mirrors the Firebase Auth user's flag. It
+/// is read from Firebase (via `reload()`) and never set by client code
+/// — [AuthRepository.checkUpdateAllowed] refuses any change to it
+/// through [AuthRepository.updateUser]. Only NGO pickup requests are
+/// gated on it (see `ngoRequestBlockedReason`); it is separate from
+/// NGO verification and never implies it.
 class UserModel {
   const UserModel({
     required this.id,
@@ -90,6 +97,7 @@ class UserModel {
     this.organizationAddress = '',
     this.serviceArea = '',
     this.isSampleAccount = false,
+    this.emailVerified = false,
   });
 
   /// The stable user ID: the Firebase UID for real accounts, the seeded
@@ -140,6 +148,15 @@ class UserModel {
   /// change this flag ([copyWith] has no parameter for it).
   final bool isSampleAccount;
 
+  /// Whether the Firebase Auth user has verified this email address
+  /// (Phase 3, FR-03). Mirrors `User.emailVerified`, refreshed with
+  /// `reload()` — see [AuthRepository.refreshCurrentUser]. A new
+  /// account starts unverified; sample (demo) accounts are treated as
+  /// verified, since there is no real email behind them. Only NGO
+  /// pickup requests are gated on this flag; it never implies NGO
+  /// verification, and NGO verification never implies it.
+  final bool emailVerified;
+
   /// [copyWith] has no `role` parameter on purpose (Phase 1 interim
   /// hardening, SRS §8.3): a role change never happens by copying a
   /// record. [AuthRepository.updateUser] additionally refuses any record
@@ -160,6 +177,7 @@ class UserModel {
     String? officialEmail,
     String? organizationAddress,
     String? serviceArea,
+    bool? emailVerified,
   }) {
     return UserModel(
       id: id ?? this.id,
@@ -179,6 +197,7 @@ class UserModel {
       organizationAddress: organizationAddress ?? this.organizationAddress,
       serviceArea: serviceArea ?? this.serviceArea,
       isSampleAccount: isSampleAccount,
+      emailVerified: emailVerified ?? this.emailVerified,
     );
   }
 
@@ -203,6 +222,7 @@ class UserModel {
       'organizationAddress': organizationAddress,
       'serviceArea': serviceArea,
       'isSampleAccount': isSampleAccount,
+      'emailVerified': emailVerified,
     };
   }
 
@@ -231,6 +251,7 @@ class UserModel {
       organizationAddress: map['organizationAddress'] as String? ?? '',
       serviceArea: map['serviceArea'] as String? ?? '',
       isSampleAccount: map['isSampleAccount'] as bool? ?? false,
+      emailVerified: map['emailVerified'] as bool? ?? false,
     );
   }
 }

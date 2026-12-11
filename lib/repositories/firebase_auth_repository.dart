@@ -130,17 +130,25 @@ class FirebaseAuthRepository implements AuthRepository {
   /// this session is returned as stored; a restored session with no
   /// local profile (Phase 1: profiles are session-only) yields a minimal
   /// profile with no role, so no role-gated UI treats it as a role.
-  /// Role resolution for restored sessions lands in Phase 4.
+  /// Role resolution for restored sessions lands in Phase 4. The
+  /// verification flag is always read from the Firebase user itself
+  /// (Phase 3), so a stored profile is re-synced to it here.
   UserModel? _fromFirebaseUser(User? user) {
     if (user == null) return null;
     final profile = _profiles[user.uid];
-    if (profile != null) return profile;
+    if (profile != null) {
+      if (profile.emailVerified == user.emailVerified) return profile;
+      final synced = profile.copyWith(emailVerified: user.emailVerified);
+      _profiles[user.uid] = synced;
+      return synced;
+    }
     return UserModel(
       id: user.uid,
       name: user.displayName ?? '',
       email: user.email ?? '',
       phone: '',
       role: '',
+      emailVerified: user.emailVerified,
     );
   }
 
@@ -195,6 +203,16 @@ class FirebaseAuthRepository implements AuthRepository {
       // A display-name failure must not fail a registration that
       // already succeeded.
     }
+    // Phase 3 (FR-03): a new account starts unverified, so the
+    // verification email goes out with the registration. Best effort
+    // only — the account already exists at this point, so a send
+    // failure must not fail the registration; the verification banner
+    // offers a resend.
+    try {
+      await fbUser.sendEmailVerification();
+    } catch (_) {
+      // Covered by the resend action; see sendEmailVerification.
+    }
     return user;
   }
 
@@ -231,8 +249,15 @@ class FirebaseAuthRepository implements AuthRepository {
       await _signOutBestEffort();
       throw ArgumentError('This account is suspended.');
     }
-    _setCurrentUser(profile);
-    return profile;
+    // Phase 3: the verification flag is read from the Firebase user,
+    // so a verification completed since the profile was stored is
+    // visible immediately after sign-in.
+    final synced = profile.emailVerified == fbUser.emailVerified
+        ? profile
+        : profile.copyWith(emailVerified: fbUser.emailVerified);
+    if (!identical(synced, profile)) _profiles[fbUser.uid] = synced;
+    _setCurrentUser(synced);
+    return synced;
   }
 
   /// Ends the Firebase session after a login that cannot complete
@@ -282,6 +307,70 @@ class FirebaseAuthRepository implements AuthRepository {
     // before anything runs, so this never skips a real sign-out.
     if (Firebase.apps.isEmpty) return;
     await _auth.signOut();
+  }
+
+  @override
+  Future<void> sendEmailVerification() async {
+    // The Firebase user is the authority here, not the cached
+    // profile: a demo-preview session never has a Firebase user.
+    final fbUser = _auth.currentUser;
+    if (fbUser == null) {
+      throw StateError(
+        'Please sign in with a registered account to verify your email.',
+      );
+    }
+    try {
+      await fbUser.sendEmailVerification();
+    } on FirebaseAuthException catch (e) {
+      throw _mapVerificationError(e);
+    }
+  }
+
+  @override
+  Future<void> sendPasswordResetEmail(String email) async {
+    final cleanEmail = email.trim().toLowerCase();
+    if (!AuthRepository.isValidEmail(cleanEmail)) {
+      throw AccountFieldError(
+        AccountField.email,
+        'Please enter a valid email address.',
+      );
+    }
+    try {
+      await _auth.sendPasswordResetEmail(email: cleanEmail);
+    } on FirebaseAuthException catch (e) {
+      // FR-09: the response must never reveal whether the email is
+      // registered. With enumeration protection on, Firebase does not
+      // throw for unknown emails; with it off it throws
+      // `user-not-found` — either way the caller sees success.
+      if (e.code == 'user-not-found') return;
+      throw _mapResetError(e);
+    }
+  }
+
+  @override
+  Future<UserModel?> refreshCurrentUser() async {
+    final fbUser = _auth.currentUser;
+    if (fbUser == null) return null;
+    await fbUser.reload();
+    // `reload()` refreshes the user in place; re-read it for the
+    // current verification flag.
+    final fresh = _auth.currentUser;
+    if (fresh == null) return null;
+    final profile = _profiles[fresh.uid];
+    if (profile == null) {
+      // Restored session with no local profile (Phase 1 profiles are
+      // session-only): report the live flag without changing the
+      // session — the gate already fails such sessions closed.
+      return _fromFirebaseUser(fresh);
+    }
+    if (profile.emailVerified == fresh.emailVerified) return profile;
+    final updated = profile.copyWith(emailVerified: fresh.emailVerified);
+    _profiles[fresh.uid] = updated;
+    // Emit so the gate, the verification banner and the NGO request
+    // guard see the new flag without a re-login. This never signs
+    // the user out: the session is untouched.
+    _setCurrentUser(updated);
+    return updated;
   }
 
   @override
@@ -463,6 +552,51 @@ class FirebaseAuthRepository implements AuthRepository {
       default:
         return ArgumentError(
           'Your account could not be created. Please try again.',
+        );
+    }
+  }
+
+  /// Maps a Firebase verification-email failure to the app's error
+  /// shapes.
+  ArgumentError _mapVerificationError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'too-many-requests':
+        return ArgumentError(
+          'Too many verification emails. Please try again later.',
+        );
+      case 'network-request-failed':
+        return ArgumentError(
+          'No connection. Please check your network and try again.',
+        );
+      default:
+        return ArgumentError(
+          'The verification email could not be sent. Please try again.',
+        );
+    }
+  }
+
+  /// Maps a Firebase password-reset failure to the app's error shapes.
+  /// `user-not-found` never reaches here — it is swallowed in
+  /// [sendPasswordResetEmail] so the response cannot reveal whether
+  /// the email is registered (FR-09).
+  ArgumentError _mapResetError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'invalid-email':
+        return AccountFieldError(
+          AccountField.email,
+          'Please enter a valid email address.',
+        );
+      case 'too-many-requests':
+        return ArgumentError(
+          'Too many reset emails. Please try again later.',
+        );
+      case 'network-request-failed':
+        return ArgumentError(
+          'No connection. Please check your network and try again.',
+        );
+      default:
+        return ArgumentError(
+          'The reset email could not be sent. Please try again.',
         );
     }
   }

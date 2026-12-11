@@ -32,8 +32,32 @@ class AccountStrings {
   static const String loginFailed =
       'You could not be signed in. Please try again.';
   static const String prototypeAuthNote =
-      'Accounts are secured with Firebase Authentication. There is no '
-      'email verification or password reset yet.';
+      'Accounts are secured with Firebase Authentication.';
+
+  // Email verification and password reset (FR-03, Phase 3)
+  static const String verifyEmailTitle = 'Verify your email address';
+  static const String verifyEmailBody =
+      'We sent a verification email when your account was created. '
+      'Verify your email to request donations as an NGO — your NGO '
+      'verification status is separate and is not affected.';
+  static const String resendVerification = 'Resend verification email';
+  static const String verificationEmailSent =
+      'Verification email sent. Please check your inbox (and spam folder).';
+  static const String verificationCheckAgain =
+      "I've verified — check again";
+  static const String verificationStillPending =
+      'Your email is not verified yet. Check your inbox, or resend the '
+      'verification email.';
+  static const String emailVerifiedMessage = 'Your email is verified.';
+  static const String forgotPassword = 'Forgot password?';
+  static const String resetPasswordTitle = 'Reset your password';
+  static const String resetPasswordBody =
+      'Enter the email you registered with. If an account exists for '
+      'this email, a password-reset link will be sent to it.';
+  static const String sendResetEmail = 'Send reset email';
+  static const String resetEmailSent =
+      'If an account exists for this email, a password-reset link has '
+      'been sent. Please check your inbox (and spam folder).';
 
   // Demo preview (DEC-18 interim)
   static const String demoPreview = 'Demo preview';
