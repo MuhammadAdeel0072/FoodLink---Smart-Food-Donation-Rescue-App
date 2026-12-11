@@ -114,7 +114,22 @@ void main() {
   test('donations: browse reads need a verified active NGO', () {
     expect(rules, contains('isVerifiedNgo()'));
     expect(rules, contains("== 'verified'"));
-    expect(rules, contains('isOpenDonation() && isVerifiedNgo()'));
+    // Browse read is factored (expression budget): the verified
+    // check runs once and gates both open listings and lock
+    // participants. Dropping either conjunct would open browse
+    // reads to unverified NGOs or to closed listings.
+    expect(
+      rules,
+      contains(
+        '(isVerifiedNgo()\n'
+        '            && (isOpenDonation() || hasDonationLock(id)))',
+      ),
+    );
+    // isVerifiedNgo itself reads only trusted fields: NGO role,
+    // active account, verified profile (missing docs fail closed).
+    expect(rules, contains("u.get('role', '') == 'NGO'"));
+    expect(rules, contains("u.get('accountStatus', '') == 'active'"));
+    expect(rules, contains("p.get('verificationStatus', '') == 'verified'"));
   });
 
   test('donations: no exact-address or contact field is writable', () {
@@ -203,10 +218,22 @@ void main() {
       'match /activePickupRequests/{lockId}',
     );
     // Participant-visible request keys exclude private fields.
-    final createKeys = requests.substring(
-      requests.indexOf('allow create'),
-      requests.indexOf('allow update'),
+    // Creation delegates to requestCreateOk; assert against its
+    // actual keys().hasOnly([...]) allowlist (the branch function
+    // definitions between allow create/update legitimately
+    // reference 'pickupCode' for the collect comparison).
+    expect(requests, contains('allow create: if requestCreateOk(id);'));
+    final createFn = requests.substring(
+      requests.indexOf('function requestCreateOk(id)'),
+      requests.indexOf('allow create: if requestCreateOk(id);'),
     );
+    final createKeys = RegExp(
+      r'keys\(\)\.hasOnly\(\[(.*?)\]',
+      dotAll: true,
+    ).firstMatch(createFn)!.group(1)!;
+    // Sanity: this is the request-create allowlist.
+    expect(createKeys.contains("'donationId'"), isTrue);
+    expect(createKeys.contains("'proposedPickupTime'"), isTrue);
     expect(createKeys.contains("'pickupInstructions'"), isFalse);
     expect(createKeys.contains("'pickupCode'"), isFalse);
     expect(createKeys.contains("'exactAddress'"), isFalse);
@@ -234,9 +261,16 @@ void main() {
     );
     expect(rules, contains('never the NGO'));
     expect(code, contains(r".matches('^[0-9]{6}$')"));
-    final codeRead = code.substring(
-      code.indexOf('allow read'),
-      code.indexOf('allow create'),
+    // Assert on the allow read statement itself (the create
+    // wrapper function defined after it legitimately binds
+    // ngoUid). Read grants: signed-in existence probe, Admin, or
+    // the donor — never the NGO.
+    final readStart = code.indexOf('allow read');
+    final codeRead = code.substring(readStart, code.indexOf(';', readStart));
+    expect(codeRead, contains('isAdmin()'));
+    expect(
+      codeRead,
+      contains("resource.data.get('donorUid', '') == request.auth.uid"),
     );
     expect(codeRead.contains('ngoUid'), isFalse);
 
@@ -268,12 +302,54 @@ void main() {
     );
     // Admin writes on a request are dispute close, closing
     // pending requests when removing the donation, and expiry —
-    // never approve/reject/collect/deliver.
-    expect(requests, contains('Admin closes dispute'));
+    // never approve/reject/collect/deliver. Update dispatch is by
+    // status transition into per-branch functions, so assert on
+    // the branches themselves.
+    String branchFn(String name) {
+      final start = requests.indexOf('function $name(');
+      expect(start, greaterThanOrEqualTo(0), reason: 'missing $name');
+      final end = requests.indexOf('\n      function ', start + 10);
+      return end < 0
+          ? requests.substring(start)
+          : requests.substring(start, end);
+    }
+
+    // Dispute close: claim-gated branch discriminator, trusted
+    // isAdmin() recheck, disputed old status only.
+    final disputeClose = branchFn('reqDisputeClose');
+    expect(
+      disputeClose,
+      contains("let branch = oldStatus() == 'disputed' && hasAdminClaim();"),
+    );
+    expect(disputeClose, contains('isAdmin()'));
+    expect(disputeClose, contains("newStatus() == 'cancelled'"));
+    // Dispatch reaches dispute close only from disputed.
+    expect(
+      requests,
+      contains('reqDisputeClose(id, donorUid, ngoUid, donationId, actor, aff)'),
+    );
     expect(requests, contains("oldStatus() == 'disputed'"));
     expect(requests, contains("oldStatus() == 'pending'"));
     expect('isAdmin()'.allMatches(requests).length, 5);
-    // No admin approval/collection/delivery transitions exist.
+    // No admin approval/rejection/collection/delivery branch:
+    // those branch functions never consult isAdmin at all.
+    for (final name in [
+      'reqApprove',
+      'reqReject',
+      'reqCollect',
+      'reqDeliver',
+    ]) {
+      expect(
+        branchFn(name).contains('isAdmin()'),
+        isFalse,
+        reason: '$name must not grant Admin a workflow transition',
+      );
+      expect(
+        branchFn(name).contains('hasAdminClaim()'),
+        isFalse,
+        reason: '$name must not grant Admin a workflow transition',
+      );
+    }
     expect(
       requests.contains("isAdmin()\n            && oldStatus() == 'pending'"),
       isFalse,
@@ -329,12 +405,21 @@ void main() {
       notifications,
       contains("request.resource.data.get('recipientRole', null) == 'Admin'"),
     );
-    // Allocation statuses narrowed to the Dart values.
+    // Allocation statuses narrowed to the Dart values. Update
+    // dispatch caches old/new status in lets (expression budget);
+    // delivered is reachable only collected -> delivered, bound
+    // to the request's after-state in the same batch.
     final allocations = section(
       'match /allocations/{requestId}',
       'match /donationPrivate/{donationId}',
     );
-    expect(allocations, contains("newStatus() == 'delivered'"));
+    expect(allocations, contains('let oldS = oldStatus();'));
+    expect(allocations, contains('let newS = newStatus();'));
+    expect(
+      allocations,
+      contains("(oldS == 'collected' && newS == 'delivered'"),
+    );
+    expect(allocations, contains("reqAfter.get('status', '') == 'delivered'"));
     expect(allocations.contains("'completed'"), isFalse);
     // Probing a not-yet-existing document inside a transaction
     // must not error-deny.

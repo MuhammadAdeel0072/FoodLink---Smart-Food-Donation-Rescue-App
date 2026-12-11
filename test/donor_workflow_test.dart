@@ -311,7 +311,8 @@ void main() {
       loginAsSampleDonor(state);
       state.approveRequest('req-1');
       expect(state.pickupsAwaitingConfirmation.map((r) => r.id), ['req-1']);
-      final time = DateTime.now().add(const Duration(hours: 2));
+      // Inside don-1's seeded pickup window at any time of day.
+      final time = inWindowPickupTime(donation(state, 'don-1'));
       state.confirmPickup(
         'req-1',
         pickupTime: time,

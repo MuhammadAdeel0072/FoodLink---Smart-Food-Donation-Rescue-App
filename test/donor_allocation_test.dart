@@ -473,7 +473,8 @@ void main() {
       s.approveRequest('req-1');
       s.confirmPickup(
         'req-1',
-        pickupTime: DateTime.now().add(const Duration(hours: 2)),
+        // Inside don-1's seeded pickup window at any time of day.
+        pickupTime: inWindowPickupTime(don(s, 'don-1')),
         instructions: 'Flat 7B, Lane 3, call on arrival',
       );
       s.respondToReschedule('req-3', accept: true);

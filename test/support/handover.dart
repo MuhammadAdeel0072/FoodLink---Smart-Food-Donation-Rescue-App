@@ -5,9 +5,38 @@
 /// repositories directly.
 library;
 
+import 'package:foodlink/models/donation_model.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
 import 'package:foodlink/repositories/local_auth_repository.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+/// A pickup time [fromNow] ahead, clamped inside [donation]'s
+/// pickup window and before its safe-use deadline.
+///
+/// Seeded sample donations use fixed clock windows (e.g. today
+/// 17:00 to tomorrow 12:00), so a bare `DateTime.now() + 2h` falls
+/// outside the window in the early-morning hours. Clamping to the
+/// actual window keeps tests valid at any time of day, across
+/// midnight: before the window opens it yields just after opening
+/// (still in the future, since the unclamped time was earlier),
+/// and the seeded windows end tomorrow, so the upper clamp also
+/// stays in the future. Production validation is untouched — the
+/// returned time must still pass it.
+DateTime inWindowPickupTime(
+  DonationModel donation, {
+  Duration fromNow = const Duration(hours: 2),
+}) {
+  var when = DateTime.now().add(fromNow);
+  // Phase 8: proposed/confirmed times must sit inside the window.
+  final earliest = donation.pickupStart.add(const Duration(minutes: 5));
+  if (when.isBefore(earliest)) when = earliest;
+  final latest = donation.pickupEnd.subtract(const Duration(minutes: 5));
+  if (when.isAfter(latest)) when = latest;
+  if (!when.isBefore(donation.safeUseDeadline)) {
+    when = donation.safeUseDeadline.subtract(const Duration(minutes: 5));
+  }
+  return when;
+}
 
 /// Signs in as [userId] through the normal login, using the credential
 /// the test fake holds for that account (test code only). The state
@@ -33,14 +62,7 @@ Future<PickupRequestModel> scheduleAsDonor(
   final donation = s.donationRepository.getById(request.donationId)!;
   var when = at ?? DateTime.now().add(const Duration(minutes: 30));
   if (at == null) {
-    // Phase 8: confirmed times must sit inside the pickup window.
-    final earliest = donation.pickupStart.add(const Duration(minutes: 5));
-    if (when.isBefore(earliest)) when = earliest;
-    final latest = donation.pickupEnd.subtract(const Duration(minutes: 5));
-    if (when.isAfter(latest)) when = latest;
-    if (!when.isBefore(donation.safeUseDeadline)) {
-      when = donation.safeUseDeadline.subtract(const Duration(minutes: 5));
-    }
+    when = inWindowPickupTime(donation, fromNow: const Duration(minutes: 30));
   }
   await signInAs(s, donation.donorId);
   final scheduled = s.confirmPickup(

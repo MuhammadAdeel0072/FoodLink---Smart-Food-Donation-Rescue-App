@@ -66,7 +66,11 @@ void main() {
   group('Pickup request submission (FR-13, FR-14)', () {
     test('custom quantity, proposed time and message are stored', () {
       final state = ngoState();
-      final time = DateTime.now().add(const Duration(hours: 2));
+      // Inside don-2's seeded pickup window at any time of day
+      // (fixed clock window; now + 2h alone fails before 07:00).
+      final time = inWindowPickupTime(
+        state.donationRepository.getById('don-2')!,
+      );
       final request = state.requestPickup(
         'don-2',
         quantity: 10,

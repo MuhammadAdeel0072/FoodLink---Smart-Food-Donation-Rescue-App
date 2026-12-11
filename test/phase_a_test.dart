@@ -114,7 +114,8 @@ void main() {
       );
       s.proposeReschedule(
         'req-1',
-        newTime: DateTime.now().add(const Duration(hours: 2)),
+        // Inside don-1's seeded pickup window at any time of day.
+        newTime: inWindowPickupTime(don(s, 'don-1')),
       );
       loginAsSampleDonor(s);
       s.respondToReschedule('req-1', accept: false);
