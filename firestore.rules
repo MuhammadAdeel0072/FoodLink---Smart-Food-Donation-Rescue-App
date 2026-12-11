@@ -488,62 +488,78 @@ service cloud.firestore {
             || request.auth.uid == req.get('ngoUid', '')
             || isAdmin())
         && (
-          // Approve: allocated += lot/requested, reserved += requested.
+          // Dispatch on the named request's transition (expression
+          // budget): only the delta branch(es) that can match this
+          // transition are evaluated. The zero-delta branch below
+          // can overlap any transition, so it stays as a final
+          // alternative. Branch conditions are unchanged.
           (req.get('status', '') == 'pending'
-            && reqAfter.get('status', '') == 'approved'
-            && newAllocated
+              && reqAfter.get('status', '') == 'approved'
+            // Approve: allocated += lot/requested, reserved += requested.
+            ? (newAllocated
                  == oldAllocated
                     + (resource.data.get('divisible', true) == false
                          ? resource.data.get('totalQuantity', 0)
                          : requested)
-            && newReserved == oldReserved + requested
-            && newCollected == oldCollected)
-          // Cancel/expire allocation-holding: release both counters.
-          || (req.get('status', '')
-                in ['approved', 'scheduled', 'noShow']
-            && reqAfter.get('status', '')
-                in ['cancelled', 'expired']
-            && reqAfter.get('collectionRejection', null)
-               == req.get('collectionRejection', null)
-            && newAllocated
+              && newReserved == oldReserved + requested
+              && newCollected == oldCollected)
+            : req.get('status', '') == 'scheduled'
+                && reqAfter.get('status', '') == 'cancelled'
+            // Cancel releasing both counters, or refuse at
+            // handover (allocated stays committed).
+            ? ((reqAfter.get('collectionRejection', null)
+                  == req.get('collectionRejection', null)
+                && newAllocated
+                     == oldAllocated
+                        - (resource.data.get('divisible', true) == false
+                             ? resource.data.get('totalQuantity', 0)
+                             : requested)
+                && newReserved == oldReserved - requested
+                && newCollected == oldCollected)
+              || (reqAfter.get('collectionRejection', null) != null
+                && newAllocated == oldAllocated
+                && newReserved == oldReserved - requested
+                && newCollected == oldCollected))
+            : req.get('status', '')
+                  in ['approved', 'scheduled', 'noShow']
+                && reqAfter.get('status', '')
+                     in ['cancelled', 'expired']
+            // Cancel/expire allocation-holding: release both counters.
+            ? (reqAfter.get('collectionRejection', null)
+                 == req.get('collectionRejection', null)
+              && newAllocated
+                   == oldAllocated
+                      - (resource.data.get('divisible', true) == false
+                           ? resource.data.get('totalQuantity', 0)
+                           : requested)
+              && newReserved == oldReserved - requested
+              && newCollected == oldCollected)
+            : req.get('status', '') == 'scheduled'
+                && reqAfter.get('status', '') == 'collected'
+            // Collect: reserved released, collected recorded.
+            ? (newAllocated == oldAllocated
+              && newReserved == oldReserved - requested
+              && newCollected
+                   == oldCollected
+                      + reqAfter.get('collectedQuantity', 0))
+            : req.get('status', '') == 'disputed'
+                && reqAfter.get('status', '') == 'cancelled'
+            // Dispute close cancelling: release allocated, and
+            // reserved or collected depending on interrupted status.
+            ? (newAllocated
                  == oldAllocated
                     - (resource.data.get('divisible', true) == false
                          ? resource.data.get('totalQuantity', 0)
                          : requested)
-            && newReserved == oldReserved - requested
-            && newCollected == oldCollected)
-          // Refuse at handover: allocated stays committed.
-          || (req.get('status', '') == 'scheduled'
-            && reqAfter.get('status', '') == 'cancelled'
-            && reqAfter.get('collectionRejection', null) != null
-            && newAllocated == oldAllocated
-            && newReserved == oldReserved - requested
-            && newCollected == oldCollected)
-          // Collect: reserved released, collected recorded.
-          || (req.get('status', '') == 'scheduled'
-            && reqAfter.get('status', '') == 'collected'
-            && newAllocated == oldAllocated
-            && newReserved == oldReserved - requested
-            && newCollected
-                 == oldCollected
-                    + reqAfter.get('collectedQuantity', 0))
-          // Dispute close cancelling: release allocated, and
-          // reserved or collected depending on interrupted status.
-          || (req.get('status', '') == 'disputed'
-            && reqAfter.get('status', '') == 'cancelled'
-            && newAllocated
-                 == oldAllocated
-                    - (resource.data.get('divisible', true) == false
-                         ? resource.data.get('totalQuantity', 0)
-                         : requested)
-            && ((req.get('statusBeforeDispute', '') == 'collected'
-                  && newReserved == oldReserved
-                  && newCollected
-                       == oldCollected
-                          - req.get('collectedQuantity', 0))
-                || (req.get('statusBeforeDispute', '') != 'collected'
-                  && newReserved == oldReserved - requested
-                  && newCollected == oldCollected)))
+              && ((req.get('statusBeforeDispute', '') == 'collected'
+                    && newReserved == oldReserved
+                    && newCollected
+                         == oldCollected
+                            - req.get('collectedQuantity', 0))
+                  || (req.get('statusBeforeDispute', '') != 'collected'
+                    && newReserved == oldReserved - requested
+                    && newCollected == oldCollected)))
+            : false)
           // Zero-delta transitions (deliver, confirm, coordination,
           // reject/withdraw/expire-pending, dispute open/restore):
           // counters unchanged and the request really transitions
@@ -612,9 +628,10 @@ service cloud.firestore {
       // recomputed on a quantity edit, but allocated/reserved/
       // collected must equal the stored values (0 when absent)
       // and remaining must equal total - allocated.
-      allow update: if isDonationOwner()
-        && !('lastWorkflowRequestId' in affected())
-        && affected().hasOnly([
+      function donationOwnerOk(id, aff) {
+        return isDonationOwner()
+        && !('lastWorkflowRequestId' in aff)
+        && aff.hasOnly([
           'donorName', 'foodName', 'description', 'category',
           'totalQuantity', 'unit', 'divisible', 'safeUseDeadline',
           'pickupStart', 'pickupEnd', 'generalArea', 'foodType',
@@ -651,6 +668,7 @@ service cloud.firestore {
              == resource.data.get('collectedQuantity', 0)
         && (!('remainingQuantity' in request.resource.data)
             || countersValid(request.resource.data));
+      }
 
       // Workflow update (Phase 8): counters/status move only with
       // the request transition that causes them. The batch names
@@ -665,7 +683,7 @@ service cloud.firestore {
       // Workflow-update wrapper (expression budget): status and
       // counter values are let-cached once; branch conditions are
       // otherwise unchanged.
-      function donationWorkflowOk(id) {
+      function donationWorkflowOk(id, aff) {
         let oldS = oldStatus();
         let newS = newStatus();
         let oldAllocated = resource.data.get('allocatedQuantity', 0);
@@ -674,7 +692,7 @@ service cloud.firestore {
         let newAllocated = request.resource.data.get('allocatedQuantity', -1);
         let newReserved = request.resource.data.get('reservedQuantity', -1);
         let newCollected = request.resource.data.get('collectedQuantity', -1);
-        return affected().hasOnly([
+        return aff.hasOnly([
             'status', 'allocatedQuantity', 'reservedQuantity',
             'collectedQuantity', 'remainingQuantity', 'expiredAt',
             'cancellationReason', 'imageRefs', 'lastWorkflowRequestId',
@@ -687,7 +705,7 @@ service cloud.firestore {
           && (request.resource.data.get('cancellationReason', '')
                 == resource.data.get('cancellationReason', '')
               || newS == 'cancelled')
-          && (!('imageRefs' in affected())
+          && (!('imageRefs' in aff)
               || (isDonationOwner() && isActiveDonor()
                   && newS == 'cancelled'
                   && request.resource.data.get('imageRefs', []) == []))
@@ -698,20 +716,13 @@ service cloud.firestore {
                        <= request.time))
           && newS != 'underReview'
           && (
-            // Named single-request transition with exact delta.
-            // Actor: active donor owner, the request's NGO holding
-            // an active lock (pre-batch; collect/cancel release it
-            // in this batch), or admin dispute-close.
-            (namedWorkflowDeltaMatches(id)
-              && ((isDonationOwner() && isActiveDonor())
-                  || (isActiveNgoRole() && hasDonationLock(id))
-                  || (requestData(request.resource.data.get('lastWorkflowRequestId', ''))
-                        .get('status', '') == 'disputed'
-                      && isAdmin())))
+            // Cheap-discriminator branches first (expression
+            // budget); the named-delta branch, which reads the
+            // request documents, runs last. Pure OR reorder.
             // Legacy Phase 5 donation gains counters at request
             // creation: exactly 0/0/0/total, status unchanged, the
             // creating NGO's lock active in this batch.
-            || (!('allocatedQuantity' in resource.data)
+            (!('allocatedQuantity' in resource.data)
               && isActiveNgoRole() && hasDonationLockAfter(id)
               && newS == oldS
               && newAllocated == 0 && newReserved == 0
@@ -745,10 +756,18 @@ service cloud.firestore {
                   || (newS == oldS
                       && oldS in ['collected', 'completed',
                                   'partiallyCollected'])))
+            // Named single-request transition with exact delta.
+            // Actor: active donor owner, the request's NGO holding
+            // an active lock (pre-batch; collect/cancel release it
+            // in this batch), or admin dispute-close.
+            || (namedWorkflowDeltaMatches(id)
+              && ((isDonationOwner() && isActiveDonor())
+                  || (isActiveNgoRole() && hasDonationLock(id))
+                  || (requestData(request.resource.data.get('lastWorkflowRequestId', ''))
+                        .get('status', '') == 'disputed'
+                      && isAdmin())))
           );
       }
-
-      allow update: if donationWorkflowOk(id);
 
       // Admin moderation (FR-62): hide, restore to pre-review
       // status, remove, or expire. Mirrors the Dart preconditions
@@ -758,8 +777,9 @@ service cloud.firestore {
       // reason, expire only after the deadline. No content edits,
       // no counter changes (legacy counters may initialise to
       // zero), no approve/collect via donation update.
-      allow update: if isAdmin()
-        && affected().hasOnly([
+      function donationAdminOk(id, aff) {
+        return isAdmin()
+        && aff.hasOnly([
           'status', 'moderationReason', 'statusBeforeReview',
           'cancelledByAdmin', 'cancellationReason', 'expiredAt',
           'allocatedQuantity', 'reservedQuantity',
@@ -830,6 +850,36 @@ service cloud.firestore {
             && request.resource.data.get('cancelledByAdmin', false)
                  == resource.data.get('cancelledByAdmin', false))
         );
+      }
+
+      // Single dispatched update statement (expression budget):
+      // the 1000-expression limit is cumulative across a batch,
+      // so the three former allow-update statements (owner,
+      // workflow, admin) are merged and each branch runs only
+      // when it can possibly grant. The owner branch requires
+      // ownership, no lastWorkflowRequestId change, and an
+      // owner transition; the admin branch requires the mirrored
+      // Admin claim (isAdmin also rechecks the trusted doc).
+      // When a discriminator fails the branch is provably false,
+      // so skipping it preserves the exact OR semantics,
+      // including overlaps (donor cancel via owner or workflow,
+      // admin expiry via admin or workflow). The affected set is
+      // computed once and shared.
+      function donationUpdateOk(id) {
+        let aff = affected();
+        let ownerCandidate = isDonationOwner()
+          && !('lastWorkflowRequestId' in aff)
+          && ((oldStatus() in ['draft', 'available']
+                && newStatus() == oldStatus())
+              || (oldStatus() == 'draft' && newStatus() == 'available')
+              || (oldStatus() in ['draft', 'available']
+                && newStatus() == 'cancelled'));
+        return (ownerCandidate && donationOwnerOk(id, aff))
+          || (hasAdminClaim() && donationAdminOk(id, aff))
+          || donationWorkflowOk(id, aff);
+      }
+
+      allow update: if donationUpdateOk(id);
 
       allow delete: if false;
     }
@@ -1046,12 +1096,12 @@ service cloud.firestore {
       // Expression budget: each branch is a function whose cheap
       // match discriminator (cached status/identity fields) runs
       // before any cross-document read, and whose documents are
-      // let-cached once. Non-matching branches cost a handful of
-      // expressions instead of full role/document evaluation.
+      // let-cached once. requestUpdateOk dispatches on the status
+      // transition so only candidate branches are called at all.
       // Conditions are otherwise unchanged.
-      function reqApprove(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqApprove(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = actor == 'donor'
-          && oldS == 'pending' && newS == 'approved';
+          && oldStatus() == 'pending' && newStatus() == 'approved';
         let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
@@ -1066,7 +1116,7 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/activePickupRequests/$(donationId + '_' + ngoUid))
           ? lockData(donationId, ngoUid) : {};
         return branch
-          && affected().hasOnly(['status', 'updatedAt'])
+          && aff.hasOnly(['status', 'updatedAt'])
           && isActiveDonor()
           && isEligibleNgoUid(ngoUid)
           && lock.get('status', '') == 'active'
@@ -1099,34 +1149,34 @@ service cloud.firestore {
           && donAfter.get('collectedQuantity', -1)
                == don.get('collectedQuantity', 0);
       }
-      function reqReject(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqReject(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = actor == 'donor'
-          && oldS == 'pending' && newS == 'rejected';
+          && oldStatus() == 'pending' && newStatus() == 'rejected';
         return branch
-          && affected().hasOnly(['status', 'reason', 'updatedAt'])
+          && aff.hasOnly(['status', 'reason', 'updatedAt'])
           && isActiveDonor()
           && boundedString(request.resource.data.get('reason', null), 1, 300)
           && lockReleasedAfter(donationId, ngoUid);
       }
-      function reqWithdraw(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqWithdraw(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = actor == 'ngo'
-          && oldS == 'pending' && newS == 'cancelled';
+          && oldStatus() == 'pending' && newStatus() == 'cancelled';
         return branch
-          && affected().hasOnly(
+          && aff.hasOnly(
                ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
           && isActiveNgoRole()
           && boundedString(request.resource.data.get('reason', null), 1, 300)
           && request.resource.data.get('rescheduleProposal', null) == null
           && lockReleasedAfter(donationId, ngoUid);
       }
-      function reqPendingClose(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqPendingClose(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = (actor == 'donor' || actor == 'admin')
-          && oldS == 'pending' && newS == 'cancelled';
+          && oldStatus() == 'pending' && newStatus() == 'cancelled';
         let donAfter = branch
           && existsAfter(/databases/$(database)/documents/donations/$(donationId))
           ? donationAfterData(donationId) : {};
         return branch
-          && affected().hasOnly(
+          && aff.hasOnly(
                ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || isAdmin())
@@ -1135,12 +1185,12 @@ service cloud.firestore {
           && donAfter.get('status', '') == 'cancelled'
           && lockReleasedAfter(donationId, ngoUid);
       }
-      function reqParticipantCancel(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqParticipantCancel(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = (actor == 'donor' || actor == 'ngo')
-          && oldS in ['approved', 'scheduled', 'noShow']
-          && newS == 'cancelled';
+          && oldStatus() in ['approved', 'scheduled', 'noShow']
+          && newStatus() == 'cancelled';
         return branch
-          && affected().hasOnly(
+          && aff.hasOnly(
                ['status', 'reason', 'rescheduleProposal', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || (isActiveNgoRole() && ngoUid == request.auth.uid))
@@ -1155,11 +1205,11 @@ service cloud.firestore {
           && allocationAfterStatus(id, ['released'])
           && markerInactiveAfter(donationId, ngoUid);
       }
-      function reqRefuse(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqRefuse(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = actor == 'ngo'
-          && oldS == 'scheduled' && newS == 'cancelled';
+          && oldStatus() == 'scheduled' && newStatus() == 'cancelled';
         return branch
-          && affected().hasOnly(['status', 'reason',
+          && aff.hasOnly(['status', 'reason',
                'rescheduleProposal', 'collectionRejection',
                'collectedQuantity', 'updatedAt'])
           && isActiveNgoRole()
@@ -1172,10 +1222,10 @@ service cloud.firestore {
           && allocationAfterStatus(id, ['refused'])
           && markerInactiveAfter(donationId, ngoUid);
       }
-      function reqConfirm(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqConfirm(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = isSignedIn() && donorUid == request.auth.uid
-          && ((oldS in ['approved', 'noShow'] && newS == 'scheduled')
-              || (oldS == 'scheduled' && newS == 'scheduled'));
+          && ((oldStatus() in ['approved', 'noShow'] && newStatus() == 'scheduled')
+              || (oldStatus() == 'scheduled' && newStatus() == 'scheduled'));
         let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
@@ -1184,7 +1234,7 @@ service cloud.firestore {
           ? getAfter(/databases/$(database)/documents/donationPrivate/$(donationId)).data
           : {};
         return branch
-          && affected().hasOnly(['status', 'confirmedPickupTime',
+          && aff.hasOnly(['status', 'confirmedPickupTime',
                'rescheduleProposal', 'updatedAt'])
           && isActiveDonor()
           && isEligibleNgoUid(ngoUid)
@@ -1204,12 +1254,12 @@ service cloud.firestore {
           && priv.get('donorUid', '') == donorUid
           && existsAfter(/databases/$(database)/documents/pickupRequestPrivate/$(id));
       }
-      function reqCoordinate(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqCoordinate(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = (actor == 'donor' || actor == 'ngo')
-          && newS == oldS
-          && oldS in ['approved', 'scheduled', 'noShow'];
+          && newStatus() == oldStatus()
+          && oldStatus() in ['approved', 'scheduled', 'noShow'];
         return branch
-          && affected().hasOnly(['rescheduleProposal',
+          && aff.hasOnly(['rescheduleProposal',
                'confirmedPickupTime', 'handover', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || (isActiveNgoRole() && ngoUid == request.auth.uid))
@@ -1245,7 +1295,7 @@ service cloud.firestore {
               && request.resource.data.get('handover', null)
                    == resource.data.get('handover', null))
             // Donor handover fallback on a scheduled pickup.
-            || (oldS == 'scheduled'
+            || (oldStatus() == 'scheduled'
               && donorUid == request.auth.uid
               && resource.data.get('handover', null) == null
               && validHandover(
@@ -1259,11 +1309,11 @@ service cloud.firestore {
                    == resource.data.get('confirmedPickupTime', null))
           );
       }
-      function reqNoShowAccept(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqNoShowAccept(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = (actor == 'donor' || actor == 'ngo')
-          && oldS == 'noShow' && newS == 'scheduled';
+          && oldStatus() == 'noShow' && newStatus() == 'scheduled';
         return branch
-          && affected().hasOnly(['status', 'confirmedPickupTime',
+          && aff.hasOnly(['status', 'confirmedPickupTime',
                'rescheduleProposal', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || (isActiveNgoRole() && ngoUid == request.auth.uid))
@@ -1279,11 +1329,11 @@ service cloud.firestore {
                request.resource.data.get('confirmedPickupTime', null),
                donationId);
       }
-      function reqNoShowReport(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqNoShowReport(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = (actor == 'donor' || actor == 'ngo')
-          && oldS == 'scheduled' && newS == 'noShow';
+          && oldStatus() == 'scheduled' && newStatus() == 'noShow';
         return branch
-          && affected().hasOnly(['status', 'noShowReport', 'updatedAt'])
+          && aff.hasOnly(['status', 'noShowReport', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || (isActiveNgoRole() && ngoUid == request.auth.uid))
           && resource.data.get('noShowReport', null) == null
@@ -1295,9 +1345,9 @@ service cloud.firestore {
           && request.resource.data.get('noShowReport', {})
                .get('reportedById', '') == request.auth.uid;
       }
-      function reqCollect(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqCollect(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = actor == 'ngo'
-          && oldS == 'scheduled' && newS == 'collected';
+          && oldStatus() == 'scheduled' && newStatus() == 'collected';
         let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
@@ -1310,7 +1360,7 @@ service cloud.firestore {
           ? get(/databases/$(database)/documents/pickupRequestPrivate/$(id)).data
           : {};
         return branch
-          && affected().hasOnly(['status', 'collectedQuantity',
+          && aff.hasOnly(['status', 'collectedQuantity',
                'collectedAt', 'handover', 'rescheduleProposal',
                'updatedAt'])
           && isEligibleNgoSelf()
@@ -1345,11 +1395,11 @@ service cloud.firestore {
                      == priv.get('pickupCode', '')
                 && priv.size() > 0));
       }
-      function reqDeliver(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqDeliver(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = actor == 'ngo'
-          && oldS == 'collected' && newS == 'delivered';
+          && oldStatus() == 'collected' && newStatus() == 'delivered';
         return branch
-          && affected().hasOnly(['status', 'deliveredAt',
+          && aff.hasOnly(['status', 'deliveredAt',
                'distributedQuantity', 'beneficiaryCount',
                'distributionNote', 'remainingAfterDistribution',
                'distributionException', 'updatedAt'])
@@ -1393,52 +1443,52 @@ service cloud.firestore {
           && lockReleasedAfter(donationId, ngoUid)
           && markerInactiveAfter(donationId, ngoUid);
       }
-      function reqDisputeOpen(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
+      function reqDisputeOpen(id, donorUid, ngoUid, donationId, actor, aff) {
         let branch = (actor == 'donor' || actor == 'ngo')
-          && oldS in ['approved', 'scheduled', 'collected', 'noShow']
-          && newS == 'disputed';
+          && oldStatus() in ['approved', 'scheduled', 'collected', 'noShow']
+          && newStatus() == 'disputed';
         return branch
-          && affected().hasOnly(
+          && aff.hasOnly(
                ['status', 'statusBeforeDispute', 'updatedAt'])
           && ((isActiveDonor() && donorUid == request.auth.uid)
               || (isActiveNgoRole() && ngoUid == request.auth.uid))
           && request.resource.data.get('statusBeforeDispute', '')
-               == oldS;
+               == oldStatus();
       }
-      function reqDisputeJoin(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let branch = oldS == 'disputed' && newS == 'disputed';
+      function reqDisputeJoin(id, donorUid, ngoUid, donationId, actor, aff) {
+        let branch = oldStatus() == 'disputed' && newStatus() == 'disputed';
         return branch
-          && affected().hasOnly(['updatedAt'])
+          && aff.hasOnly(['updatedAt'])
           && (isParticipantOf(resource.data) || isAdmin());
       }
-      function reqDisputeClose(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let branch = oldS == 'disputed' && hasAdminClaim();
+      function reqDisputeClose(id, donorUid, ngoUid, donationId, actor, aff) {
+        let branch = oldStatus() == 'disputed' && hasAdminClaim();
         return branch
-          && affected().hasOnly(['status', 'reason',
+          && aff.hasOnly(['status', 'reason',
                'statusBeforeDispute', 'rescheduleProposal',
                'updatedAt'])
           && isAdmin()
           && request.resource.data.get('statusBeforeDispute', null)
                == null
-          && ((newS == resource.data.get('statusBeforeDispute', '')
-                && newS in ['approved', 'scheduled',
+          && ((newStatus() == resource.data.get('statusBeforeDispute', '')
+                && newStatus() in ['approved', 'scheduled',
                             'collected', 'noShow'])
-              || (newS == 'cancelled'
+              || (newStatus() == 'cancelled'
                 && request.resource.data.get('rescheduleProposal', null)
                      == null
                 && lockReleasedAfter(donationId, ngoUid)
                 && allocationAfterStatus(id, ['released'])
                 && markerInactiveAfter(donationId, ngoUid)));
       }
-      function reqExpire(id, oldS, newS, donorUid, ngoUid, donationId, actor) {
-        let branch = oldS in ['pending', 'approved', 'scheduled',
+      function reqExpire(id, donorUid, ngoUid, donationId, actor, aff) {
+        let branch = oldStatus() in ['pending', 'approved', 'scheduled',
                              'noShow']
-          && newS == 'expired';
+          && newStatus() == 'expired';
         let don = branch
           && exists(/databases/$(database)/documents/donations/$(donationId))
           ? donationData(donationId) : {};
         return branch
-          && affected().hasOnly(['status', 'reason', 'expiredAt',
+          && aff.hasOnly(['status', 'reason', 'expiredAt',
                'rescheduleProposal', 'updatedAt'])
           && (isParticipantOf(resource.data) || isAdmin())
           && boundedString(request.resource.data.get('reason', null), 1, 300)
@@ -1448,7 +1498,7 @@ service cloud.firestore {
           && clientTimestamp(
                request.resource.data.get('expiredAt', null))
           && lockReleasedAfter(donationId, ngoUid)
-          && (oldS == 'pending'
+          && (oldStatus() == 'pending'
               || (allocationAfterStatus(id, ['released'])
                   && markerInactiveAfter(donationId, ngoUid)));
       }
@@ -1462,34 +1512,99 @@ service cloud.firestore {
           : donorUid == request.auth.uid ? 'donor'
           : ngoUid == request.auth.uid ? 'ngo'
           : hasAdminClaim() ? 'admin' : 'other';
+        // Affected set computed once and shared with the branch
+        // (expression budget: diff() is not recomputed per branch).
+        let aff = affected();
+        // No preamble affected-keys allowlist: every branch's own
+        // allowlist is a subset of the former 19-key preamble list
+        // (verified mechanically), and 'message' is in no branch
+        // list, so it cannot change here; its bound below still
+        // applies to the stored value exactly as before.
         return serverUpdatedAt()
-          && affected().hasOnly([
-            'confirmedPickupTime', 'status', 'message', 'reason',
-            'collectedQuantity', 'collectedAt', 'deliveredAt',
-            'distributedQuantity', 'beneficiaryCount',
-            'distributionNote', 'rescheduleProposal', 'noShowReport',
-            'expiredAt', 'collectionRejection',
-            'remainingAfterDistribution', 'distributionException',
-            'statusBeforeDispute', 'handover', 'updatedAt',
-          ])
           && boundedString(request.resource.data.get('message', null), 0, 300)
           && boundedString(request.resource.data.get('reason', null), 0, 300)
-          && (reqApprove(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqReject(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqWithdraw(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqPendingClose(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqParticipantCancel(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqRefuse(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqConfirm(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqCoordinate(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqNoShowAccept(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqNoShowReport(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqCollect(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqDeliver(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqDisputeOpen(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqDisputeJoin(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqDisputeClose(id, oldS, newS, donorUid, ngoUid, donationId, actor)
-              || reqExpire(id, oldS, newS, donorUid, ngoUid, donationId, actor));
+          // Dispatch on the status transition (expression budget:
+          // the limit is cumulative across a batch, and calling
+          // all 16 branch functions paid every branch's lets even
+          // when its discriminator was false). Only the branch(es)
+          // whose discriminator can match this (oldS, newS) pair
+          // are called; each branch still rechecks its full
+          // discriminator including actor. Coverage: every branch
+          // discriminator maps to exactly the leaf/leaves below —
+          // approve/reject/withdraw/pendingClose/expire from
+          // pending; confirm/coordinate/participantCancel/
+          // disputeOpen/expire from approved; confirm+coordinate,
+          // participantCancel+refuse, noShowReport, collect,
+          // disputeOpen, expire from scheduled; confirm+
+          // noShowAccept, coordinate, participantCancel,
+          // disputeOpen, expire from noShow; deliver/disputeOpen
+          // from collected; disputeJoin+disputeClose (same-status)
+          // and disputeClose (any other new status) from disputed.
+          // Any other pair matches no discriminator and denies.
+          && (oldS == 'pending'
+              ? (newS == 'approved'
+                  ? reqApprove(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'rejected'
+                  ? reqReject(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'cancelled'
+                  ? (reqWithdraw(id, donorUid, ngoUid, donationId, actor, aff)
+                      || reqPendingClose(id, donorUid, ngoUid, donationId, actor, aff))
+                  : newS == 'expired'
+                  ? reqExpire(id, donorUid, ngoUid, donationId, actor, aff)
+                  : false)
+              : oldS == 'approved'
+              ? (newS == 'scheduled'
+                  ? reqConfirm(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'approved'
+                  ? reqCoordinate(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'cancelled'
+                  ? reqParticipantCancel(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'disputed'
+                  ? reqDisputeOpen(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'expired'
+                  ? reqExpire(id, donorUid, ngoUid, donationId, actor, aff)
+                  : false)
+              : oldS == 'scheduled'
+              ? (newS == 'scheduled'
+                  ? (reqConfirm(id, donorUid, ngoUid, donationId, actor, aff)
+                      || reqCoordinate(id, donorUid, ngoUid, donationId, actor, aff))
+                  : newS == 'cancelled'
+                  ? (reqParticipantCancel(id, donorUid, ngoUid, donationId, actor, aff)
+                      || reqRefuse(id, donorUid, ngoUid, donationId, actor, aff))
+                  : newS == 'noShow'
+                  ? reqNoShowReport(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'collected'
+                  ? reqCollect(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'disputed'
+                  ? reqDisputeOpen(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'expired'
+                  ? reqExpire(id, donorUid, ngoUid, donationId, actor, aff)
+                  : false)
+              : oldS == 'noShow'
+              ? (newS == 'scheduled'
+                  ? (reqConfirm(id, donorUid, ngoUid, donationId, actor, aff)
+                      || reqNoShowAccept(id, donorUid, ngoUid, donationId, actor, aff))
+                  : newS == 'noShow'
+                  ? reqCoordinate(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'cancelled'
+                  ? reqParticipantCancel(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'disputed'
+                  ? reqDisputeOpen(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'expired'
+                  ? reqExpire(id, donorUid, ngoUid, donationId, actor, aff)
+                  : false)
+              : oldS == 'collected'
+              ? (newS == 'delivered'
+                  ? reqDeliver(id, donorUid, ngoUid, donationId, actor, aff)
+                  : newS == 'disputed'
+                  ? reqDisputeOpen(id, donorUid, ngoUid, donationId, actor, aff)
+                  : false)
+              : oldS == 'disputed'
+              ? (newS == 'disputed'
+                  ? (reqDisputeJoin(id, donorUid, ngoUid, donationId, actor, aff)
+                      || reqDisputeClose(id, donorUid, ngoUid, donationId, actor, aff))
+                  : reqDisputeClose(id, donorUid, ngoUid, donationId, actor, aff))
+              : false);
       }
       allow update: if requestUpdateOk(id);
 
@@ -1506,7 +1621,10 @@ service cloud.firestore {
       // Let-cached request after-state (expression budget).
       function lockCreateOk(lockId) {
         let requestId = request.resource.data.get('requestId', '');
-        let reqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
+        let reqAfter = isSignedIn()
+              && request.resource.data.get('ngoUid', '')
+                   == request.auth.uid
+              && existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
           ? requestAfterData(requestId) : {};
         return isEligibleNgoSelf()
           && request.resource.data.keys().hasOnly([
@@ -1528,26 +1646,34 @@ service cloud.firestore {
           && reqAfter.get('status', '') == 'pending';
       }
       function lockUpdateOk() {
-        let oldReqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(resource.data.get('requestId', '')))
+        // Discriminator-guarded lets (expression budget): the
+        // release branch reads only the old request's after-state,
+        // reactivation only the new request's, a same-status
+        // touch neither. Guarded-out documents become {} and the
+        // branch that would read them is not dispatched to.
+        let oldReqAfter = oldStatus() == 'active'
+              && newStatus() == 'released'
+              && existsAfter(/databases/$(database)/documents/pickupRequests/$(resource.data.get('requestId', '')))
           ? requestAfterData(resource.data.get('requestId', '')) : {};
-        let newReqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
+        let newReqAfter = oldStatus() == 'released'
+              && newStatus() == 'active'
+              && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
           ? requestAfterData(request.resource.data.get('requestId', '')) : {};
         return serverUpdatedAt()
           && affected().hasOnly(['status', 'requestId', 'updatedAt'])
-          && (
+          && (oldStatus() == 'active' && newStatus() == 'released'
             // Release only when the named request is terminal in
             // the after-state (Phase 8: no early release, so the
             // duplicate lock cannot be bypassed mid-workflow).
-            (oldStatus() == 'active' && newStatus() == 'released'
-              && (isParticipantOf(resource.data) || isAdmin())
+            ? ((isParticipantOf(resource.data) || isAdmin())
               && request.resource.data.get('requestId', '')
                    == resource.data.get('requestId', '')
               && oldReqAfter.get('status', '')
                    in ['rejected', 'cancelled', 'expired', 'delivered'])
+            : oldStatus() == 'released' && newStatus() == 'active'
             // NGO reactivates a released lock only for a request
             // created in this same batch (not an older request).
-            || (oldStatus() == 'released' && newStatus() == 'active'
-              && isEligibleNgoSelf()
+            ? (isEligibleNgoSelf()
               && resource.data.get('ngoUid', '') == request.auth.uid
               && !exists(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
               && newReqAfter.get('donationId', '')
@@ -1556,12 +1682,12 @@ service cloud.firestore {
                    == resource.data.get('donorUid', '')
               && newReqAfter.get('ngoUid', '') == request.auth.uid
               && newReqAfter.get('status', '') == 'pending')
+            : newStatus() == oldStatus()
             // Same-status touch by a participant (batch re-write).
-            || (newStatus() == oldStatus()
-              && isParticipantOf(resource.data)
+            ? (isParticipantOf(resource.data)
               && request.resource.data.get('requestId', '')
                    == resource.data.get('requestId', ''))
-          );
+            : false);
       }
 
       allow create: if lockCreateOk(lockId);
@@ -1582,9 +1708,18 @@ service cloud.firestore {
       // binding checks fail, as the original exists()+get()
       // chains denied.
       function allocationCreateOk(requestId) {
-        let req = exists(/databases/$(database)/documents/pickupRequests/$(requestId))
+        // Discriminator-guarded lets (expression budget): a
+        // non-donor caller denies on the donorUid check in the
+        // body without paying the document reads.
+        let req = isSignedIn()
+              && request.resource.data.get('donorUid', '')
+                   == request.auth.uid
+              && exists(/databases/$(database)/documents/pickupRequests/$(requestId))
           ? requestData(requestId) : {};
-        let reqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
+        let reqAfter = isSignedIn()
+              && request.resource.data.get('donorUid', '')
+                   == request.auth.uid
+              && existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
           ? requestAfterData(requestId) : {};
         return isActiveDonor()
           && request.resource.data.keys().hasOnly([
@@ -1621,6 +1756,15 @@ service cloud.firestore {
                == resource.data.get('reservedQuantity', -2)
           && req.size() > 0 && reqAfter.size() > 0
           && (
+            // Dispatch on the allocation transition (expression
+            // budget): only sub-branches whose discriminator can
+            // match this (oldS, newS) pair are evaluated. Dispute
+            // restore (newS active/collected) and same-status
+            // touch overlap the collect/active/collected leaves
+            // and are included there. Conditions unchanged.
+            (oldS == 'active'
+              ? (newS == 'collected'
+                  ? (
             // Collect: active -> collected, quantity from request.
             (oldS == 'active' && newS == 'collected'
               && isActiveNgoRole()
@@ -1629,35 +1773,8 @@ service cloud.firestore {
               && reqAfter.get('status', '') == 'collected'
               && request.resource.data.get('collectedQuantity', -1)
                    == reqAfter.get('collectedQuantity', -2))
-            // Deliver: collected -> delivered, quantities unchanged.
-            || (oldS == 'collected' && newS == 'delivered'
-              && isActiveNgoRole()
-              && resource.data.get('ngoUid', '') == request.auth.uid
-              && req.get('status', '') == 'collected'
-              && reqAfter.get('status', '') == 'delivered'
-              && request.resource.data.get('collectedQuantity', -1)
-                   == resource.data.get('collectedQuantity', -2))
-            // Release on cancel/expire/dispute-cancel.
-            || (oldS in ['active', 'collected']
-              && newS == 'released'
-              && (isParticipantOf(resource.data) || isAdmin())
-              && reqAfter.get('status', '')
-                   in ['cancelled', 'expired']
-              && !(req.get('status', '')
-                   in ['cancelled', 'expired', 'delivered',
-                       'rejected'])
-              && request.resource.data.get('collectedQuantity', -1)
-                   == resource.data.get('collectedQuantity', -2))
-            // Refuse at handover.
-            || (oldS == 'active' && newS == 'refused'
-              && isActiveNgoRole()
-              && resource.data.get('ngoUid', '') == request.auth.uid
-              && req.get('status', '') == 'scheduled'
-              && reqAfter.get('status', '') == 'cancelled'
-              && reqAfter.get('collectionRejection', null) != null
-              && request.resource.data.get('collectedQuantity', -1) == 0)
-            // Dispute restore to collected/active.
-            || (req.get('status', '') == 'disputed'
+                      || // Dispute restore to collected/active.
+            (req.get('status', '') == 'disputed'
               && isAdmin()
               && reqAfter.get('status', '')
                    in ['approved', 'scheduled', 'noShow', 'collected']
@@ -1667,11 +1784,121 @@ service cloud.firestore {
                       && newS == 'active'))
               && request.resource.data.get('collectedQuantity', -1)
                    == resource.data.get('collectedQuantity', -2))
-            // Same-status touch by a participant (batch re-write).
-            || (newS == oldS
+                    )
+                  : newS == 'released'
+                  ? (
+            // Release on cancel/expire/dispute-cancel.
+            (oldS in ['active', 'collected']
+              && newS == 'released'
+              && (isParticipantOf(resource.data) || isAdmin())
+              && reqAfter.get('status', '')
+                   in ['cancelled', 'expired']
+              && !(req.get('status', '')
+                   in ['cancelled', 'expired', 'delivered',
+                       'rejected'])
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                    )
+                  : newS == 'refused'
+                  ? (
+            // Refuse at handover.
+            (oldS == 'active' && newS == 'refused'
+              && isActiveNgoRole()
+              && resource.data.get('ngoUid', '') == request.auth.uid
+              && req.get('status', '') == 'scheduled'
+              && reqAfter.get('status', '') == 'cancelled'
+              && reqAfter.get('collectionRejection', null) != null
+              && request.resource.data.get('collectedQuantity', -1) == 0)
+                    )
+                  : newS == 'active'
+                  ? (
+            // Dispute restore to collected/active.
+            (req.get('status', '') == 'disputed'
+              && isAdmin()
+              && reqAfter.get('status', '')
+                   in ['approved', 'scheduled', 'noShow', 'collected']
+              && ((reqAfter.get('status', '') == 'collected'
+                    && newS == 'collected')
+                  || (reqAfter.get('status', '') != 'collected'
+                      && newS == 'active'))
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                      || // Same-status touch by a participant (batch re-write).
+            (newS == oldS
               && isParticipantOf(resource.data)
               && request.resource.data.get('collectedQuantity', -1)
                    == resource.data.get('collectedQuantity', -2))
+                    )
+                  : false)
+              : oldS == 'collected'
+              ? (newS == 'delivered'
+                  ? (
+            // Deliver: collected -> delivered, quantities unchanged.
+            (oldS == 'collected' && newS == 'delivered'
+              && isActiveNgoRole()
+              && resource.data.get('ngoUid', '') == request.auth.uid
+              && req.get('status', '') == 'collected'
+              && reqAfter.get('status', '') == 'delivered'
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                    )
+                  : newS == 'released'
+                  ? (
+            // Release on cancel/expire/dispute-cancel.
+            (oldS in ['active', 'collected']
+              && newS == 'released'
+              && (isParticipantOf(resource.data) || isAdmin())
+              && reqAfter.get('status', '')
+                   in ['cancelled', 'expired']
+              && !(req.get('status', '')
+                   in ['cancelled', 'expired', 'delivered',
+                       'rejected'])
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                    )
+                  : newS == 'collected'
+                  ? (
+            // Dispute restore to collected/active.
+            (req.get('status', '') == 'disputed'
+              && isAdmin()
+              && reqAfter.get('status', '')
+                   in ['approved', 'scheduled', 'noShow', 'collected']
+              && ((reqAfter.get('status', '') == 'collected'
+                    && newS == 'collected')
+                  || (reqAfter.get('status', '') != 'collected'
+                      && newS == 'active'))
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                      || // Same-status touch by a participant (batch re-write).
+            (newS == oldS
+              && isParticipantOf(resource.data)
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                    )
+                  : newS == 'active'
+                  ? (
+            // Dispute restore to collected/active.
+            (req.get('status', '') == 'disputed'
+              && isAdmin()
+              && reqAfter.get('status', '')
+                   in ['approved', 'scheduled', 'noShow', 'collected']
+              && ((reqAfter.get('status', '') == 'collected'
+                    && newS == 'collected')
+                  || (reqAfter.get('status', '') != 'collected'
+                      && newS == 'active'))
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                    )
+                  : false)
+              : newS == oldS
+              ? (
+            // Same-status touch by a participant (batch re-write).
+            (newS == oldS
+              && isParticipantOf(resource.data)
+              && request.resource.data.get('collectedQuantity', -1)
+                   == resource.data.get('collectedQuantity', -2))
+                )
+              : false)
           );
       }
 
@@ -1745,10 +1972,12 @@ service cloud.firestore {
         // budget); missing documents become {} and the binding
         // checks fail as the original exists()+get() chains did.
         function markerCreateOk(donationId, ngoUid) {
-          let reqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
+          let reqAfter = request.resource.data.get('active', false) == true
+                && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
             ? requestAfterData(request.resource.data.get('requestId', ''))
             : {};
-          let don = exists(/databases/$(database)/documents/donations/$(donationId))
+          let don = request.resource.data.get('active', false) == true
+                && exists(/databases/$(database)/documents/donations/$(donationId))
             ? donationData(donationId) : {};
           return isActiveDonor()
             && request.resource.data.keys().hasOnly([
@@ -1766,10 +1995,17 @@ service cloud.firestore {
             && serverUpdatedAt();
         }
         function markerUpdateOk(donationId, ngoUid) {
-          let reqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
+          // Discriminator-guarded lets (expression budget):
+          // activation reads the new request's after-state,
+          // deactivation the old request's; both read the
+          // donation. Guarded-out documents become {} and the
+          // branch that would read them is not dispatched to.
+          let reqAfter = request.resource.data.get('active', false) == true
+                && existsAfter(/databases/$(database)/documents/pickupRequests/$(request.resource.data.get('requestId', '')))
             ? requestAfterData(request.resource.data.get('requestId', ''))
             : {};
-          let oldReqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(resource.data.get('requestId', '')))
+          let oldReqAfter = request.resource.data.get('active', true) == false
+                && existsAfter(/databases/$(database)/documents/pickupRequests/$(resource.data.get('requestId', '')))
             ? requestAfterData(resource.data.get('requestId', ''))
             : {};
           let don = exists(/databases/$(database)/documents/donations/$(donationId))
@@ -1777,9 +2013,8 @@ service cloud.firestore {
           return serverUpdatedAt()
             && affected().hasOnly(
               ['requestId', 'active', 'approvedAt', 'updatedAt'])
-            && (
-              (request.resource.data.get('active', false) == true
-                && isActiveDonor()
+            && (request.resource.data.get('active', false) == true
+              ? (isActiveDonor()
                 && don.get('donorUid', '') == request.auth.uid
                 && reqAfter.get('donationId', '') == donationId
                 && reqAfter.get('donorUid', '') == request.auth.uid
@@ -1789,11 +2024,11 @@ service cloud.firestore {
                          'noShow', 'disputed']
                 && clientTimestamp(
                      request.resource.data.get('approvedAt', null)))
+              : request.resource.data.get('active', true) == false
               // Deactivation on a terminal transition, including
               // delivery (Phase 8: the exact address is not retained
               // after the pickup completes).
-              || (request.resource.data.get('active', true) == false
-                && request.resource.data.get('requestId', '')
+              ? (request.resource.data.get('requestId', '')
                      == resource.data.get('requestId', '')
                 && ((isSignedIn() && ngoUid == request.auth.uid)
                     || (isSignedIn()
@@ -1802,7 +2037,7 @@ service cloud.firestore {
                     || isAdmin())
                 && oldReqAfter.get('status', '')
                      in ['cancelled', 'rejected', 'expired', 'delivered'])
-            );
+              : false);
         }
 
         allow create: if markerCreateOk(donationId, ngoUid);
@@ -1821,7 +2056,10 @@ service cloud.firestore {
             && resource.data.get('donorUid', '') == request.auth.uid);
 
       function codePrivateCreateOk(requestId) {
-        let reqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
+        let reqAfter = isSignedIn()
+              && request.resource.data.get('donorUid', '')
+                   == request.auth.uid
+              && existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
           ? requestAfterData(requestId) : {};
         return isActiveDonor()
           && request.resource.data.keys().hasOnly([
@@ -2146,7 +2384,10 @@ service cloud.firestore {
         || isParticipantOf(resource.data) || isAdmin();
 
       function distributionCreateOk(requestId) {
-        let reqAfter = existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
+        let reqAfter = isSignedIn()
+              && request.resource.data.get('ngoUid', '')
+                   == request.auth.uid
+              && existsAfter(/databases/$(database)/documents/pickupRequests/$(requestId))
           ? requestAfterData(requestId) : {};
         return isActiveNgoRole()
           && request.resource.data.keys().hasOnly([

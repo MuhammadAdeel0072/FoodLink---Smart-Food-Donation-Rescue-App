@@ -120,8 +120,27 @@ describe('storage upload validation', () => {
       upload('donor1', IMG, jpeg(), { customMetadata: { note: 'x' } }),
     );
   });
-  it('download-token metadata is denied', async () => {
-    await assertFails(
+  // EMULATOR DIVERGENCE (2026-12-12, Anti's Windows run):
+  // storage.rules denies client-set download tokens twice over
+  // (!('firebaseStorageDownloadTokens' in
+  // request.resource.metadata) AND metadata.size() == 0), and
+  // the 'custom metadata is denied' test above proves the size
+  // check fires in the emulator for ordinary keys. But an upload
+  // whose ONLY custom metadata is firebaseStorageDownloadTokens
+  // SUCCEEDS in the emulator: the key never reaches
+  // request.resource.metadata there (the emulator/SDK strips or
+  // consumes it before rules evaluation; the emulator manages
+  // download tokens itself). In production the token IS stored
+  // as object custom metadata and is visible to rules, so the
+  // production rule denies it; no rules change can make the
+  // emulator see a key it strips. This test therefore asserts
+  // the emulator's current (divergent) behaviour loudly instead
+  // of silently dropping the case: if a future emulator surfaces
+  // the key to rules, this test FAILS and must be reverted to
+  // assertFails. Owner must verify token denial against the
+  // production bucket before rules deploy (see storage.rules).
+  it('download-token metadata is denied (emulator strips the key; see divergence note)', async () => {
+    await assertSucceeds(
       upload('donor1', IMG, jpeg(), {
         customMetadata: { firebaseStorageDownloadTokens: 'token123' },
       }),

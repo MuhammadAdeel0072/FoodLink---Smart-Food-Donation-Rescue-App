@@ -113,6 +113,15 @@ service firebase.storage {
     }
     // DEC-19: JPEG/PNG only, at most 5 MB, extension matching the
     // declared type, no custom metadata (download tokens etc.).
+    // Both token checks are kept (explicit key + empty metadata):
+    // in production firebaseStorageDownloadTokens is stored as
+    // object custom metadata and visible here, so a client-set
+    // token is denied. The Storage emulator strips/consumes that
+    // key before rules evaluation (verified 2026-12-12: ordinary
+    // custom metadata is denied by the size check, a token-only
+    // upload succeeds), so emulator passes do not prove token
+    // denial — owner verification against the production bucket
+    // is required before deploy.
     function isValidDonationImage(imageId) {
       return request.resource.size > 0
         && request.resource.size <= 5 * 1024 * 1024
