@@ -971,3 +971,153 @@ test("phase8 parity: pickup-time tolerance, window, deadline, whole-lot", () => 
     ngoUid: "same", donorUid: "same" }),
     "failed-precondition", "your own donation");
 });
+
+import {
+  isPushWorthyType,
+  planPushDelivery,
+  buildPushPayload,
+  pushCollapseKey,
+  isInvalidTokenError,
+  isStaleDeviceToken,
+  planDeviceTokenCleanup,
+  deviceTokenStaleMs,
+  type PushNotificationDoc,
+} from "../src/validation";
+
+const pushDoc = (
+  over: Partial<PushNotificationDoc> = {},
+): PushNotificationDoc => ({
+  recipientUid: "donor-1",
+  recipientRole: null,
+  actorUid: "ngo-1",
+  type: "requestReceived",
+  title: "New pickup request",
+  body: "An NGO requested your donation.",
+  relatedDonationId: "don-1",
+  relatedRequestId: "req-1",
+  ...over,
+});
+const user = (uid: string, role: string, accountStatus = "active") =>
+  ({ uid, role, accountStatus });
+
+test("phase9 push catalogue: known types only, unknown never pushed", () => {
+  for (const type of [
+    "requestReceived", "requestApproved", "requestRejected",
+    "donationExpired", "verificationDecision", "accountStatusChanged",
+  ]) {
+    assert.equal(isPushWorthyType(type), true, type);
+  }
+  assert.equal(isPushWorthyType("ngoProfileChanged"), false);
+  assert.equal(isPushWorthyType(""), false);
+  assert.equal(isPushWorthyType(undefined), false);
+  const plan = planPushDelivery(pushDoc({ type: "madeUp" }),
+    [user("donor-1", "Donor")]);
+  assert.deepEqual(plan, { recipientUids: [], skipReason: "unknown-type" });
+});
+
+test("phase9 recipient resolution: direct, suspended, actor, missing", () => {
+  assert.deepEqual(
+    planPushDelivery(pushDoc(), [user("donor-1", "Donor")]).recipientUids,
+    ["donor-1"]);
+  // Suspended recipient: ordinary events do not push...
+  assert.equal(
+    planPushDelivery(pushDoc(),
+      [user("donor-1", "Donor", "suspended")]).skipReason,
+    "recipient-not-active");
+  // ...but the account outcome itself reaches them.
+  assert.deepEqual(
+    planPushDelivery(
+      pushDoc({ type: "accountStatusChanged", actorUid: "admin-1" }),
+      [user("donor-1", "Donor", "suspended")]).recipientUids,
+    ["donor-1"]);
+  assert.deepEqual(
+    planPushDelivery(
+      pushDoc({ type: "verificationDecision", recipientUid: "ngo-1",
+        actorUid: "admin-1" }),
+      [user("ngo-1", "NGO", "suspended")]).recipientUids,
+    ["ngo-1"]);
+  // The actor is never notified about their own action.
+  assert.equal(
+    planPushDelivery(pushDoc({ actorUid: "donor-1" }),
+      [user("donor-1", "Donor")]).skipReason,
+    "actor-is-recipient");
+  assert.equal(
+    planPushDelivery(pushDoc(), []).skipReason, "recipient-not-found");
+  assert.equal(
+    planPushDelivery(pushDoc({ recipientUid: null }),
+      [user("donor-1", "Donor")]).skipReason,
+    "no-recipient");
+});
+
+test("phase9 recipient resolution: Admin role means active admins only", () => {
+  const doc = pushDoc({
+    recipientUid: null, recipientRole: "Admin", type: "issueReported",
+    actorUid: "ngo-1",
+  });
+  const plan = planPushDelivery(doc, [
+    user("admin-1", "Admin"),
+    user("admin-2", "Admin", "suspended"),
+    user("donor-1", "Donor"),
+    user("admin-1", "Admin"), // duplicate candidate row
+  ]);
+  assert.deepEqual(plan.recipientUids, ["admin-1"]);
+  assert.equal(
+    planPushDelivery(doc, [user("admin-2", "Admin", "suspended")])
+      .skipReason,
+    "no-active-admin");
+});
+
+test("phase9 payload: generic text, routing data only, collapse key", () => {
+  const payload = buildPushPayload(pushDoc(), "ntf-9");
+  assert.equal(payload.notification.title, "New pickup request");
+  assert.deepEqual(payload.data, {
+    type: "requestReceived",
+    relatedDonationId: "don-1",
+    relatedRequestId: "req-1",
+    notificationId: "ntf-9",
+  });
+  assert.equal(payload.android.notification.channelId, "foodlink_default");
+  assert.equal(payload.android.collapseKey, "requestReceived:req-1");
+  assert.equal(payload.apns.headers["apns-collapse-id"],
+    "requestReceived:req-1");
+  // Same transition re-delivered collapses onto itself; a
+  // different request does not.
+  assert.equal(pushCollapseKey(pushDoc()), pushCollapseKey(pushDoc()));
+  assert.notEqual(
+    pushCollapseKey(pushDoc()),
+    pushCollapseKey(pushDoc({ relatedRequestId: "req-2" })));
+  // Oversized stored text is re-capped, never sent raw.
+  const big = buildPushPayload(
+    pushDoc({ title: "x".repeat(500), body: "y".repeat(5000) }), "n");
+  assert.equal(big.notification.title.length, 200);
+  assert.equal(big.notification.body.length, 1000);
+});
+
+test("phase9 token pruning: invalid errors, staleness, one-owner cleanup", () => {
+  assert.equal(
+    isInvalidTokenError("messaging/registration-token-not-registered"),
+    true);
+  assert.equal(
+    isInvalidTokenError("messaging/invalid-registration-token"), true);
+  assert.equal(isInvalidTokenError("messaging/internal-error"), false);
+  assert.equal(isInvalidTokenError(undefined), false);
+
+  const now = 1_800_000_000_000;
+  assert.equal(isStaleDeviceToken(now - deviceTokenStaleMs - 1, now), true);
+  assert.equal(isStaleDeviceToken(now - 1000, now), false);
+  assert.equal(isStaleDeviceToken(null, now), true);
+
+  // Same device, previous user + a duplicate: both go, the new
+  // registration stays.
+  assert.deepEqual(
+    planDeviceTokenCleanup([
+      { id: "new", uid: "user-b", token: "tok" },
+      { id: "old-user", uid: "user-a", token: "tok" },
+      { id: "duplicate", uid: "user-b", token: "tok" },
+    ], "new"),
+    ["old-user", "duplicate"]);
+  assert.deepEqual(
+    planDeviceTokenCleanup(
+      [{ id: "only", uid: "user-a", token: "tok" }], "only"),
+    []);
+});

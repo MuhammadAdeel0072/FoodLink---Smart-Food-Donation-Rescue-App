@@ -22,9 +22,12 @@ import '../repositories/donation_image_store.dart';
 import '../repositories/donation_repository.dart';
 import '../repositories/firebase_auth_repository.dart';
 import '../repositories/firebase_donation_image_store.dart';
+import '../repositories/firebase_push_messaging_client.dart';
+import '../repositories/firestore_device_token_store.dart';
 import '../repositories/firestore_donation_repository.dart';
 import '../repositories/firestore_pickup_request_repository.dart';
 import '../repositories/pickup_request_repository.dart';
+import '../repositories/push_notification_service.dart';
 
 part 'account_workflow.dart';
 part 'admin_workflow.dart';
@@ -46,6 +49,7 @@ class DonorState extends ChangeNotifier {
     DonationStore? donationStore,
     PickupRequestStore? requestStore,
     this.imageStore,
+    this.pushService,
     Future<Uint8List> Function(LocalAttachment photo)? photoBytesReader,
     bool seed = false,
   }) : auth = auth ?? FirebaseAuthRepository(),
@@ -65,6 +69,28 @@ class DonorState extends ChangeNotifier {
     // reflects persisted data. Signing out clears the private
     // pickup cache (requests carry pickup instructions for the
     // approved NGO and the code for the donor).
+    // Phase 9: register this device for push while signed in.
+    // Permission denial is a normal state (in-app notifications
+    // are unaffected); every push failure is contained in the
+    // service and never breaks sign-in or a workflow.
+    if (pushService != null) {
+      _pushSubscription = this.auth.authStateChanges.listen((user) {
+        if (user == null) {
+          unawaited(pushService!.onSignedOut());
+        } else {
+          unawaited(pushService!.onSignedIn(uid: user.id, role: user.role));
+        }
+      });
+      // A session that already exists at construction (restored
+      // session) registers immediately; the stream's first event
+      // then re-registers idempotently.
+      final existing = this.auth.currentUser;
+      if (existing != null) {
+        unawaited(
+          pushService!.onSignedIn(uid: existing.id, role: existing.role),
+        );
+      }
+    }
     if (donationStore != null || requestStore != null) {
       _donationLoadSubscription = this.auth.authStateChanges.listen((user) {
         if (user == null) {
@@ -86,6 +112,11 @@ class DonorState extends ChangeNotifier {
     donationStore: FirestoreDonationRepository(),
     requestStore: FirestorePickupRequestRepository(),
     imageStore: FirebaseDonationImageStore(),
+    pushService: PushNotificationService(
+      client: FirebasePushMessagingClient(),
+      tokenStore: FirestoreDeviceTokenStore(),
+      platform: defaultTargetPlatform.name,
+    ),
   );
 
   final AuthRepository auth;
@@ -112,6 +143,15 @@ class DonorState extends ChangeNotifier {
   /// Production is Firebase Storage; tests use
   /// [InMemoryDonationImageStore].
   final DonationImageStore? imageStore;
+
+  /// Push notifications (Phase 9), or null in tests that run
+  /// purely in memory. Production registers the device token in
+  /// `deviceTokens/{id}` while signed in; delivery is trusted
+  /// logic only (Functions source, not deployed) and the client
+  /// has no send path.
+  final PushNotificationService? pushService;
+
+  StreamSubscription<dynamic>? _pushSubscription;
 
   final Future<Uint8List> Function(LocalAttachment photo) _photoBytesReader;
 
@@ -631,6 +671,7 @@ class DonorState extends ChangeNotifier {
   @override
   void dispose() {
     unawaited(_donationLoadSubscription?.cancel());
+    unawaited(_pushSubscription?.cancel());
     super.dispose();
   }
 
@@ -653,6 +694,15 @@ class DonorState extends ChangeNotifier {
   void _changed() => notifyListeners();
 
   UserModel? get currentDonor => auth.currentUser;
+
+  /// Signs out, removing this device's push token first while the
+  /// session can still delete it under the owner's rules
+  /// (Phase 9). Token cleanup is best-effort and never blocks
+  /// logout; trusted stale-token cleanup is the backstop.
+  Future<void> signOut() async {
+    await pushService?.prepareForLogout();
+    await auth.logout();
+  }
 
   /// Re-notify listeners after a change made through a repository
   /// directly (for example a profile update in [LocalAuthRepository]).
@@ -4078,6 +4128,16 @@ class DonorState extends ChangeNotifier {
       to: AccountStatus.suspended,
       reason: why,
     );
+    // Phase 9: account-status changes are a notification event
+    // (in-app record here; push follows the same document once
+    // trusted delivery deploys). Generic text only (FR-59) — the
+    // reason stays in the audit log, never in the notification.
+    _notify(
+      recipientId: userId,
+      type: 'accountStatusChanged',
+      title: 'Account suspended',
+      body: 'Your account has been suspended. Contact support for help.',
+    );
     notifyListeners();
   }
 
@@ -4103,6 +4163,12 @@ class DonorState extends ChangeNotifier {
       from: AccountStatus.suspended,
       to: AccountStatus.active,
       reason: why,
+    );
+    _notify(
+      recipientId: userId,
+      type: 'accountStatusChanged',
+      title: 'Account reactivated',
+      body: 'Your account is active again.',
     );
     notifyListeners();
   }

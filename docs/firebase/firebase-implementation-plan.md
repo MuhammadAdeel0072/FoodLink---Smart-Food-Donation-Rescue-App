@@ -2,10 +2,12 @@
 
 Status: **plan, except Firebase Core, Auth Phases 1–3, Firestore
 profiles (Phase 4), Firestore donations (Phase 5), pickup
-requests (Phase 6), donation photo Storage (Phase 7) and the
+requests (Phase 6), donation photo Storage (Phase 7), the
 Phase 8 security rules/authorization audit + fixes
-(`security-audit.md`) — all code/rules/Functions source only,
-not deployed.** The Firebase project
+(`security-audit.md`) and Phase 9 push notifications
+(`notifications.md`: client token registration, trusted
+Functions delivery source — NOT operational until deployed) —
+all code/rules/Functions source only, not deployed.** The Firebase project
 `foodlink-donor-app-2026` is configured in the repo (FlutterFire, 86bd693
 "Configure Firebase for FoodLink"; `lib/firebase_options.dart` and
 `android/app/google-services.json` committed per DEC-13; `firebase_core
@@ -28,8 +30,10 @@ Functions source (see `pickup-requests.md`), but none of it is
 deployed: rules deployment is owner-only and Functions still need
 Blaze (DEC-05) and DEC-09. Phase 7 adds donation photo uploads to Firebase Storage
 (`donations/{donorUid}/{donationId}/images/…`, DEC-19 limits,
-`storage.rules`; see `storage.md`), also not deployed. FCM and
-App Check are still plan only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
+`storage.rules`; see `storage.md`), also not deployed. Phase 9
+adds FCM client registration + trusted delivery source (see
+`notifications.md`), also not deployed; App Check is still
+plan only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
 billing or Functions deploy without explicit owner approval), DEC-06
 (owner-only Admin provisioning), DEC-10 (Option C — `users/{uid}.role` is the
 source of truth, mirrored into custom claims), DEC-13 (client config stays

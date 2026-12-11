@@ -71,7 +71,7 @@ class _UnknownRoleScreen extends StatelessWidget {
               FilledButton(
                 onPressed: () async {
                   final s = state ?? DonorState.instance;
-                  await s.auth.logout();
+                  await s.signOut();
                 },
                 child: const Text('Sign out'),
               ),

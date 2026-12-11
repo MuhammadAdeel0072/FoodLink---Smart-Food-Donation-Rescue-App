@@ -1,6 +1,6 @@
 // FoodLink — Cloud Firestore security rules (Phase 4 profiles,
 // Phase 5 donations, Phase 6 pickup requests, Phase 7 image
-// references; DEC-10, DEC-12, DEC-19).
+// references, Phase 9 device tokens; DEC-10, DEC-12, DEC-19).
 //
 // Deny by default: nothing grants access except the explicit rules
 // below, and the catch-all at the end denies every other
@@ -2147,6 +2147,50 @@ service cloud.firestore {
         && serverUpdatedAt();
 
       allow update, delete: if false;
+    }
+
+    // deviceTokens/{id} — FCM registration tokens (Phase 9,
+    // implementation plan §3/§6). A user manages ONLY their own
+    // tokens: read/create/update/delete all require the document's
+    // uid to be the caller, the uid can never change, and only the
+    // four client fields may exist. There is no client read of
+    // another user's tokens and no client send path — delivery is
+    // trusted logic (Admin SDK) reading these documents. Token
+    // values are opaque FCM strings, length-capped; platform is a
+    // closed enum. Stale/invalid pruning is trusted logic.
+    match /deviceTokens/{id} {
+      allow read: if isSignedIn()
+        && resource != null
+        && resource.data.get('uid', '') == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'uid', 'token', 'platform', 'createdAt', 'updatedAt',
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid', 'token', 'platform', 'createdAt', 'updatedAt',
+        ])
+        && request.resource.data.get('uid', '') == request.auth.uid
+        && boundedString(request.resource.data.get('token', null), 1, 4096)
+        && request.resource.data.get('platform', null)
+             in ['android', 'ios', 'macos', 'windows', 'linux', 'web']
+        && serverCreatedAt() && serverUpdatedAt();
+      allow update: if isSignedIn()
+        && resource.data.get('uid', '') == request.auth.uid
+        && affected().hasOnly(['token', 'platform', 'updatedAt'])
+        && boundedString(request.resource.data.get('token', null), 1, 4096)
+        && request.resource.data.get('platform', null)
+             in ['android', 'ios', 'macos', 'windows', 'linux', 'web']
+        && serverUpdatedAt();
+      allow delete: if isSignedIn()
+        && resource.data.get('uid', '') == request.auth.uid;
+    }
+
+    // pushDeliveries/{notificationId} — trusted push-delivery
+    // claim/audit records (Phase 9). Server-only: the claim
+    // document is what makes delivery idempotent (one push per
+    // in-app notification), so no client may read or write it.
+    match /pushDeliveries/{id} {
+      allow read, create, update, delete: if false;
     }
 
     // Deny by default: every collection not listed above is closed

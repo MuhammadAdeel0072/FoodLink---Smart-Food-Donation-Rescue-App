@@ -66,5 +66,13 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<!-- Push notifications (Phase 9): background remote-notification
+	     delivery. The aps-environment entitlement + APNs key in the
+	     Firebase Console are owner/Xcode steps — see
+	     docs/firebase/notifications.md. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 </dict>
 </plist>

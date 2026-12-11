@@ -29,7 +29,7 @@ Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
     icon: Icons.logout_rounded,
   );
   if (!confirmed || !context.mounted) return;
-  await state.auth.logout();
+  await state.signOut();
 }
 
 /// Opens the create-donation form and confirms success.

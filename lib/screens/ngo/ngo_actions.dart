@@ -280,7 +280,7 @@ Future<void> confirmNgoLogout(BuildContext context, DonorState state) async {
   if (!ok || !context.mounted) return;
   // The auth gate listens to auth-state changes and returns to the
   // welcome screen — no navigation happens here.
-  await state.auth.logout();
+  await state.signOut();
 }
 
 /// The primary action available for a request at its current stage.

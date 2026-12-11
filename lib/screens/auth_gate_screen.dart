@@ -100,7 +100,7 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       // the same post-frame pop the gate uses for other transitions.
       if (!_signingOutUnresolved) {
         _signingOutUnresolved = true;
-        _state.auth.logout().catchError((_) {});
+        _state.signOut().catchError((_) {});
       }
       setState(() {
         _user = null;
@@ -165,7 +165,7 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
   /// it again is a harmless no-op that covers the tap landing before
   /// that sign-out finished.
   void _clearRoleError() {
-    _state.auth.logout().catchError((_) {});
+    _state.signOut().catchError((_) {});
     if (!mounted) return;
     setState(() {
       _unresolvableRole = false;
@@ -333,7 +333,7 @@ class _ProvisioningPendingScreen extends StatelessWidget {
                 child: const Text('Check again'),
               ),
               TextButton(
-                onPressed: () => state.auth.logout().catchError((_) {}),
+                onPressed: () => state.signOut().catchError((_) {}),
                 child: const Text('Sign out'),
               ),
             ],

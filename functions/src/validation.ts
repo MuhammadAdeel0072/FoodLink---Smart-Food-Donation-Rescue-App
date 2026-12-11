@@ -1270,3 +1270,210 @@ export function chunkArray<T>(items: readonly T[], size: number): T[][] {
   }
   return chunks;
 }
+
+/* ------------------------------------------------------------------ */
+/* Phase 9 — push notifications (FR-56).                              */
+/*                                                                    */
+/* One event source: the in-app `notifications/{id}` document the   */
+/* workflow already writes. Trusted delivery triggers on that       */
+/* document, so push and in-app can never diverge, and no client    */
+/* can name a recipient or send anything. Pure planning lives here; */
+/* the trigger/sender wiring is in index.ts (source only, not       */
+/* deployed — DEC-05/DEC-09).                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Every notification type the workflow writes, mirrored in Dart
+ * (`pushNotificationTypes` in push_notification_service.dart).
+ * An unknown type is never pushed.
+ */
+export const pushNotificationTypes: ReadonlySet<string> = new Set([
+  "requestReceived", "requestApproved", "requestRejected",
+  "requestCancelled", "rescheduleProposed", "pickupCancelled",
+  "pickupExpired", "handoverConfirmed", "collectionRefused",
+  "noShowReported",
+  "donationUpdated", "donationCancelled", "donationCollected",
+  "donationDelivered", "donationExpired", "donationHidden",
+  "donationRemoved", "donationRestored",
+  "verificationSubmitted", "verificationDecision",
+  "accountStatusChanged",
+  "disputeOpened", "disputeResolved", "issueReported",
+  "issueUpdated",
+]);
+
+export function isPushWorthyType(type: unknown): boolean {
+  return typeof type === "string" && pushNotificationTypes.has(type);
+}
+
+/** Android channel created in MainActivity + manifest meta-data. */
+export const pushAndroidChannelId = "foodlink_default";
+
+/** A token untouched for this long is pruned by trusted logic. */
+export const deviceTokenStaleMs = 270 * 24 * 60 * 60 * 1000;
+
+export interface PushNotificationDoc {
+  recipientUid: string | null;
+  recipientRole: string | null;
+  actorUid: string | null;
+  type: string;
+  title: string;
+  body: string;
+  relatedDonationId: string;
+  relatedRequestId: string;
+}
+
+export interface PushRecipientUser {
+  uid: string;
+  role: string;
+  accountStatus: string;
+}
+
+export interface PushDeliveryPlan {
+  /** UIDs whose device tokens should receive the push. */
+  recipientUids: string[];
+  /** Why nobody is notified, when recipientUids is empty. */
+  skipReason: string | null;
+}
+
+/**
+ * Resolves who receives a push for one in-app notification.
+ *
+ * - Unknown type: skipped (never push what the catalogue does not
+ *   name).
+ * - Direct recipient: that user only, and only while their trusted
+ *   account is active — except account/verification outcomes,
+ *   which the user must learn about even when suspended
+ *   (`accountStatusChanged`, `verificationDecision`).
+ * - Admin-role notification: every active Admin (the caller
+ *   supplies the candidate set from the trusted users collection;
+ *   this function filters, it never trusts a client list).
+ * - The actor is never notified about their own action.
+ */
+export function planPushDelivery(
+  doc: PushNotificationDoc,
+  candidates: readonly PushRecipientUser[],
+): PushDeliveryPlan {
+  if (!isPushWorthyType(doc.type)) {
+    return { recipientUids: [], skipReason: "unknown-type" };
+  }
+  const suspendedMayReceive =
+    doc.type === "accountStatusChanged" ||
+    doc.type === "verificationDecision";
+  const eligible = (u: PushRecipientUser): boolean =>
+    u.uid !== doc.actorUid &&
+    (u.accountStatus === "active" || suspendedMayReceive);
+  if (doc.recipientRole === "Admin") {
+    const uids = candidates
+      .filter((u) => u.role === "Admin" && eligible(u))
+      .map((u) => u.uid);
+    return {
+      recipientUids: [...new Set(uids)],
+      skipReason: uids.length === 0 ? "no-active-admin" : null,
+    };
+  }
+  if (!doc.recipientUid) {
+    return { recipientUids: [], skipReason: "no-recipient" };
+  }
+  const recipient = candidates.find((u) => u.uid === doc.recipientUid);
+  if (!recipient) {
+    return { recipientUids: [], skipReason: "recipient-not-found" };
+  }
+  if (!eligible(recipient)) {
+    return {
+      recipientUids: [],
+      skipReason: recipient.uid === doc.actorUid
+        ? "actor-is-recipient"
+        : "recipient-not-active",
+    };
+  }
+  return { recipientUids: [recipient.uid], skipReason: null };
+}
+
+/**
+ * Collapse identity for one event: a re-delivery or a rapid repeat
+ * of the same transition replaces the previous notification on the
+ * device instead of stacking duplicates. Delivery itself is
+ * idempotent per notification document via the
+ * `pushDeliveries/{notificationId}` claim (index.ts).
+ */
+export function pushCollapseKey(doc: PushNotificationDoc): string {
+  const entity = doc.relatedRequestId || doc.relatedDonationId || "account";
+  return `${doc.type}:${entity}`.slice(0, 128);
+}
+
+export interface PushPayload {
+  notification: { title: string; body: string };
+  data: Record<string, string>;
+  android: {
+    collapseKey: string;
+    notification: { channelId: string; tag: string };
+  };
+  apns: { headers: Record<string, string> };
+}
+
+/**
+ * Builds the FCM payload. Title/body are the in-app record's
+ * generic text (FR-59: never an address, phone or pickup code);
+ * data carries routing fields only. Lengths are re-capped here so
+ * a malformed document cannot produce an oversized payload.
+ */
+export function buildPushPayload(
+  doc: PushNotificationDoc,
+  notificationId: string,
+): PushPayload {
+  const collapseKey = pushCollapseKey(doc);
+  return {
+    notification: {
+      title: (doc.title || "FoodLink update").slice(0, 200),
+      body: (doc.body || "").slice(0, 1000),
+    },
+    data: {
+      type: doc.type,
+      relatedDonationId: doc.relatedDonationId || "",
+      relatedRequestId: doc.relatedRequestId || "",
+      notificationId,
+    },
+    android: {
+      collapseKey,
+      notification: { channelId: pushAndroidChannelId, tag: collapseKey },
+    },
+    apns: { headers: { "apns-collapse-id": collapseKey } },
+  };
+}
+
+/** FCM errors that mean the token is dead and must be pruned. */
+export function isInvalidTokenError(code: unknown): boolean {
+  return code === "messaging/registration-token-not-registered" ||
+    code === "messaging/invalid-registration-token" ||
+    code === "messaging/invalid-argument";
+}
+
+export function isStaleDeviceToken(
+  updatedAtMs: number | null,
+  nowMs: number,
+): boolean {
+  if (updatedAtMs === null || !Number.isFinite(updatedAtMs)) return true;
+  return nowMs - updatedAtMs > deviceTokenStaleMs;
+}
+
+export interface DeviceTokenDocRef {
+  id: string;
+  uid: string;
+  token: string;
+}
+
+/**
+ * When a device token is (re)registered, every other document
+ * holding the same token — a previous user on this device, or a
+ * duplicate from a registration race — is deleted by trusted
+ * logic, so a device only ever receives the current user's
+ * pushes. Returns the document IDs to delete.
+ */
+export function planDeviceTokenCleanup(
+  docsWithSameToken: readonly DeviceTokenDocRef[],
+  keepDocId: string,
+): string[] {
+  return docsWithSameToken
+    .filter((d) => d.id !== keepDocId)
+    .map((d) => d.id);
+}

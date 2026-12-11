@@ -93,7 +93,7 @@ class AdminDashboard extends StatelessWidget {
                     // The auth gate listens to auth-state changes and
                     // returns to the welcome screen — no navigation
                     // happens here.
-                    await state.auth.logout();
+                    await state.signOut();
                   },
                 ),
                 const SizedBox(width: 6),

@@ -1247,3 +1247,95 @@ describe('delete is denied everywhere', () => {
     });
   }
 });
+
+describe('deviceTokens: own-token only (Phase 9)', () => {
+  const tokenDoc = (uid, over = {}) => ({
+    uid,
+    token: 'fcm-token-1',
+    platform: 'android',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...over,
+  });
+  beforeEach(async () =>
+    reset(async (d) => {
+      await setDoc(doc(d, 'deviceTokens/tok1'), {
+        uid: 'donor1',
+        token: 'fcm-token-1',
+        platform: 'android',
+        createdAt: hours(-1),
+        updatedAt: hours(-1),
+      });
+      await setDoc(doc(d, 'pushDeliveries/n1'), { status: 'sent' });
+    }),
+  );
+  it('owner can create, read, update and delete their own token', async () => {
+    await assertSucceeds(
+      setDoc(ref('donor1', 'deviceTokens/tok2'), tokenDoc('donor1')),
+    );
+    await assertSucceeds(getDoc(ref('donor1', 'deviceTokens/tok1')));
+    await assertSucceeds(
+      getDocs(query(
+        collection(db('donor1'), 'deviceTokens'),
+        where('uid', '==', 'donor1'),
+      )),
+    );
+    await assertSucceeds(
+      upd('donor1', 'deviceTokens/tok1', { token: 'fcm-token-2' }),
+    );
+    await assertSucceeds(deleteDoc(ref('donor1', 'deviceTokens/tok1')));
+  });
+  it("another user's token is unreachable, Admin included", async () => {
+    await assertFails(getDoc(ref('ngo1', 'deviceTokens/tok1')));
+    await assertFails(getDoc(ref('admin1', 'deviceTokens/tok1')));
+    await assertFails(
+      getDocs(query(
+        collection(db('ngo1'), 'deviceTokens'),
+        where('uid', '==', 'donor1'),
+      )),
+    );
+    await assertFails(
+      upd('ngo1', 'deviceTokens/tok1', { token: 'forged' }),
+    );
+    await assertFails(deleteDoc(ref('ngo1', 'deviceTokens/tok1')));
+    // No existence oracle for a missing token either.
+    await assertFails(getDoc(ref('donor1', 'deviceTokens/nope')));
+  });
+  it('cannot register a token for someone else or with extra fields', async () => {
+    await assertFails(
+      setDoc(ref('ngo1', 'deviceTokens/tok3'), tokenDoc('donor1')),
+    );
+    await assertFails(
+      setDoc(
+        ref('donor1', 'deviceTokens/tok4'),
+        tokenDoc('donor1', { role: 'Admin' }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        ref('donor1', 'deviceTokens/tok5'),
+        tokenDoc('donor1', { platform: 'carrier-pigeon' }),
+      ),
+    );
+    await assertFails(
+      setDoc(ref('donor1', 'deviceTokens/tok6'), tokenDoc('donor1', {
+        token: '',
+      })),
+    );
+  });
+  it('uid is immutable on update', async () => {
+    await assertFails(
+      upd('donor1', 'deviceTokens/tok1', { uid: 'ngo1' }),
+    );
+  });
+  it('pushDeliveries is server-only', async () => {
+    await assertFails(getDoc(ref('admin1', 'pushDeliveries/n1')));
+    await assertFails(
+      setDoc(ref('admin1', 'pushDeliveries/n2'), { status: 'sent' }),
+    );
+    await assertFails(
+      upd('admin1', 'pushDeliveries/n1', { status: 'failed' }),
+    );
+    await assertFails(deleteDoc(ref('admin1', 'pushDeliveries/n1')));
+  });
+});

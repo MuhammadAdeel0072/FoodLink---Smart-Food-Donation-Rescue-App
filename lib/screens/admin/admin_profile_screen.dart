@@ -72,7 +72,7 @@ class _AdminProfileScreenState extends State<AdminProfileScreen> {
     if (!mounted) return;
     // The auth gate listens to auth-state changes and returns to the
     // welcome screen — no navigation happens here.
-    await state.auth.logout();
+    await state.signOut();
   }
 
   @override

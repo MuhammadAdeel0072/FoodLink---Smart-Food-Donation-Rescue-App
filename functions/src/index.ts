@@ -24,7 +24,13 @@
  * `decidePickupRequest`, `confirmPickup`, `cancelPickupRequest`,
  * `confirmHandover`, `confirmCollection`, `refuseCollection`,
  * `recordDistribution` (callable) and `expireDonations`
- * (scheduled, every 15 minutes). See README. Document shapes
+ * (scheduled, every 15 minutes). Phase 9 adds trusted push
+ * delivery: `sendPushForNotification` (Firestore trigger on the
+ * in-app notifications document — the one event source),
+ * `cleanupDeviceToken` (a device token belongs to one user) and
+ * `pruneDeviceTokens` (scheduled stale-token pruning). No client
+ * can send a push or name a recipient. See
+ * docs/firebase/notifications.md. Document shapes
  * follow the Dart Phase 6 schema exactly (docs/firebase/
  * pickup-requests.md): request `reason` (not decisionReason),
  * handover `{method: "donorConfirmed"|"pickupCode", confirmedAt,
@@ -59,6 +65,9 @@ import {
   type FunctionsErrorCode,
 } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { onDocumentCreated } from
+  "firebase-functions/v2/firestore";
+import { getMessaging } from "firebase-admin/messaging";
 import {
   parseRequestedRole,
   canonicalRoleLabel,
@@ -105,6 +114,12 @@ import {
   validateCollectionRefusal,
   donationStatusLabel,
   requestStatusLabel,
+  planPushDelivery,
+  buildPushPayload,
+  isInvalidTokenError,
+  isStaleDeviceToken,
+  planDeviceTokenCleanup,
+  type PushNotificationDoc,
   type DonationStatus,
   type DonationWindow,
   type RequestStatus,
@@ -347,6 +362,21 @@ export const reviewNGOVerification = onCall(async (request) => {
         reviewedAt: now,
         decisionReason: reason,
       });
+      // Phase 9: the in-app record is the push event source;
+      // generic text only, the reason stays in the audit log.
+      notify(tx, ngoUid,
+        { uid: request.auth?.uid ?? "", role: "Admin", name: "" },
+        "verificationDecision",
+        decision === "verified"
+          ? "Verification approved"
+          : decision === "rejected"
+            ? "Verification not approved"
+            : "Verification suspended",
+        decision === "verified"
+          ? "Your organisation is verified. You can now request donations."
+          : "Open Verification to see the reason" +
+            (decision === "rejected" ? " and resubmit." : "."),
+        "", "");
       tx.set(db.collection("auditLogs").doc(), {
         actorUid: request.auth?.uid ?? "",
         actorRole: "Admin",
@@ -418,6 +448,18 @@ export const setAccountStatus = onCall(async (request) => {
         reason,
       });
       tx.update(userRef, { accountStatus: status, updatedAt: now });
+      // Phase 9: account-status outcome notification (generic
+      // text; the reason stays in the audit log). Push delivery
+      // lets this type reach a suspended account.
+      notify(tx, targetUid,
+        { uid: callerUid, role: "Admin", name: "" },
+        "accountStatusChanged",
+        status === "suspended"
+          ? "Account suspended" : "Account reactivated",
+        status === "suspended"
+          ? "Your account has been suspended. Contact support for help."
+          : "Your account is active again.",
+        "", "");
       tx.set(db.collection("auditLogs").doc(), {
         actorUid: callerUid,
         actorRole: "Admin",
@@ -2020,5 +2062,201 @@ export const expireDonations = onSchedule("every 15 minutes", async () => {
       }
     }
     if (due.size < expiryPageSize) return;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Phase 9 — trusted push delivery (FR-56). Source only: deploying  */
+/* needs Blaze (DEC-05) + DEC-09. Until then NO push is delivered;  */
+/* the in-app notifications document remains the durable record.    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Sends one push per in-app notification document.
+ *
+ * Idempotency: the `pushDeliveries/{notificationId}` claim is
+ * created in a transaction before any send; a duplicate trigger
+ * (retry, replay) finds the claim and sends nothing. This is
+ * at-most-once delivery by design — a crash after the claim loses
+ * the push but never duplicates it, and the in-app record (the
+ * durable history, FR-58) is unaffected.
+ *
+ * Recipients are resolved from trusted documents only: the direct
+ * recipient's users/{uid} record, or every active Admin for a
+ * role-addressed notification. The actor is never notified about
+ * their own action. Invalid tokens reported by FCM are pruned.
+ */
+export const sendPushForNotification = onDocumentCreated(
+  "notifications/{notificationId}",
+  async (event) => {
+    const notificationId = event.params.notificationId;
+    const raw = event.data?.data() ?? {};
+    const doc: PushNotificationDoc = {
+      recipientUid: typeof raw.recipientUid === "string"
+        ? raw.recipientUid : null,
+      recipientRole: typeof raw.recipientRole === "string"
+        ? raw.recipientRole : null,
+      actorUid: typeof raw.actorUid === "string" ? raw.actorUid : null,
+      type: str(raw.type),
+      title: str(raw.title),
+      body: str(raw.body),
+      relatedDonationId: str(raw.relatedDonationId),
+      relatedRequestId: str(raw.relatedRequestId),
+    };
+
+    const claimRef = db.collection("pushDeliveries").doc(notificationId);
+    const claimed = await db.runTransaction(async (tx) => {
+      const existing = await tx.get(claimRef);
+      if (existing.exists) return false;
+      tx.create(claimRef, {
+        notificationId,
+        type: doc.type,
+        status: "claimed",
+        claimedAt: FieldValue.serverTimestamp(),
+      });
+      return true;
+    });
+    if (!claimed) return; // duplicate trigger: already handled
+
+    try {
+      const candidates = doc.recipientRole === "Admin"
+        ? (await db.collection("users")
+            .where("role", "==", "Admin").get()).docs.map((d) => ({
+            uid: d.id,
+            role: str(d.data().role),
+            accountStatus: str(d.data().accountStatus),
+          }))
+        : doc.recipientUid
+          ? await (async () => {
+              const snap = await db.collection("users")
+                .doc(doc.recipientUid as string).get();
+              return snap.exists ? [{
+                uid: snap.id,
+                role: str(snap.data()?.role),
+                accountStatus: str(snap.data()?.accountStatus),
+              }] : [];
+            })()
+          : [];
+      const plan = planPushDelivery(doc, candidates);
+      if (plan.recipientUids.length === 0) {
+        await claimRef.update({
+          status: "skipped",
+          skipReason: plan.skipReason,
+          completedAt: FieldValue.serverTimestamp(),
+        });
+        return;
+      }
+
+      const payload = buildPushPayload(doc, notificationId);
+      let tokenCount = 0;
+      let successCount = 0;
+      let failureCount = 0;
+      let prunedCount = 0;
+      for (const uid of plan.recipientUids) {
+        const tokenDocs = await db.collection("deviceTokens")
+          .where("uid", "==", uid).get();
+        const entries = tokenDocs.docs
+          .map((d) => ({ ref: d.ref, token: str(d.data().token) }))
+          .filter((e) => e.token.length > 0);
+        if (entries.length === 0) continue;
+        tokenCount += entries.length;
+        const response = await getMessaging().sendEachForMulticast({
+          tokens: entries.map((e) => e.token),
+          notification: payload.notification,
+          data: payload.data,
+          android: payload.android,
+          apns: payload.apns,
+        });
+        successCount += response.successCount;
+        failureCount += response.failureCount;
+        // Prune tokens FCM reports as dead so they are never
+        // retried; other failures stay for the next event.
+        const deletions: Promise<unknown>[] = [];
+        response.responses.forEach((r, i) => {
+          if (!r.success && isInvalidTokenError(r.error?.code)) {
+            deletions.push(entries[i].ref.delete());
+            prunedCount++;
+          }
+        });
+        await Promise.all(deletions);
+      }
+      await claimRef.update({
+        status: tokenCount === 0 ? "no-tokens" : "sent",
+        recipientCount: plan.recipientUids.length,
+        tokenCount,
+        successCount,
+        failureCount,
+        prunedCount,
+        completedAt: FieldValue.serverTimestamp(),
+      });
+    } catch (error) {
+      // The claim stands (no duplicate on retry); record the
+      // failure for the owner instead of throwing into a retry
+      // loop that could double-send to some recipients.
+      console.error(
+        `sendPushForNotification: ${notificationId} failed`, error);
+      await claimRef.update({
+        status: "failed",
+        completedAt: FieldValue.serverTimestamp(),
+      }).catch(() => undefined);
+    }
+  },
+);
+
+/**
+ * A device token belongs to exactly one user. When a token is
+ * (re)registered — a different user signing in on the same device,
+ * or a registration race duplicating the document — every other
+ * document holding that token is deleted, so the device only ever
+ * receives the current user's pushes.
+ */
+export const cleanupDeviceToken = onDocumentCreated(
+  "deviceTokens/{tokenDocId}",
+  async (event) => {
+    const token = str(event.data?.data().token);
+    if (!token) return;
+    const same = await db.collection("deviceTokens")
+      .where("token", "==", token).get();
+    const deleteIds = planDeviceTokenCleanup(
+      same.docs.map((d) => ({
+        id: d.id, uid: str(d.data().uid), token: str(d.data().token),
+      })),
+      event.params.tokenDocId,
+    );
+    await Promise.all(deleteIds.map((id) =>
+      db.collection("deviceTokens").doc(id).delete()));
+  },
+);
+
+/**
+ * Weekly stale-token pruning: tokens untouched for
+ * `deviceTokenStaleMs` (270 days) belong to uninstalled apps or
+ * abandoned devices. Bounded pages; the next run continues.
+ */
+export const pruneDeviceTokens = onSchedule("0 3 * * 1", async () => {
+  const nowMs = Date.now();
+  let cursor: FirebaseFirestore.QueryDocumentSnapshot | null = null;
+  for (let page = 0; page < expiryMaxPages; page++) {
+    let query = db.collection("deviceTokens")
+      .orderBy("updatedAt", "asc")
+      .limit(expiryPageSize);
+    if (cursor) query = query.startAfter(cursor);
+    const snap = await query.get();
+    if (snap.empty) return;
+    cursor = snap.docs[snap.docs.length - 1];
+    const deletions: Promise<unknown>[] = [];
+    let sawFresh = false;
+    for (const doc of snap.docs) {
+      const updatedAt = doc.data().updatedAt as
+        | FirebaseFirestore.Timestamp | undefined;
+      if (isStaleDeviceToken(updatedAt?.toMillis() ?? null, nowMs)) {
+        deletions.push(doc.ref.delete());
+      } else {
+        sawFresh = true;
+      }
+    }
+    await Promise.all(deletions);
+    if (!sawFresh && snap.size < expiryPageSize) return;
+    if (sawFresh) return; // oldest-first: the rest are fresher
   }
 });

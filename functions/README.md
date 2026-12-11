@@ -1,4 +1,4 @@
-# FoodLink Cloud Functions (Phases 4 + 6)
+# FoodLink Cloud Functions (Phases 4 + 6 + 9)
 
 Trusted server logic for FoodLink: the **only** writers of the
 trusted fields (`users/{uid}.role`, `accountStatus`,
@@ -23,6 +23,9 @@ app has no API for it.
 | `refuseCollection` | callable | the pickup's NGO | Refuses unsafe food at a scheduled pickup (FR-49); allocation → `refused`, quantity stays allocated. |
 | `recordDistribution` | callable | the pickup's NGO | Records distribution; request → `delivered`, donation may → `completed`. |
 | `expireDonations` | **scheduled** (`onSchedule`, every 15 min) | system | DEC-04 expiry sweep past the safe-use deadline. Not callable. |
+| `sendPushForNotification` | **Firestore trigger** (`notifications/{id}` created) | system | Phase 9 trusted push delivery: idempotent `pushDeliveries` claim, recipients resolved from trusted docs, FCM multicast to `deviceTokens`, invalid tokens pruned. No client send path. See `docs/firebase/notifications.md`. |
+| `cleanupDeviceToken` | **Firestore trigger** (`deviceTokens/{id}` created) | system | Deletes every other document holding the same token, so a device only receives the current user's pushes. |
+| `pruneDeviceTokens` | **scheduled** (weekly) | system | Deletes device tokens untouched for 270 days. |
 
 The pure rules (role parsing, transition tables, status guards,
 owner check, pickup eligibility/allocation/collection/
