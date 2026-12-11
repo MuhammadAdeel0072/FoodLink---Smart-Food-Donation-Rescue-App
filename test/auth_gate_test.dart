@@ -101,14 +101,22 @@ void main() {
     });
 
     testWidgets('an authenticated account with a missing role document '
-        'is signed out to Welcome, never to a dashboard', (tester) async {
+        'shows an error state, never a dashboard', (tester) async {
       // A restored Firebase session with no local profile reaches the
       // gate as a user with an empty role (Phase 1 fail-closed shape):
       // the trusted role document is missing, so no role is resolved.
       // The fake reproduces it through the public contract: add a
-      // role-less account and sign in to it.
+      // role-less account and sign in to it. The sign-in starts from
+      // a pushed AuthScreen, so this also covers the gate dismissing
+      // pushed routes when the error state takes over.
       final state = testState();
       await pumpGate(tester, state);
+      final context = tester.element(find.text('Get Started'));
+      Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => AuthScreen(state: state)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome back'), findsOneWidget);
       await state.auth.addUser(
         const UserModel(
           id: 'roleless-1',
@@ -124,13 +132,63 @@ void main() {
         password: 'Pass1234',
       );
       await tester.pumpAndSettle();
-      // Fail closed: no dashboard of any role, and the unusable
-      // session is ended.
+      // Fail closed and visible: no dashboard of any role, the
+      // pushed AuthScreen is dismissed, the unusable session is
+      // ended — and the error screen stays instead of silently
+      // bouncing to Welcome.
       expect(find.text('Donor Dashboard'), findsNothing);
       expect(find.text('FoodLink NGO'), findsNothing);
       expect(find.text('FoodLink - Admin'), findsNothing);
+      expect(find.text('Welcome back'), findsNothing);
+      expect(find.text('Get Started'), findsNothing);
+      expect(find.text("We couldn't open your account."), findsOneWidget);
+      expect(
+        find.text(
+          "We couldn't establish a role for your account, so no "
+          'dashboard can be shown. Your session has been ended.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Back to Welcome'), findsOneWidget);
+      expect(state.auth.currentUser, isNull);
+      // The action returns to Welcome.
+      await tester.tap(find.text('Back to Welcome'));
+      await tester.pumpAndSettle();
+      expect(find.text("We couldn't open your account."), findsNothing);
       expect(find.text('Get Started'), findsOneWidget);
       expect(state.auth.currentUser, isNull);
+    });
+
+    testWidgets('a fresh sign-in clears the unresolvable-role error '
+        'state', (tester) async {
+      final state = testState();
+      await pumpGate(tester, state);
+      await state.auth.addUser(
+        const UserModel(
+          id: 'roleless-2',
+          name: 'No Role',
+          email: 'norole2@foodlink.test',
+          phone: '',
+          role: '',
+        ),
+        password: 'Pass1234',
+      );
+      await state.auth.login(
+        email: 'norole2@foodlink.test',
+        password: 'Pass1234',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("We couldn't open your account."), findsOneWidget);
+      expect(state.auth.currentUser, isNull);
+      // A fresh sign-in with an established role clears the error
+      // state without needing the button first.
+      await state.auth.login(
+        email: 'adeel@foodlink.demo',
+        password: 'demo1234',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("We couldn't open your account."), findsNothing);
+      expect(find.text('Donor Dashboard'), findsOneWidget);
     });
 
     testWidgets('failed login shows the error and the gate stays '

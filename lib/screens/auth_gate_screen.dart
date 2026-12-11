@@ -27,8 +27,11 @@ import 'welcome_screen.dart';
 /// have no profile at all (its [UserModel.role] is empty). An
 /// authenticated account whose role cannot be established as Donor, NGO
 /// or Admin never reaches a dashboard — the gate ends the unusable
-/// session and shows Welcome instead (fail closed, same as the
-/// repository's login behaviour).
+/// session (fail closed, same as the repository's login behaviour)
+/// and shows a visible error state instead of silently bouncing to
+/// Welcome: the user sees why the account could not be opened, and
+/// the error screen stays until they tap through to Welcome. A fresh
+/// sign-in clears the error state.
 class AuthGateScreen extends StatefulWidget {
   const AuthGateScreen({super.key, this.state});
 
@@ -55,6 +58,13 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
   /// flight, so a second such event cannot start another one.
   bool _signingOutUnresolved = false;
 
+  /// True when an authenticated account arrived with no establishable
+  /// role. The gate shows the error state (not Welcome) until the user
+  /// taps through or signs in again — it must survive the null
+  /// auth-state event the sign-out emits, or the error would flash
+  /// away into Welcome before the user could read it.
+  bool _unresolvableRole = false;
+
   @override
   void initState() {
     super.initState();
@@ -68,8 +78,11 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       // The Firebase session is real but the app has no profile — and
       // therefore no role — for it (Phase 1 profiles are session-only;
       // Phase 4 persists them). Never route an account without an
-      // established role to a dashboard: end the session and show
-      // Welcome instead.
+      // established role to a dashboard: end the session and show the
+      // error state instead of silently bouncing to Welcome. The
+      // error screen must actually be visible, so pushed routes (the
+      // AuthScreen the sign-in came from) are dismissed here too —
+      // the same post-frame pop the gate uses for other transitions.
       if (!_signingOutUnresolved) {
         _signingOutUnresolved = true;
         _state.auth.logout().catchError((_) {});
@@ -77,6 +90,21 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       setState(() {
         _user = null;
         _resolved = true;
+        _unresolvableRole = true;
+      });
+      _popToHome();
+      return;
+    }
+    if (user == null && _unresolvableRole) {
+      // The sign-out triggered by the unresolvable role has landed.
+      // Keep the error screen: the session is ended, but the user
+      // must still see why instead of silently landing on Welcome.
+      // Only an explicit tap on the error screen's action or a fresh
+      // sign-in clears the flag (see below).
+      setState(() {
+        _user = null;
+        _resolved = true;
+        _signingOutUnresolved = false;
       });
       return;
     }
@@ -84,6 +112,9 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       _user = user;
       _resolved = true;
       _signingOutUnresolved = false;
+      // A fresh sign-in with an established role clears the error
+      // state; a plain sign-out never reaches here while it is set.
+      _unresolvableRole = false;
     });
     // The gate owns top-level routing, and swapping `home` alone does
     // not dismiss screens pushed over the old home: after a demo
@@ -114,6 +145,18 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
     return role == 'Donor' || role == 'NGO' || role == 'Admin';
   }
 
+  /// Clears the unresolvable-role error state and returns to Welcome.
+  /// The session was already ended when the error was raised; ending
+  /// it again is a harmless no-op that covers the tap landing before
+  /// that sign-out finished.
+  void _clearRoleError() {
+    _state.auth.logout().catchError((_) {});
+    if (!mounted) return;
+    setState(() {
+      _unresolvableRole = false;
+    });
+  }
+
   @override
   void dispose() {
     _subscription?.cancel();
@@ -124,6 +167,9 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
   Widget build(BuildContext context) {
     if (!_resolved) {
       return const _AuthLoadingScreen();
+    }
+    if (_unresolvableRole) {
+      return _UnresolvableRoleScreen(onBackToWelcome: _clearRoleError);
     }
     final user = _user;
     if (user == null) {
@@ -152,6 +198,51 @@ class _AuthLoadingScreen extends StatelessWidget {
               style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Visible fail-closed state for an authenticated account whose role
+/// could not be established (no role document, Phase 1 profiles are
+/// session-only; trusted roles land in Phase 4). No dashboard is
+/// shown and the session has been ended — the user only gets back to
+/// Welcome by tapping the action, which clears this state in the gate.
+class _UnresolvableRoleScreen extends StatelessWidget {
+  const _UnresolvableRoleScreen({required this.onBackToWelcome});
+
+  final VoidCallback onBackToWelcome;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.account_circle_outlined, size: 48),
+              const SizedBox(height: 16),
+              const Text(
+                "We couldn't open your account.",
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                "We couldn't establish a role for your account, so no "
+                'dashboard can be shown. Your session has been ended.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: onBackToWelcome,
+                child: const Text('Back to Welcome'),
+              ),
+            ],
+          ),
         ),
       ),
     );
