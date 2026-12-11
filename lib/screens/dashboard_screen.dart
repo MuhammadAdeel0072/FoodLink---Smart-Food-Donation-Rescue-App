@@ -19,20 +19,20 @@ class DashboardScreen extends StatelessWidget {
 
   final String role;
 
-  /// Injected by the auth gate (and tests); defaults to
-  /// [DonorState.instance] for the sign-out on the safe screen.
+  /// Injected by the auth gate (and tests) and passed to the role
+  /// shell; defaults to [DonorState.instance] inside the shell.
   final DonorState? state;
 
   @override
   Widget build(BuildContext context) {
     if (role == 'Donor') {
-      return const RoleNavShell(role: 'Donor');
+      return RoleNavShell(role: 'Donor', state: state);
     }
     if (role == 'NGO') {
-      return const RoleNavShell(role: 'NGO');
+      return RoleNavShell(role: 'NGO', state: state);
     }
     if (role == 'Admin') {
-      return const RoleNavShell(role: 'Admin');
+      return RoleNavShell(role: 'Admin', state: state);
     }
     return _UnknownRoleScreen(state: state);
   }

@@ -65,7 +65,7 @@ void main() {
   group('Listing creation (FR-10, FR-11, FR-12, BR-01)', () {
     test('stores divisibility, food details and the declaration', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final created = create(
         state,
         divisible: true,
@@ -86,7 +86,7 @@ void main() {
 
     test('requires food type, storage and packaging', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       for (final info in const [
         FoodInfo(
           foodTypeState: ' ',
@@ -111,7 +111,7 @@ void main() {
 
     test('rejects a future preparation time', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final info = FoodInfo(
         foodTypeState: 'Cooked',
         storageMethod: 'Fridge',
@@ -123,7 +123,7 @@ void main() {
 
     test('requires the safety declaration', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => create(state, declared: false),
         throwsA(
@@ -138,7 +138,7 @@ void main() {
 
     test('rejects a pickup window that has already ended', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final now = DateTime.now();
       expect(
         () => create(
@@ -152,7 +152,7 @@ void main() {
 
     test('an NGO cannot create a donation', () {
       final state = testState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(() => create(state), throwsStateError);
     });
   });
@@ -160,7 +160,7 @@ void main() {
   group('Edit and cancel rules (FR-15, BR-13)', () {
     test('quantity cannot drop below a pending request', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final rice = donation(state, 'don-1'); // req-1 asks for 6
       final now = DateTime.now();
       DonationModel edit(double quantity) => state.updateDonation(
@@ -180,7 +180,7 @@ void main() {
 
     test('edit keeps food details and notifies pending NGOs', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final rice = donation(state, 'don-1');
       final now = DateTime.now();
       final updated = state.updateDonation(
@@ -201,7 +201,7 @@ void main() {
     test('only the owner donor can edit or cancel', () {
       final state = testState();
       final bread = donation(state, 'don-2');
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         () => state.cancelDonation(bread.id, reason: 'x'),
         throwsStateError,
@@ -225,7 +225,7 @@ void main() {
 
     test('cancellation needs a reason', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => state.cancelDonation('don-2', reason: '   '),
         throwsArgumentError,
@@ -235,7 +235,7 @@ void main() {
 
     test('cancellation records the reason and notifies affected NGOs', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.cancelDonation('don-1', reason: 'Food quality changed');
       expect(
         donation(state, 'don-1').cancellationReason,
@@ -261,7 +261,7 @@ void main() {
   group('Request decisions (FR-16, FR-17, FR-39)', () {
     test('rejection stores an optional reason and tells the NGO', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.rejectRequest('req-1', reason: 'Already promised elsewhere');
       expect(
         request(state, 'req-1').decisionReason,
@@ -284,7 +284,7 @@ void main() {
 
     test('approval notifies the NGO and reserves the quantity', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest('req-1');
       expect(state.notificationsFor('ngo-1').first.type, 'requestApproved');
       final q = state.quantitiesFor(donation(state, 'don-1'));
@@ -308,7 +308,7 @@ void main() {
   group('Pickup coordination (FR-18, FR-42, FR-59)', () {
     test('donor confirms time and private details after approval', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest('req-1');
       expect(state.pickupsAwaitingConfirmation.map((r) => r.id), ['req-1']);
       final time = DateTime.now().add(const Duration(hours: 2));
@@ -338,7 +338,7 @@ void main() {
 
     test('updating confirmed details records an update', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       // req-3 is seeded with an open NGO reschedule proposal. Since Phase A
       // (FR-47) the donor must reply to it before changing the time.
       state.respondToReschedule('req-3', accept: false);
@@ -353,7 +353,7 @@ void main() {
 
     test('confirmation is validated', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final soon = DateTime.now().add(const Duration(hours: 1));
       // Pending request: not approved yet.
       expect(
@@ -382,7 +382,7 @@ void main() {
         throwsArgumentError,
       );
       // Another user cannot manage the donor's pickup.
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         () => state.confirmPickup('req-1', pickupTime: soon, instructions: 'x'),
         throwsStateError,
@@ -393,7 +393,7 @@ void main() {
   group('Cancelling an approved pickup (FR-45, BR-13)', () {
     test('needs a reason, releases the reservation and notifies', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => state.cancelApprovedPickup('req-3', reason: ''),
         throwsArgumentError,
@@ -411,7 +411,7 @@ void main() {
 
     test('goes back to Available while other requests are pending', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest('req-1');
       state.cancelApprovedPickup('req-1', reason: 'Time no longer works');
       expect(donation(state, 'don-1').status, DonationStatus.available);
@@ -423,7 +423,7 @@ void main() {
     test('is not possible after collection', () async {
       final state = testState();
       await collectWithCode(state, 'req-3');
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => state.cancelApprovedPickup('req-3', reason: 'Too late'),
         throwsStateError,
@@ -434,14 +434,14 @@ void main() {
   group('Notifications (FR-55, FR-57)', () {
     test('donor is told about new requests, collection and delivery', () async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       // Seeded: req-1, req-2 and the City Food Bank reschedule proposal.
       expect(state.unreadNotificationCount, 3);
       await collectWithCode(state, 'req-3');
       state.markRequestDelivered('req-3');
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       state.requestPickup('don-2', quantity: 5);
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final types = state.myNotifications.map((n) => n.type).toList();
       expect(types.take(3), [
         'requestReceived',
@@ -453,13 +453,13 @@ void main() {
 
     test('mark one and mark all as read; only own notifications', () {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final first = state.myNotifications.first;
       state.markNotificationRead(first.id);
       expect(state.unreadNotificationCount, 2);
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(() => state.markNotificationRead(first.id), throwsStateError);
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.markAllNotificationsRead();
       expect(state.unreadNotificationCount, 0);
     });
@@ -513,7 +513,7 @@ void main() {
       tester,
     ) async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       await pump(tester, AddDonationScreen(state: state));
       await tester.tap(find.text('Create Donation'));
       await tester.pumpAndSettle();
@@ -534,7 +534,7 @@ void main() {
 
     testWidgets('donor confirms pickup from donation details', (tester) async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest('req-1');
       await pump(
         tester,
@@ -568,7 +568,7 @@ void main() {
 
     testWidgets('reject with a reason from the inbox', (tester) async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       await pump(
         tester,
         PickupRequestsScreen(state: state, initialFilter: 'Pending'),
@@ -589,7 +589,7 @@ void main() {
       tester,
     ) async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       await pump(tester, DonorDashboardScreen(state: state));
       expect(find.byTooltip('Notifications, 3 unread'), findsOneWidget);
       await tester.tap(find.byTooltip('Notifications, 3 unread'));
@@ -606,7 +606,7 @@ void main() {
       tester,
     ) async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       await tester.pumpWidget(
         MaterialApp(
           builder: (context, child) => MediaQuery(

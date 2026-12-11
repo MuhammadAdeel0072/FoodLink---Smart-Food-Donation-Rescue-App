@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,7 @@ import '../models/user_model.dart';
 import '../repositories/auth_repository.dart';
 import '../repositories/donation_repository.dart';
 import '../repositories/firebase_auth_repository.dart';
+import '../repositories/firestore_donation_repository.dart';
 import '../repositories/pickup_request_repository.dart';
 
 part 'account_workflow.dart';
@@ -37,20 +39,122 @@ class DonorState extends ChangeNotifier {
     AuthRepository? auth,
     DonationRepository? donations,
     PickupRequestRepository? requests,
-    bool seed = true,
+    DonationStore? donationStore,
+    bool seed = false,
   }) : auth = auth ?? FirebaseAuthRepository(),
        donationRepository = donations ?? InMemoryDonationRepository(),
-       requestRepository = requests ?? InMemoryPickupRequestRepository() {
+       requestRepository = requests ?? InMemoryPickupRequestRepository(),
+       donationStore = donationStore {
     if (seed) {
       _seedSampleData();
     }
+    // Phase 5: with a durable store (production Firestore), load the
+    // signed-in user's donations whenever a session appears, so the
+    // synchronous cache the screens read reflects persisted data.
+    if (donationStore != null) {
+      _donationLoadSubscription = this.auth.authStateChanges.listen((user) {
+        if (user != null) {
+          unawaited(loadDonations());
+        }
+      });
+    }
   }
 
-  static final DonorState instance = DonorState();
+  /// The production instance: Firebase Auth + Firestore donations,
+  /// no seeded sample data (DEC-18, Phase 5). Tests construct their
+  /// own state with the in-memory fakes and explicit seeding.
+  static final DonorState instance = DonorState(
+    donationStore: FirestoreDonationRepository(),
+  );
 
   final AuthRepository auth;
   final DonationRepository donationRepository;
   final PickupRequestRepository requestRepository;
+
+  /// Durable donation persistence (Phase 5), or null in tests that
+  /// run purely in memory. Donor-initiated create/edit/publish/
+  /// cancel writes go through here; allocation-driven status
+  /// changes stay local until the Phase 6 trusted backend.
+  final DonationStore? donationStore;
+
+  StreamSubscription<UserModel?>? _donationLoadSubscription;
+
+  /// Serialised chain of pending donation writes, so a create always
+  /// lands before its edit/cancel. Awaited via [flushDonationWrites].
+  Future<void> _donationWrites = Future<void>.value();
+
+  /// The last donation persistence failure, if any. Surfaced instead
+  /// of silently dropping a write the UI already confirmed.
+  Object? donationSyncError;
+
+  /// Whether [loadDonations] has completed at least once.
+  bool donationsLoaded = false;
+
+  void _persistDonation(Future<void> Function(DonationStore store) op) {
+    final store = donationStore;
+    if (store == null) return;
+    _donationWrites = _donationWrites.then((_) async {
+      try {
+        await op(store);
+        donationSyncError = null;
+      } catch (e) {
+        donationSyncError = e;
+        notifyListeners();
+      }
+    });
+  }
+
+  /// Completes when every queued donation write has landed (or
+  /// failed into [donationSyncError]).
+  Future<void> flushDonationWrites() => _donationWrites;
+
+  /// Loads persisted donations into the synchronous cache: the
+  /// donor's own plus open listings (donor), open listings (NGO
+  /// browse), or everything (admin monitoring). No-op without a
+  /// store or a signed-in user.
+  Future<void> loadDonations() async {
+    final store = donationStore;
+    final user = currentDonor;
+    if (store == null || user == null) return;
+    try {
+      final loaded = <String, DonationModel>{};
+      void merge(List<DonationModel> list) {
+        for (final d in list) {
+          loaded[d.id] = d;
+        }
+      }
+
+      switch (user.role) {
+        case 'Donor':
+          merge(await store.listByDonor(user.id));
+          merge(await store.listAvailable());
+        case 'NGO':
+          merge(await store.listAvailable());
+        case 'Admin':
+          merge(await store.listAll());
+        default:
+          return;
+      }
+      for (final d in loaded.values) {
+        if (donationRepository.getById(d.id) == null) {
+          donationRepository.create(d);
+        } else {
+          donationRepository.update(d);
+        }
+      }
+      donationsLoaded = true;
+      donationSyncError = null;
+    } catch (e) {
+      donationSyncError = e;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    unawaited(_donationLoadSubscription?.cancel());
+    super.dispose();
+  }
 
   final List<DonationHistoryModel> _history = <DonationHistoryModel>[];
   final List<NotificationModel> _notifications = <NotificationModel>[];
@@ -1283,6 +1387,9 @@ class DonorState extends ChangeNotifier {
       photos: List<LocalAttachment>.unmodifiable(photos),
     );
     donationRepository.create(donation);
+    _persistDonation(
+      (store) => store.createDonation(donation, actorUid: donor.id),
+    );
     _addHistory(
       donationId: donation.id,
       donationName: donation.foodName,
@@ -1334,6 +1441,9 @@ class DonorState extends ChangeNotifier {
       declarationAccepted: draft.declarationAccepted,
     );
     final published = _setDonationStatus(draft, DonationStatus.available);
+    _persistDonation(
+      (store) => store.updateDonation(published, actorUid: published.donorId),
+    );
     _addHistory(
       donationId: draft.id,
       donationName: draft.foodName,
@@ -1440,6 +1550,9 @@ class DonorState extends ChangeNotifier {
           : List<LocalAttachment>.unmodifiable(photos),
     );
     donationRepository.update(updated);
+    _persistDonation(
+      (store) => store.updateDonation(updated, actorUid: updated.donorId),
+    );
     // FR-39: record what changed (previous → new). Editing never changes
     // the listing status, so from and to are the same status: the entry
     // is not shown as a transition.
@@ -1493,6 +1606,13 @@ class DonorState extends ChangeNotifier {
       donation,
       DonationStatus.cancelled,
       (d) => d.copyWith(cancellationReason: why),
+    );
+    _persistDonation(
+      (store) => store.cancelDonation(
+        donation.id,
+        actorUid: donation.donorId,
+        reason: why,
+      ),
     );
     // Pending requests for a cancelled donation are cancelled too,
     // so their status stays consistent with the donation (FR-38).
@@ -3239,76 +3359,10 @@ class DonorState extends ChangeNotifier {
     return updated;
   }
 
-  /// Create an admin account. Only a signed-in Admin may do this.
-  /// The new admin is NOT signed in automatically.
-  Future<void> createAdminAccount({
-    required String fullName,
-    required String email,
-    required String phone,
-    required String password,
-  }) async {
-    if (currentDonor?.role != 'Admin') {
-      throw StateError('Only an administrator can create admin accounts.');
-    }
-    if (fullName.trim().isEmpty ||
-        email.trim().isEmpty ||
-        phone.trim().isEmpty ||
-        password.isEmpty) {
-      throw StateError('Please complete all required fields.');
-    }
-    if (password.length < 8) {
-      throw ArgumentError('Password must be at least 8 characters.');
-    }
-    // Phase C: the same field rules as public registration (FR-01).
-    void check(AccountField field, String? error) {
-      if (error != null) throw AccountFieldError(field, error);
-    }
-
-    check(
-      AccountField.name,
-      Validators.validateAccountName(fullName, label: 'full name'),
-    );
-    check(AccountField.email, Validators.validateEmail(email));
-    check(AccountField.phone, Validators.validatePhoneNumber(phone));
-    check(AccountField.password, Validators.validateNewPassword(password, 8));
-    final cleanEmail = email.trim().toLowerCase();
-    if (auth.users.any((u) => u.email.toLowerCase() == cleanEmail)) {
-      throw StateError('An account with this email already exists.');
-    }
-    // The creator is captured before the account is added: the Firebase
-    // implementation creates the new account without disturbing the
-    // creator's session, but the audit actor is the creator either way.
-    final creator = currentDonor!;
-    final admin = UserModel(
-      // _nextId adds a sequence number, so IDs never collide.
-      id: _nextId('admin'),
-      name: fullName.trim(),
-      email: cleanEmail,
-      phone: phone.trim(),
-      role: 'Admin',
-    );
-    // register() cannot create Admins, so the account is added
-    // through the repository's addUser path (same user list). The
-    // repository returns the stored record: the Firebase implementation
-    // replaces the local ID with the Firebase UID.
-    final stored = await auth.addUser(admin, password: password);
-    // FR-68, BR-16: privileged account creation is audited with the
-    // creating admin's stable ID. No email, phone or password is logged.
-    _addHistory(
-      donationId: '',
-      donationName: stored.name,
-      eventType: 'adminAccountCreated',
-      description:
-          'Administrator account created for ${stored.name} by '
-          '${creator.name}.',
-      actorId: creator.id,
-      fromStatus: '',
-      toStatus: 'Active administrator',
-      accountId: stored.id,
-      auditTarget: AuditTargetType.account,
-    );
-    notifyListeners();
-  }
+  // Phase 5 (DEC-06): there is no in-app Admin creation. Admin
+  // accounts are provisioned by the project owner only, through the
+  // documented trusted process (Phase 4); no state method or screen
+  // creates an Admin.
 }
 
 /// Quantities for one donation (SRS FR-14, FR-34). [availableToNgos] is

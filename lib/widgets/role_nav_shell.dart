@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../core/strings/account_strings.dart';
 import '../core/strings/donor_strings.dart';
 import '../core/strings/ngo_strings.dart';
 import '../core/theme/donor_theme.dart';
@@ -184,122 +183,57 @@ class _RoleNavShellState extends State<RoleNavShell> {
           index: _index,
           children: [for (final tab in tabs) tab.screen],
         ),
-        bottomNavigationBar: _WithDemoBanner(
-          state: widget.state ?? DonorState.instance,
-          bar: isDonor
-              ? _DonorBottomBar(
-                  key: const ValueKey('donor_bottom_bar'),
-                  tabs: tabs,
-                  selectedIndex: _index,
-                  onDestinationSelected: (index) {
-                    setState(() => _index = index);
-                  },
-                  onCreate: () {
-                    final state = widget.state ?? DonorState.instance;
-                    openAddDonation(context, state);
-                  },
-                )
-              : NavigationBar(
-                  selectedIndex: _index,
-                  onDestinationSelected: (index) {
-                    setState(() => _index = index);
-                  },
-                  backgroundColor: DonorColors.surface,
-                  indicatorColor: DonorColors.primarySoft,
-                  // Full labels are kept: the framework lays the label out as a
-                  // wrapping Text with loose constraints inside the destination
-                  // (see Flutter's navigation_bar.dart), so the longest label
-                  // ('Pickup Requests') wraps to two lines at 320px instead of
-                  // overflowing, and icon (32) + two-line label still fits the
-                  // 80px bar height. No labelBehavior override is needed.
-                  labelTextStyle: WidgetStateProperty.resolveWith((states) {
-                    return TextStyle(
-                      color: states.contains(WidgetState.selected)
-                          ? DonorColors.primaryDark
-                          : DonorColors.muted,
-                    );
-                  }),
-                  destinations: [
-                    for (final tab in tabs)
-                      NavigationDestination(
-                        icon: _TabIcon(
-                          tab: tab,
-                          selected: false,
-                          state: widget.state ?? DonorState.instance,
-                        ),
-                        selectedIcon: _TabIcon(
-                          tab: tab,
-                          selected: true,
-                          state: widget.state ?? DonorState.instance,
-                        ),
-                        label: tab.label,
+        bottomNavigationBar: isDonor
+            ? _DonorBottomBar(
+                key: const ValueKey('donor_bottom_bar'),
+                tabs: tabs,
+                selectedIndex: _index,
+                onDestinationSelected: (index) {
+                  setState(() => _index = index);
+                },
+                onCreate: () {
+                  final state = widget.state ?? DonorState.instance;
+                  openAddDonation(context, state);
+                },
+              )
+            : NavigationBar(
+                selectedIndex: _index,
+                onDestinationSelected: (index) {
+                  setState(() => _index = index);
+                },
+                backgroundColor: DonorColors.surface,
+                indicatorColor: DonorColors.primarySoft,
+                // Full labels are kept: the framework lays the label out as a
+                // wrapping Text with loose constraints inside the destination
+                // (see Flutter's navigation_bar.dart), so the longest label
+                // ('Pickup Requests') wraps to two lines at 320px instead of
+                // overflowing, and icon (32) + two-line label still fits the
+                // 80px bar height. No labelBehavior override is needed.
+                labelTextStyle: WidgetStateProperty.resolveWith((states) {
+                  return TextStyle(
+                    color: states.contains(WidgetState.selected)
+                        ? DonorColors.primaryDark
+                        : DonorColors.muted,
+                  );
+                }),
+                destinations: [
+                  for (final tab in tabs)
+                    NavigationDestination(
+                      icon: _TabIcon(
+                        tab: tab,
+                        selected: false,
+                        state: widget.state ?? DonorState.instance,
                       ),
-                  ],
-                ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Adds the "Demo preview · sample data" strip above the bottom bar while
-/// a sample account is signed in (Phase C, DEC-18 interim), so a demo
-/// session is never mistaken for a real account.
-class _WithDemoBanner extends StatelessWidget {
-  const _WithDemoBanner({required this.state, required this.bar});
-
-  final DonorState state;
-  final Widget bar;
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        if (!state.isDemoSession) return bar;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              container: true,
-              label: AccountStrings.demoBanner,
-              excludeSemantics: true,
-              child: Container(
-                key: const ValueKey('demo-preview-banner'),
-                color: DonorColors.warningSoft,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: DonorSpace.page,
-                  vertical: 6,
-                ),
-                child: const Row(
-                  children: [
-                    Icon(
-                      Icons.science_outlined,
-                      size: 16,
-                      color: DonorColors.warning,
-                    ),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        AccountStrings.demoBanner,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: DonorColors.ink,
-                        ),
+                      selectedIcon: _TabIcon(
+                        tab: tab,
+                        selected: true,
+                        state: widget.state ?? DonorState.instance,
                       ),
+                      label: tab.label,
                     ),
-                  ],
-                ),
+                ],
               ),
-            ),
-            bar,
-          ],
-        );
-      },
+      ),
     );
   }
 }

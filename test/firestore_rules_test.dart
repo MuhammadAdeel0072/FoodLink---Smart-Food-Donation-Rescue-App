@@ -57,7 +57,8 @@ void main() {
         expect(
           list.contains("'$field'"),
           isFalse,
-          reason: 'Trusted field $field must never be client-writable: '
+          reason:
+              'Trusted field $field must never be client-writable: '
               'found in [$list]',
         );
       }
@@ -74,15 +75,53 @@ void main() {
 
   test('admin checks read the mirrored custom claim, never a '
       'client-supplied role', () {
-    expect(
-      rules,
-      contains("request.auth.token.get('role', '') == 'Admin'"),
-    );
+    expect(rules, contains("request.auth.token.get('role', '') == 'Admin'"));
   });
 
   test('profile reads are owner-or-admin only', () {
     expect(rules, contains('match /users/{uid}'));
     expect(rules, contains('match /ngoProfiles/{uid}'));
     expect(rules, contains('allow read: if isOwner(uid) || isAdmin();'));
+  });
+
+  // Phase 5 donations. Static shape only (see the file doc): the
+  // emulator checklist in docs/firebase/firestore-rules.md is what
+  // proves enforcement.
+  test('donations: create only as yourself, no donorUid spoofing', () {
+    expect(rules, contains('match /donations/{id}'));
+    expect(
+      rules,
+      contains(
+        "request.resource.data.get('donorUid', '') == request.auth.uid",
+      ),
+    );
+    expect(rules, contains("'draft', 'available'"));
+  });
+
+  test('donations: owner update cannot change donorUid or createdAt', () {
+    expect(rules, contains('isDonationOwner()'));
+    expect(
+      rules,
+      contains(
+        "request.resource.data.get('donorUid', '') == "
+        "resource.data.get('donorUid', '')",
+      ),
+    );
+  });
+
+  test('donations: browse reads need a verified active NGO', () {
+    expect(rules, contains('isVerifiedNgo()'));
+    expect(rules, contains("== 'verified'"));
+    expect(rules, contains('isOpenDonation() && isVerifiedNgo()'));
+  });
+
+  test('donations: no exact-address or contact field is writable', () {
+    expect(rules.contains("'exactAddress'"), isFalse);
+    expect(rules.contains("'phone'"), isTrue); // profile fields only
+    final donationSection = rules.substring(
+      rules.indexOf('match /donations/{id}'),
+    );
+    expect(donationSection.contains("'exactAddress'"), isFalse);
+    expect(donationSection.contains("'contact'"), isFalse);
   });
 }

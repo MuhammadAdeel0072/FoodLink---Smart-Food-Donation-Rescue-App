@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/core/strings/donor_strings.dart';
 import 'package:foodlink/core/theme/donor_theme.dart';
 import 'package:foodlink/models/donation_model.dart';
-import 'package:foodlink/state/donor_state.dart';
+
+import 'support/test_auth.dart';
+
 import 'package:foodlink/widgets/donor/donor_components.dart';
 import 'package:foodlink/widgets/role_nav_shell.dart';
 
@@ -226,7 +228,7 @@ void main() {
                   .copyWith(disableAnimations: reduceMotion),
               child: app!,
             ),
-            home: RoleNavShell(role: 'Donor', state: DonorState()),
+            home: RoleNavShell(role: 'Donor', state: testState()),
           ),
         );
         await tester.pumpAndSettle();

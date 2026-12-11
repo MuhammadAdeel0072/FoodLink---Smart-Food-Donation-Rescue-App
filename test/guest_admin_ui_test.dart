@@ -187,7 +187,7 @@ void main() {
     ) async {
       final s = testState();
       final ngo = await pendingNgo(s);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       await pumpScreen(tester, AdminVerificationQueueScreen(state: s));
       expect(find.text('Bright Futures Trust'), findsOneWidget);
       await tester.tap(find.text('Bright Futures Trust'));
@@ -217,7 +217,7 @@ void main() {
     testWidgets('reject requires a reason in the dialog', (tester) async {
       final s = testState();
       final ngo = await pendingNgo(s);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       await pumpScreen(
         tester,
         AdminVerificationReviewScreen(ngoId: ngo.id, state: s),
@@ -249,13 +249,14 @@ void main() {
     testWidgets('issue queue → details → resolve; reporter sees outcome', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'The NGO arrived two hours late.',
         requestId: 'req-3',
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       await pumpScreen(tester, AdminIssuesScreen(state: s));
       expect(find.text('The NGO arrived two hours late.'), findsOneWidget);
       await tester.tap(find.text('The NGO arrived two hours late.'));
@@ -270,7 +271,7 @@ void main() {
         'Resolve',
       );
       expect(find.text('Report resolved.'), findsOneWidget);
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       await pumpScreen(tester, NgoIssueReportsScreen(state: s));
       expect(find.text('Administrator resolution'), findsOneWidget);
       expect(
@@ -282,7 +283,8 @@ void main() {
     testWidgets('hide a listing for review from donation details (FR-62)', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleAdmin();
+      final s = testState();
+      loginAsSampleAdmin(s);
       await pumpScreen(
         tester,
         AdminDonationDetailsScreen(donationId: 'don-2', state: s),
@@ -303,7 +305,8 @@ void main() {
     testWidgets('request details show outcome but never pickup instructions', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleAdmin();
+      final s = testState();
+      loginAsSampleAdmin(s);
       final req = s.requestRepository.getById('req-3')!;
       expect(req.status, PickupRequestStatus.scheduled);
       await pumpScreen(
@@ -319,7 +322,8 @@ void main() {
     testWidgets('reports, audit log and notifications render real data', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleAdmin();
+      final s = testState();
+      loginAsSampleAdmin(s);
       s.suspendUser('ngo-2', reason: 'Abusive behaviour reported');
       await pumpScreen(tester, AdminReportsScreen(state: s));
       expect(find.text('Impact'), findsOneWidget);
@@ -338,7 +342,8 @@ void main() {
     });
 
     testWidgets('More tab links to every oversight screen', (tester) async {
-      final s = testState()..auth.loginAsSampleAdmin();
+      final s = testState();
+      loginAsSampleAdmin(s);
       await pumpScreen(tester, AdminMoreScreen(state: s));
       for (final label in [
         'NGO Verification',
@@ -362,12 +367,12 @@ void main() {
         addTearDown(tester.view.resetDevicePixelRatio);
         final s = testState();
         final ngo = await pendingNgo(s);
-        s.auth.loginAsSampleDonor();
+        loginAsSampleDonor(s);
         s.submitIssueReport(
           category: IssueCategory.account,
           description: 'Please check my account details.',
         );
-        s.auth.loginAsSampleAdmin();
+        loginAsSampleAdmin(s);
         final issueId = s.adminIssues().first.id;
         for (final screen in <Widget>[
           const GuestHomeScreen(),
@@ -398,7 +403,8 @@ void main() {
     testWidgets('donor and NGO see the Disputed notice until resolved', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       final report = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'Quantity collected did not match.',
@@ -418,7 +424,7 @@ void main() {
       );
       expect(find.text('Disputed'), findsOneWidget);
       expect(find.text('Pickup disputed'), findsOneWidget);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.resolveIssue(report.id, resolution: 'Quantities confirmed by both.');
       await s.auth.login(email: 'cityfood@foodlink.demo', password: 'demo1234');
       await pumpScreen(
@@ -442,7 +448,7 @@ void main() {
       final ngo = await pendingNgo(s);
 
       // Workflow 6: admin verifies.
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.reviewNgoVerification(ngo.id, decision: NgoVerificationStatus.verified);
 
       // Phase 3 (FR-03): pickup requests need a verified email, so
@@ -452,7 +458,7 @@ void main() {
 
       // Workflow 1: NGO requests part of a divisible listing (don-2 is
       // seeded single-lot, so the donor lists a divisible one).
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       final now = DateTime.now();
       final donation = s.createDonation(
         foodName: 'Lentil Soup',
@@ -479,11 +485,11 @@ void main() {
         proposedPickupTime: now.add(const Duration(hours: 1)),
       );
       // Workflow 2: a second NGO requests the rest.
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
       final second = s.requestPickup(donation.id, quantity: 8);
 
       // Donor approves both (12 + 8 = 20), schedules the first.
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       expect(
         s.notificationsFor('donor-1').where((n) => n.type == 'requestReceived'),
         hasLength(greaterThanOrEqualTo(2)),
@@ -510,7 +516,7 @@ void main() {
         newTime: now.add(const Duration(hours: 2)),
         reason: 'Van delayed',
       );
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       s.respondToReschedule(request.id, accept: true);
       expect(
         s.requestRepository.getById(request.id)!.confirmedPickupTime,
@@ -536,7 +542,7 @@ void main() {
       );
 
       // Donor sees collected and distributed quantities.
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       final done = s.requestRepository.getById(request.id)!;
       expect(done.collectedQuantity, 12);
       expect(done.distributedQuantity, 10);
@@ -552,7 +558,7 @@ void main() {
         description: 'Two portions were spilled in transit.',
         donationId: donation.id,
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.resolveIssue(issue.id, resolution: 'Recorded; no further action.');
       final report = s.platformReport();
       expect(report.peopleServed, greaterThanOrEqualTo(30));

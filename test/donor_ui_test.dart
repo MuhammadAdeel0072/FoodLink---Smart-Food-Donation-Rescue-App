@@ -18,6 +18,9 @@ import 'package:foodlink/screens/donor/request_details_screen.dart';
 import 'package:foodlink/screens/role_selection_screen.dart';
 import 'package:foodlink/screens/welcome_screen.dart';
 import 'package:foodlink/state/donor_state.dart';
+
+import 'support/test_auth.dart';
+
 import 'package:foodlink/widgets/donor/donor_cards.dart';
 
 /// Donor UI/UX redesign checks: every Donor screen renders without
@@ -108,7 +111,7 @@ void main() {
         tester,
       ) async {
         await setSize(tester, size);
-        final state = DonorState();
+        final state = testState();
         for (final screen in donorScreens(state)) {
           await pump(tester, screen);
           expect(tester.takeException(), isNull, reason: '$screen');
@@ -118,7 +121,7 @@ void main() {
 
     testWidgets('no layout errors with 1.3x text at 360px', (tester) async {
       await setSize(tester, const Size(360, 740));
-      final state = DonorState();
+      final state = testState();
       for (final screen in donorScreens(state)) {
         await pump(tester, screen, textScale: 1.3);
         expect(tester.takeException(), isNull, reason: '$screen');
@@ -130,8 +133,8 @@ void main() {
     testWidgets('dashboard shows pending prompt and opens filtered inbox', (
       tester,
     ) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pump(tester, DonorDashboardScreen(state: state));
       expect(find.text('2 requests need your decision'), findsOneWidget);
       await tester.tap(find.text('2 requests need your decision'));
@@ -145,8 +148,8 @@ void main() {
     testWidgets('cancel from My Donations asks first, then cancels', (
       tester,
     ) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pump(
         tester,
         MyDonationsScreen(state: state, initialFilter: 'Available'),
@@ -188,8 +191,8 @@ void main() {
     });
 
     testWidgets('edit donation saves through DonorState', (tester) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pump(
         tester,
         MyDonationsScreen(state: state, initialFilter: 'Available'),
@@ -210,7 +213,7 @@ void main() {
     testWidgets('form shows inline validation instead of submitting', (
       tester,
     ) async {
-      final state = DonorState();
+      final state = testState();
       final before = state.totalDonations;
       await pump(tester, AddDonationScreen(state: state));
       await tester.tap(find.text('Create Donation'));
@@ -221,8 +224,8 @@ void main() {
     });
 
     testWidgets('reject in the inbox asks first, then rejects', (tester) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pump(
         tester,
         PickupRequestsScreen(state: state, initialFilter: 'Pending'),
@@ -242,8 +245,8 @@ void main() {
     testWidgets('approval is locked with a reason once one NGO is approved', (
       tester,
     ) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       state.approveRequest('req-1');
       await pump(
         tester,
@@ -260,8 +263,8 @@ void main() {
     });
 
     testWidgets('request details approves after confirmation', (tester) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pump(
         tester,
         RequestDetailsScreen(requestId: 'req-1', state: state),
@@ -284,7 +287,7 @@ void main() {
     testWidgets('reserved donation details explain the edit lock', (
       tester,
     ) async {
-      final state = DonorState();
+      final state = testState();
       await pump(
         tester,
         DonationDetailsScreen(donationId: 'don-3', state: state),
@@ -294,8 +297,8 @@ void main() {
     });
 
     testWidgets('history lists only the donor’s own donations', (tester) async {
-      final state = DonorState();
-      state.auth.loginAsSampleNgo();
+      final state = testState();
+      loginAsSampleNgo(state);
       state.updateNgoProfile(
         fullName: 'Iqtedar NGO',
         phone: '0333-4445556',
@@ -303,7 +306,7 @@ void main() {
         workingArea: 'G-9',
         communitiesServed: 'Families',
       );
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       await pump(tester, DonationHistoryScreen(state: state));
       expect(find.text('Profile updated'), findsNothing);
       // The seeded "created" events are hours old; depending on the time
@@ -322,8 +325,8 @@ void main() {
     });
 
     testWidgets('profile log out asks first and signs out', (tester) async {
-      final state = DonorState();
-      state.auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pump(tester, DonorProfileScreen(state: state));
       await tester.scrollUntilVisible(
         find.text('Log out'),

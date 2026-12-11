@@ -65,7 +65,7 @@ String createListing(
   bool divisible = true,
   String name = 'Veg Biryani',
 }) {
-  s.auth.loginAsSampleDonor();
+  loginAsSampleDonor(s);
   final now = DateTime.now();
   return s
       .createDonation(
@@ -90,11 +90,11 @@ PickupRequestModel approvedRequest(
   String donationId, {
   double quantity = 4,
 }) {
-  s.auth.loginAsSampleNgo();
+  loginAsSampleNgo(s);
   final r = s.requestPickup(donationId, quantity: quantity);
-  s.auth.loginAsSampleDonor();
+  loginAsSampleDonor(s);
   s.approveRequest(r.id);
-  s.auth.loginAsSampleNgo();
+  loginAsSampleNgo(s);
   return s.requestRepository.getById(r.id)!;
 }
 
@@ -152,7 +152,8 @@ void main() {
     });
 
     test('a donor cannot update an NGO organisation profile', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       expect(
         () => s.updateNgoOrganizationProfile(
           name: 'X',
@@ -229,7 +230,7 @@ void main() {
       );
       // FR-59: no registration data in the notification text.
       expect(adminNotes.first.body.contains('REG-2026-11'), isFalse);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(s.verificationQueue.map((u) => u.id), contains(ngo.id));
       expect(s.verificationHistory(ngo.id), hasLength(1));
     });
@@ -255,7 +256,7 @@ void main() {
       final s = testState();
       final ngo = await registerNgo(s);
       submit(s);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         () => s.reviewNgoVerification(
           ngo.id,
@@ -291,7 +292,7 @@ void main() {
       final s = testState();
       final ngo = await registerNgo(s);
       submit(s);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.reviewNgoVerification(ngo.id, decision: NgoVerificationStatus.verified);
       // Phase 3 (FR-03): pickup requests need a verified email, so
       // the NGO completes the verification round trip before
@@ -302,7 +303,7 @@ void main() {
       expect(s.myNgoRequestBlockedReason, isNull);
       final r = s.requestPickup('don-2', quantity: 1);
       expect(r.status, PickupRequestStatus.pending);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.reviewNgoVerification(
         ngo.id,
         decision: NgoVerificationStatus.suspended,
@@ -313,7 +314,7 @@ void main() {
         NgoVerificationStatus.suspended,
       );
       // The donor cannot approve a request from a suspended NGO (BR-04).
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       expect(() => s.approveRequest(r.id), throwsStateError);
     });
 
@@ -321,13 +322,13 @@ void main() {
       final s = testState();
       final ngo = await registerNgo(s);
       submit(s);
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       expect(s.verificationFor(ngo.id), isNull);
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
       expect(s.verificationFor(ngo.id), isNull);
       await s.auth.logout();
       expect(s.verificationFor(ngo.id), isNull);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(s.verificationFor(ngo.id), isNotNull);
     });
   });
@@ -457,11 +458,11 @@ void main() {
     test('two NGOs share a divisible donation within its quantity', () async {
       final s = testState();
       final id = createListing(s, quantity: 10);
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
       final a = s.requestPickup(id, quantity: 6);
       await s.auth.login(email: 'community@foodlink.demo', password: 'demo1234');
       final b = s.requestPickup(id, quantity: 6);
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       s.approveRequest(a.id);
       // 6 + 6 > 10: the second approval is refused without side effects.
       expect(() => s.approveRequest(b.id), throwsStateError);
@@ -511,7 +512,8 @@ void main() {
     });
 
     test('donor can report too; short descriptions are refused', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       expect(
         () => s.submitIssueReport(
           category: IssueCategory.account,
@@ -527,7 +529,8 @@ void main() {
     });
 
     test('non-admins cannot list every report', () {
-      final s = testState()..auth.loginAsSampleNgo();
+      final s = testState();
+      loginAsSampleNgo(s);
       expect(() => s.allIssueReports, throwsStateError);
     });
   });

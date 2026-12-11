@@ -186,6 +186,7 @@ class DonationModel {
     this.declarationAccepted = false,
     this.cancellationReason = '',
     this.photos = const <LocalAttachment>[],
+    this.imageRefs = const <String>[],
     this.expiredAt,
     this.moderationReason = '',
     this.statusBeforeReview,
@@ -231,6 +232,11 @@ class DonationModel {
 
   /// Device paths of [photos].
   List<String> get photoRefs => [for (final p in photos) p.path];
+
+  /// Persisted image references (Phase 5 field; upload is Phase 7).
+  /// Storage paths / download references only — never image binaries
+  /// and never device paths.
+  final List<String> imageRefs;
 
   /// When the expiry check closed this listing's pending requests
   /// (SRS FR-48, BR-14). Null while the listing has not been processed.
@@ -287,6 +293,7 @@ class DonationModel {
     bool? declarationAccepted,
     String? cancellationReason,
     List<LocalAttachment>? photos,
+    List<String>? imageRefs,
     DateTime? expiredAt,
     String? moderationReason,
     DonationStatus? statusBeforeReview,
@@ -314,6 +321,7 @@ class DonationModel {
       declarationAccepted: declarationAccepted ?? this.declarationAccepted,
       cancellationReason: cancellationReason ?? this.cancellationReason,
       photos: photos ?? this.photos,
+      imageRefs: imageRefs ?? this.imageRefs,
       expiredAt: expiredAt ?? this.expiredAt,
       moderationReason: moderationReason ?? this.moderationReason,
       statusBeforeReview: clearStatusBeforeReview
@@ -346,6 +354,7 @@ class DonationModel {
       'cancellationReason': cancellationReason,
       // Metadata only; device paths are not part of the record.
       'photos': [for (final p in photos) p.toMap()],
+      'imageRefs': imageRefs,
       'expiredAt': expiredAt?.millisecondsSinceEpoch,
       'moderationReason': moderationReason,
       'statusBeforeReview': statusBeforeReview?.name,
@@ -392,6 +401,9 @@ class DonationModel {
       // Device files cannot be restored from a map; a server record
       // would hold Storage references instead (DEC-19).
       photos: const <LocalAttachment>[],
+      imageRefs: [
+        for (final r in (map['imageRefs'] as List? ?? const [])) '$r',
+      ],
       expiredAt: map['expiredAt'] is int
           ? DateTime.fromMillisecondsSinceEpoch(map['expiredAt'] as int)
           : null,

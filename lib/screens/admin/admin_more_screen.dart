@@ -6,7 +6,6 @@ import '../../state/donor_state.dart';
 import '../../widgets/admin/admin_widgets.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';
-import '../admin_dashboard.dart';
 import 'admin_insight_screens.dart';
 import 'admin_issue_screens.dart';
 import 'admin_profile_screen.dart';
@@ -14,7 +13,7 @@ import 'admin_verification_screens.dart';
 
 /// Admin "More" tab (tab 5): oversight tools (NGO verification, issues,
 /// reports, audit log, notifications), the signed-in administrator's
-/// profile, Create Admin Account, and log out.
+/// profile, and log out. No in-app Admin creation (DEC-06).
 class AdminMoreScreen extends StatelessWidget {
   const AdminMoreScreen({super.key, DonorState? state}) : _state = state;
 
@@ -185,14 +184,6 @@ class AdminMoreScreen extends StatelessWidget {
                           subtitle: 'View and edit your details',
                           onTap: () =>
                               _open(context, AdminProfileScreen(state: state)),
-                        ),
-                        const Divider(height: 1),
-                        _MoreRow(
-                          icon: Icons.person_add_alt_1_outlined,
-                          title: 'Create Admin Account',
-                          subtitle: 'Add an administrator for this app session',
-                          onTap: () =>
-                              showCreateAdminAccountDialog(context, state),
                         ),
                         const Divider(height: 1),
                         _MoreRow(

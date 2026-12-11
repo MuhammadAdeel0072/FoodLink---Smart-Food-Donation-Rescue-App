@@ -8,7 +8,6 @@ import '../models/user_model.dart';
 import '../models/user_role.dart';
 import 'auth_repository.dart';
 import 'profile_repository.dart';
-import 'sample_users.dart';
 
 /// Production authentication: Firebase Authentication email/password.
 ///
@@ -34,11 +33,9 @@ import 'sample_users.dart';
 /// at that sign-in (and at the gate's unresolvable-role error
 /// screen) until trusted provisioning lands (DEC-05 billing).
 ///
-/// The demo preview ([loginAsSampleDonor]/[loginAsSampleNgo]/
-/// [loginAsSampleAdmin]) is local in this implementation too: it signs
-/// in to a seeded sample profile with no credential check and never
-/// touches Firebase, preserving the DEC-18 interim demo entry. Its
-/// removal belongs to Phase 5.
+/// Phase 5 (DEC-18): the demo preview and one-tap sample sign-in
+/// are removed. No sample account exists in this repository; every
+/// session comes from a real Firebase credential check.
 ///
 /// The constructor never touches Firebase, so constructing the
 /// repository is safe before Firebase is initialized (for example in
@@ -58,9 +55,7 @@ class FirebaseAuthRepository implements AuthRepository {
   }) : _authOverride = auth,
        _secondaryAuthOverride = secondaryAuth,
        _profilesOverride = profiles,
-       _profiles = <String, UserModel>{
-         for (final user in sampleUsers) user.id: user,
-       };
+       _profiles = <String, UserModel>{};
 
   final FirebaseAuth? _authOverride;
   final FirebaseAuth? _secondaryAuthOverride;
@@ -82,17 +77,14 @@ class FirebaseAuthRepository implements AuthRepository {
     return _firestoreProfiles ??= FirestoreProfileRepository();
   }
 
-  /// Profiles known in this session: the seeded sample accounts plus
-  /// accounts registered (or added) in this session, keyed by user ID.
+  /// Profiles known in this session, keyed by user ID.
   final Map<String, UserModel> _profiles;
 
   UserModel? _currentUser;
 
-  /// Local session changes (sign-in, registration, demo sign-in,
-  /// sign-out, profile updates). The auth gate must see these even
-  /// though they never touch Firebase — a demo-preview sign-in, for
-  /// example, is local-only and the Firebase session stream stays
-  /// silent for it.
+  /// Local session changes (sign-in, registration, sign-out,
+  /// profile updates). The auth gate must see these even though
+  /// they never touch Firebase.
   final StreamController<UserModel?> _localChanges =
       StreamController<UserModel?>.broadcast();
 
@@ -121,8 +113,8 @@ class FirebaseAuthRepository implements AuthRepository {
     // * the Firebase session stream — the only signal for a restored
     //   session after a cold start, and for sign-outs that happen
     //   outside the app;
-    // * local cache changes — the only signal for demo-preview and
-    //   other local-only sign-ins, which never touch Firebase.
+    // * local cache changes — sign-ins and profile updates that
+    //   never touch Firebase.
     //
     // With no Firebase app in this process (widget tests that pump the
     // app without main()), there is no Firebase session to follow, so
@@ -134,10 +126,7 @@ class FirebaseAuthRepository implements AuthRepository {
         _localChanges.stream,
       ).distinct();
     }
-    return _mergeStreams(
-      _firebaseLeg(),
-      _localChanges.stream,
-    ).distinct();
+    return _mergeStreams(_firebaseLeg(), _localChanges.stream).distinct();
   }
 
   /// Sign-ins in flight ([login]/[register]). While one runs, the
@@ -286,10 +275,7 @@ class FirebaseAuthRepository implements AuthRepository {
     controller = StreamController<T>(
       onListen: () {
         subFirst = first.listen(controller.add, onError: controller.addError);
-        subSecond = second.listen(
-          controller.add,
-          onError: controller.addError,
-        );
+        subSecond = second.listen(controller.add, onError: controller.addError);
       },
       onCancel: () async {
         await subFirst?.cancel();
@@ -335,9 +321,7 @@ class FirebaseAuthRepository implements AuthRepository {
       password: password,
       role: role,
     );
-    if (_profiles.values.any(
-      (u) => u.email.toLowerCase() == cleanEmail,
-    )) {
+    if (_profiles.values.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw AccountFieldError(
         AccountField.email,
         AuthRepository.duplicateEmailMessage,
@@ -396,13 +380,8 @@ class FirebaseAuthRepository implements AuthRepository {
   }
 
   @override
-  Future<UserModel> login({
-    required String email,
-    required String password,
-  }) {
-    return _trackSignIn(
-      () => _login(email: email, password: password),
-    );
+  Future<UserModel> login({required String email, required String password}) {
+    return _trackSignIn(() => _login(email: email, password: password));
   }
 
   Future<UserModel> _login({
@@ -540,32 +519,6 @@ class FirebaseAuthRepository implements AuthRepository {
     return _mergePendingTrustedChanges(resolved);
   }
 
-  UserModel _loginAsSample(String id) {
-    // Looked up by the seeded ID. The user-facing Demo preview
-    // (DonorState.startDemoPreview) additionally refuses any account
-    // that is not flagged as a sample account, so it can never open a
-    // registered account.
-    final user = _profiles[id];
-    if (user == null) {
-      throw StateError('The demo preview is not available.');
-    }
-    // No suspension check here on purpose: tests use these to put a
-    // suspended session in place and prove the state guards reject it.
-    // The user-facing Demo preview checks suspension itself
-    // (DonorState.startDemoPreview).
-    _setCurrentUser(user);
-    return user;
-  }
-
-  @override
-  UserModel loginAsSampleDonor() => _loginAsSample('donor-1');
-
-  @override
-  UserModel loginAsSampleNgo() => _loginAsSample('ngo-iqtedar');
-
-  @override
-  UserModel loginAsSampleAdmin() => _loginAsSample('admin-1');
-
   @override
   Future<void> logout() async {
     _setCurrentUser(null);
@@ -580,7 +533,7 @@ class FirebaseAuthRepository implements AuthRepository {
   @override
   Future<void> sendEmailVerification() async {
     // The Firebase user is the authority here, not the cached
-    // profile: a demo-preview session never has a Firebase user.
+    // profile.
     final fbUser = _auth.currentUser;
     if (fbUser == null) {
       throw StateError(
@@ -685,9 +638,8 @@ class FirebaseAuthRepository implements AuthRepository {
   /// Persists a record's client-owned profile fields to Firestore
   /// without awaiting the write (the profile methods are
   /// synchronous by contract — the workflow layer is sync
-  /// throughout). Sample accounts never live in Firestore (DEC-18),
-  /// so a demo-preview session never writes a document. The write
-  /// itself is best effort (see [_writeProfileBestEffort]).
+  /// throughout). The write itself is best effort (see
+  /// [_writeProfileBestEffort]).
   void _persistClientFields(UserModel user) {
     if (user.isSampleAccount) return;
     unawaited(_writeProfileBestEffort((repo) => repo.updateClientFields(user)));
@@ -728,10 +680,7 @@ class FirebaseAuthRepository implements AuthRepository {
     if (existing == null) {
       throw StateError('User not found.');
     }
-    AuthRepository.checkTrustedUpdateAllowed(
-      existing: existing,
-      updated: user,
-    );
+    AuthRepository.checkTrustedUpdateAllowed(existing: existing, updated: user);
     _profiles[user.id] = user;
     if (_currentUser?.id == user.id) {
       _setCurrentUser(user);
@@ -784,9 +733,7 @@ class FirebaseAuthRepository implements AuthRepository {
   @override
   Future<UserModel> addUser(UserModel user, {required String password}) async {
     final cleanEmail = user.email.trim().toLowerCase();
-    if (_profiles.values.any(
-      (u) => u.email.toLowerCase() == cleanEmail,
-    )) {
+    if (_profiles.values.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw StateError('An account with this email already exists.');
     }
     // Creating a user with the primary Auth instance would sign the
@@ -833,7 +780,8 @@ class FirebaseAuthRepository implements AuthRepository {
 
   Future<FirebaseAuth> _createSecondaryAuth() async {
     final app = await Firebase.initializeApp(
-      name: 'foodlink-admin-create-'
+      name:
+          'foodlink-admin-create-'
           '${DateTime.now().millisecondsSinceEpoch}',
       options: DefaultFirebaseOptions.currentPlatform,
     );
@@ -943,9 +891,7 @@ class FirebaseAuthRepository implements AuthRepository {
           'Please enter a valid email address.',
         );
       case 'too-many-requests':
-        return ArgumentError(
-          'Too many reset emails. Please try again later.',
-        );
+        return ArgumentError('Too many reset emails. Please try again later.');
       case 'network-request-failed':
         return ArgumentError(
           'No connection. Please check your network and try again.',

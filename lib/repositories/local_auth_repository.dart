@@ -3,13 +3,13 @@ import 'dart:async';
 import '../models/user_model.dart';
 import '../models/user_role.dart';
 import 'auth_repository.dart';
-import 'sample_users.dart';
 
 /// Test fake for [AuthRepository]: the same contract, no network, no
 /// Firebase.
 ///
-/// It holds a small in-memory user list (the seeded sample profiles by
-/// default) plus a map of test email → test credential. The credentials
+/// It holds a small in-memory user list (seeded by the test, e.g.
+/// with the sample profiles in `test/support/sample_users.dart`)
+/// plus a map of test email → test credential. The credentials
 /// come from the test that constructs it — see
 /// `test/support/test_auth.dart` — and never from production code:
 /// [UserModel] carries no password, and no password exists in
@@ -23,7 +23,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   InMemoryLocalAuthRepository({
     List<UserModel>? seedUsers,
     Map<String, String>? credentials,
-  }) : _users = List<UserModel>.from(seedUsers ?? sampleUsers),
+  }) : _users = List<UserModel>.from(seedUsers ?? const <UserModel>[]),
        _credentials = <String, String>{
          for (final entry in (credentials ?? const <String, String>{}).entries)
            entry.key.toLowerCase(): entry.value,
@@ -58,9 +58,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   /// the Firebase `reload()` flow.
   void setEmailVerified({required String email, required bool verified}) {
     final cleanEmail = email.trim().toLowerCase();
-    final index = _users.indexWhere(
-      (u) => u.email.toLowerCase() == cleanEmail,
-    );
+    final index = _users.indexWhere((u) => u.email.toLowerCase() == cleanEmail);
     if (index < 0) return;
     _users[index] = _users[index].copyWith(emailVerified: verified);
   }
@@ -161,30 +159,25 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     return user.first;
   }
 
+  /// Test-only sign-in as a seeded sample account, with no
+  /// credential or suspension check: tests use these to put a
+  /// session (including a suspended one) in place and prove the
+  /// state guards reject it. There is no production equivalent —
+  /// the demo preview was removed in Phase 5 (DEC-18), and these
+  /// methods exist only on this fake, not on [AuthRepository].
   UserModel _loginAsSample(String id) {
-    // Looked up by the seeded ID. The user-facing Demo preview
-    // (DonorState.startDemoPreview) additionally refuses any account that
-    // is not flagged as a sample account, so it can never open a
-    // registered account.
     final user = _users.firstWhere(
       (u) => u.id == id,
-      orElse: () => throw StateError('The demo preview is not available.'),
+      orElse: () => throw StateError('Sample account $id is not seeded.'),
     );
-    // No suspension check here on purpose: tests use these to put a
-    // suspended session in place and prove the state guards reject it.
-    // The user-facing Demo preview checks suspension itself
-    // (DonorState.startDemoPreview).
     _setCurrentUser(user);
     return user;
   }
 
-  @override
   UserModel loginAsSampleDonor() => _loginAsSample('donor-1');
 
-  @override
   UserModel loginAsSampleNgo() => _loginAsSample('ngo-iqtedar');
 
-  @override
   UserModel loginAsSampleAdmin() => _loginAsSample('admin-1');
 
   @override
@@ -268,10 +261,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     if (index < 0) {
       throw StateError('User not found.');
     }
-    AuthRepository.checkUpdateAllowed(
-      existing: _users[index],
-      updated: user,
-    );
+    AuthRepository.checkUpdateAllowed(existing: _users[index], updated: user);
     _users[index] = user;
     if (_currentUser?.id == user.id) {
       _setCurrentUser(user);

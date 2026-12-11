@@ -49,7 +49,8 @@ Properties:
   `lib/app.dart`) and before workflow operations; the `expireDonations`
   scheduled function replaces it later.
 - Accounts (Phase C): `lib/state/account_workflow.dart` (part of `DonorState`) holds
-  donor profile editing and the Demo preview; account field rules live in
+  donor profile editing (the Demo preview was removed in Phase 5, DEC-18);
+  account field rules live in
   `core/utils/validators.dart` and are shared by forms and the auth repository,
   which raises `AccountFieldError` so forms show errors beside the field. Issue
   reporting UI is shared by donors and NGOs in `screens/issues/`.

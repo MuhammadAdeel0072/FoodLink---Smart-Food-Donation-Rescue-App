@@ -7,8 +7,9 @@ import 'package:foodlink/screens/dashboard_screen.dart';
 import 'package:foodlink/screens/add_donation_screen.dart';
 import 'package:foodlink/screens/ngo/ngo_dashboard_screen.dart';
 import 'package:foodlink/screens/role_selection_screen.dart';
-import 'package:foodlink/state/donor_state.dart';
 import 'package:foodlink/screens/welcome_screen.dart';
+
+import 'support/test_auth.dart';
 
 void main() {
   testWidgets('welcome opens role selection', (tester) async {
@@ -20,9 +21,8 @@ void main() {
     expect(find.text('Choose Your Role'), findsOneWidget);
   });
 
-  // Phase C (Task 4): the login form is real login only. The old
-  // "View Demo" shortcut and the demo-credentials panel are gone; sample
-  // accounts are reached through the separate Demo preview.
+  // Phase C (Task 4) + Phase 5 (DEC-18): the login form is real
+  // login only; there is no demo shortcut anywhere in the app.
   testWidgets('welcome login opens the login form without demo shortcuts', (
     tester,
   ) async {
@@ -55,35 +55,31 @@ void main() {
         find.text(role == 'Admin' ? 'Log In' : 'Sign Up'),
         role == 'Admin' ? findsWidgets : findsOneWidget,
       );
-      // Phase C: role selection leads to real sign-up / login only. The
-      // role's dashboard is reached through the labelled Demo preview on
-      // the welcome screen instead of a shortcut on the auth form.
+      // Phase 5 (DEC-18): role selection leads to real sign-up /
+      // login only; there is no demo entry on the welcome screen.
       expect(find.text('View Demo'), findsNothing);
       await tester.pageBack();
       await tester.pumpAndSettle();
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Demo preview (sample data)'));
+      expect(find.text('Demo preview (sample data)'), findsNothing);
+      // A signed-in session (test fake) opens exactly that role's
+      // dashboard through the gate.
+      final s = testState();
+      switch (role) {
+        case 'Donor':
+          loginAsSampleDonor(s);
+        case 'NGO':
+          loginAsSampleNgo(s);
+        default:
+          loginAsSampleAdmin(s);
+      }
+      // Unmount the singleton app first: the gate subscribes once
+      // in initState, so swapping the state prop alone would keep
+      // listening to the old session.
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(FoodLinkApp(state: s));
       await tester.pumpAndSettle();
-      final tile = find.text(
-        role == 'Donor'
-            ? 'Preview as the sample donor'
-            : role == 'NGO'
-            ? 'Preview as the sample NGO'
-            : 'Preview as the sample administrator',
-      );
-      await tester.dragUntilVisible(
-        tile,
-        find.byType(ListView),
-        const Offset(0, -200),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(tile);
-      await tester.pumpAndSettle();
-      expect(
-        find.text('Demo preview · sample data, not a real account'),
-        findsOneWidget,
-      );
       expect(
         find.text(
           role == 'Donor'
@@ -106,13 +102,15 @@ void main() {
   // Updated for Phase 1: the donor form now really creates a donation
   // (the old test asserted the preview message "Nothing was saved").
   testWidgets('donor form creates a donation', (tester) async {
-    // The role-selection test above logs the shared DonorState
-    // singleton out; creating a donation requires a signed-in donor
-    // (DonorState.createDonation throws otherwise), so sign the
-    // sample donor back in first.
-    DonorState.instance.auth.loginAsSampleDonor();
+    // Creating a donation requires a signed-in donor
+    // (DonorState.createDonation throws otherwise); the test fake
+    // signs the sample donor in (Phase 5: no production demo).
+    final s = testState();
+    loginAsSampleDonor(s);
     await tester.pumpWidget(
-      const MaterialApp(home: DashboardScreen(role: 'Donor')),
+      MaterialApp(
+        home: DashboardScreen(role: 'Donor', state: s),
+      ),
     );
     await tester.tap(find.text('Add Donation'));
     await tester.pumpAndSettle();
@@ -168,11 +166,13 @@ void main() {
   // creates a real request in the shared repository instead of
   // showing the old preview message.
   testWidgets('NGO pickup button creates a real request', (tester) async {
-    // The role-selection test above logs the shared DonorState
-    // singleton out; requesting a pickup requires a signed-in NGO.
-    DonorState.instance.auth.loginAsSampleNgo();
+    // Requesting a pickup requires a signed-in NGO (test fake).
+    final s = testState();
+    loginAsSampleNgo(s);
     await tester.pumpWidget(
-      const MaterialApp(home: DashboardScreen(role: 'NGO')),
+      MaterialApp(
+        home: DashboardScreen(role: 'NGO', state: s),
+      ),
     );
     await tester.pumpAndSettle();
     // The redesigned NGO dashboard is taller (hero + six-stat
@@ -242,9 +242,12 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      DonorState.instance.auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       await tester.pumpWidget(
-        const MaterialApp(home: DashboardScreen(role: 'Donor')),
+        MaterialApp(
+          home: DashboardScreen(role: 'Donor', state: s),
+        ),
       );
       await tester.pumpAndSettle();
     }

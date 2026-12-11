@@ -21,9 +21,8 @@ import 'role_selection_screen.dart';
 /// dashboard offers a resend), and "Forgot password?" on the login
 /// form opens the reset flow.
 ///
-/// There is no demo shortcut here (Phase C): the sample accounts are
-/// reached only through the separate, labelled Demo preview on the
-/// welcome screen.
+/// There is no demo shortcut anywhere in the app (DEC-18, Phase 5):
+/// every session comes from a real account.
 class AuthScreen extends StatefulWidget {
   const AuthScreen({
     super.key,

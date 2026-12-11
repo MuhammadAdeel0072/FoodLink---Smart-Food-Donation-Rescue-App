@@ -43,10 +43,8 @@ class AccountFieldError extends ArgumentError {
 ///   [updateNgoProfile]) are synchronous: in Phase 1 the profile data
 ///   is the repository's in-memory record, and server-side profile
 ///   storage lands in Phase 4.
-/// * [loginAsSampleDonor]/[loginAsSampleNgo]/[loginAsSampleAdmin] are
-///   synchronous and local in both implementations: the demo preview
-///   performs no credential check by design (DEC-18 interim; removal
-///   belongs to Phase 5). They never touch Firebase.
+/// * Phase 5 (DEC-18): no sample/demo sign-in exists on this
+///   contract; every session comes from a real credential check.
 ///
 /// Phase 3 adds email verification and password reset (FR-03):
 /// [sendEmailVerification], [sendPasswordResetEmail] and
@@ -99,12 +97,11 @@ abstract class AuthRepository {
 
   /// All accounts known to this repository in this session (all roles).
   /// Needed for Admin counts and for looking up the NGO behind a pickup
-  /// request. In Phase 1 this is the seeded sample accounts plus any
-  /// accounts registered in this session.
+  /// request.
   List<UserModel> get users;
 
   /// Emits the signed-in user whenever the session changes (sign-in,
-  /// registration, sign-out, demo preview). The auth gate (Phase 2)
+  /// registration, sign-out). The auth gate (Phase 2)
   /// listens to this. The stream emits the current session immediately
   /// on listen, then every change — matching Firebase Auth's own
   /// `authStateChanges` behaviour.
@@ -124,17 +121,6 @@ abstract class AuthRepository {
   /// Signs in with email and password. A wrong password and an unknown
   /// email fail with the same generic message (FR-09: no existence leak).
   Future<UserModel> login({required String email, required String password});
-
-  /// Demo-only sign-in as the seeded sample donor. Reached only from the
-  /// separate "Demo preview" entry (and tests), never from the login
-  /// form. Performs no credential check by design (DEC-18 interim).
-  UserModel loginAsSampleDonor();
-
-  /// Demo-only sign-in as the seeded sample NGO (Iqtedar NGO).
-  UserModel loginAsSampleNgo();
-
-  /// Demo-only sign-in as the seeded sample Admin.
-  UserModel loginAsSampleAdmin();
 
   /// Ends the session.
   Future<void> logout();
@@ -201,10 +187,10 @@ abstract class AuthRepository {
     required String communitiesServed,
   });
 
-  /// Adds a user directly to the store. Used for admin creation:
-  /// [register] cannot create Admin accounts, so
-  /// [DonorState.createAdminAccount] adds the new admin here after its
-  /// own guards (admin-only, duplicate email, min-8 password). The
+  /// Adds a user directly to the store. There is no in-app Admin
+  /// creation (DEC-06, Phase 5): Admin accounts are provisioned by
+  /// the project owner through the documented trusted process, and
+  /// no screen or state method calls this. The
   /// [password] is the new account's credential: the Firebase
   /// implementation creates the Firebase Auth user with it, the fake
   /// stores it as the test credential. Returns the stored record — the

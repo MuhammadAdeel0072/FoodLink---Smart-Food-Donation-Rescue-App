@@ -156,9 +156,8 @@ class AdminUserDetailsScreen extends StatelessWidget {
                           icon: Icons.science_outlined,
                           title: AccountStrings.sampleAccountLabel,
                           message:
-                              'A built-in sample account of this prototype '
-                              '(fictional data), used by the Demo preview. It '
-                              'is not a real person or organisation.',
+                              'A sample account (fictional data). It is not '
+                              'a real person or organisation.',
                         ),
                       ],
                       const SizedBox(height: DonorSpace.xl),

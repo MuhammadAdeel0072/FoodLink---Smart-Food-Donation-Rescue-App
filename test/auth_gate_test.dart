@@ -30,9 +30,7 @@ void main() {
     ) async {
       final state = testState();
       expect(state.currentDonor, isNull);
-      await tester.pumpWidget(
-        MaterialApp(home: AuthGateScreen(state: state)),
-      );
+      await tester.pumpWidget(MaterialApp(home: AuthGateScreen(state: state)));
       // The first frame is the loading state: the gate has subscribed
       // but the first auth-state event has not arrived yet.
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -41,26 +39,25 @@ void main() {
       expect(find.text('Donor Dashboard'), findsNothing);
     });
 
-    testWidgets('signed-in Donor goes to the Donor dashboard', (
-      tester,
-    ) async {
-      final state = testState()..auth.loginAsSampleDonor();
+    testWidgets('signed-in Donor goes to the Donor dashboard', (tester) async {
+      final state = testState();
+      loginAsSampleDonor(state);
       await pumpGate(tester, state);
       expect(find.text('Donor Dashboard'), findsOneWidget);
       expect(find.text('Get Started'), findsNothing);
     });
 
     testWidgets('signed-in NGO goes to the NGO dashboard', (tester) async {
-      final state = testState()..auth.loginAsSampleNgo();
+      final state = testState();
+      loginAsSampleNgo(state);
       await pumpGate(tester, state);
       expect(find.text('FoodLink NGO'), findsOneWidget);
       expect(find.text('Get Started'), findsNothing);
     });
 
-    testWidgets('signed-in Admin goes to the Admin dashboard', (
-      tester,
-    ) async {
-      final state = testState()..auth.loginAsSampleAdmin();
+    testWidgets('signed-in Admin goes to the Admin dashboard', (tester) async {
+      final state = testState();
+      loginAsSampleAdmin(state);
       await pumpGate(tester, state);
       expect(find.text('FoodLink - Admin'), findsOneWidget);
       expect(find.text('Get Started'), findsNothing);
@@ -112,9 +109,8 @@ void main() {
       final state = testState();
       await pumpGate(tester, state);
       final context = tester.element(find.text('Get Started'));
-      Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => AuthScreen(state: state)),
-      );
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => AuthScreen(state: state)));
       await tester.pumpAndSettle();
       expect(find.text('Welcome back'), findsOneWidget);
       await state.auth.addUser(
@@ -204,9 +200,8 @@ void main() {
       final state = testState();
       await pumpGate(tester, state);
       final context = tester.element(find.text('Get Started'));
-      Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => AuthScreen(state: state)),
-      );
+      Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => AuthScreen(state: state)));
       await tester.pumpAndSettle();
       expect(find.text('Welcome back'), findsOneWidget);
       await tester.enterText(
@@ -243,33 +238,24 @@ void main() {
       expect(state.auth.currentUser, isNull);
     });
 
-    testWidgets('demo preview opens exactly one dashboard and Back '
+    testWidgets('sign-in opens exactly one dashboard and Back '
         'cannot reach Welcome while signed in', (tester) async {
-      // The full app on the shared singleton: the demo preview signs
-      // in through the repository and the gate routes — no screen
-      // pushes a dashboard of its own.
-      await DonorState.instance.auth.logout();
-      await tester.pumpWidget(const FoodLinkApp());
+      // Phase 5 (DEC-18): no demo entry exists; a real session
+      // (test fake here) routes through the gate — no screen pushes
+      // a dashboard of its own.
+      final state = testState();
+      await tester.pumpWidget(FoodLinkApp(state: state));
       await tester.pumpAndSettle();
       expect(find.text('Get Started'), findsOneWidget);
-      await tester.tap(find.text('Demo preview (sample data)'));
-      await tester.pumpAndSettle();
-      final tile = find.text('Preview as the sample donor');
-      await tester.dragUntilVisible(
-        tile,
-        find.byType(ListView),
-        const Offset(0, -200),
+      expect(find.text('Demo preview (sample data)'), findsNothing);
+      await state.auth.login(
+        email: 'adeel@foodlink.demo',
+        password: 'demo1234',
       );
-      await tester.pumpAndSettle();
-      await tester.tap(tile);
       await tester.pumpAndSettle();
       // Exactly one dashboard: a second pushed dashboard would leave
       // a second 'Donor Dashboard' in the tree.
       expect(find.text('Donor Dashboard'), findsOneWidget);
-      expect(
-        find.text('Demo preview · sample data, not a real account'),
-        findsOneWidget,
-      );
       expect(find.text('Get Started'), findsNothing);
       // System Back from the dashboard must not reveal Welcome while
       // the session is live: the dashboard is the gate's home, so
@@ -281,8 +267,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Donor Dashboard'), findsOneWidget);
       expect(find.text('Get Started'), findsNothing);
-      // Leave the singleton signed out for the next test file run.
-      await DonorState.instance.auth.logout();
+      await state.auth.logout();
     });
   });
 }

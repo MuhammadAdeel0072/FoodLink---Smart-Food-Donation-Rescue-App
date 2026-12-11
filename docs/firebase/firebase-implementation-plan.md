@@ -1,7 +1,7 @@
 # FoodLink — Firebase Implementation Plan
 
-Status: **plan, except Firebase Core, Auth Phases 1–3 and Firestore
-profiles (Phase 4).** The Firebase project
+Status: **plan, except Firebase Core, Auth Phases 1–3, Firestore
+profiles (Phase 4) and Firestore donations (Phase 5).** The Firebase project
 `foodlink-donor-app-2026` is configured in the repo (FlutterFire, 86bd693
 "Configure Firebase for FoodLink"; `lib/firebase_options.dart` and
 `android/app/google-services.json` committed per DEC-13; `firebase_core
@@ -13,9 +13,12 @@ reset). Phase 4 is implemented in code (Firestore profile documents
 in `users/{uid}` + `ngoProfiles/{uid}`, `firestore.rules`, Cloud
 Functions source in `functions/`) but **not deployed**: the rules and
 the Functions need owner approval, and the Functions need Blaze
-billing (DEC-05). Everything else in this document — the full
-donation/request migration, Storage, FCM, App Check — is still plan
-only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
+billing (DEC-05). Phase 5 persists donations in `donations/{id}`
+(direct client writes under ownership rules — the callable-Function
+route above stays the target once Functions deploy), removes the
+production demo preview (DEC-18) and in-app Admin creation
+(DEC-06). Pickup requests/allocations, Storage, FCM and App Check
+are still plan only. Decided 2026-12-11: DEC-05 (separate dev/prod environments; no Blaze
 billing or Functions deploy without explicit owner approval), DEC-06
 (owner-only Admin provisioning), DEC-10 (Option C — `users/{uid}.role` is the
 source of truth, mirrored into custom claims), DEC-13 (client config stays

@@ -45,7 +45,7 @@ void main() {
 
     test('logout clears the session', () async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(state.currentDonor, isNotNull);
       await state.auth.logout();
       expect(state.currentDonor, isNull);
@@ -56,7 +56,7 @@ void main() {
       // Phase 2: the state starts signed out (no auto-sign-in); sign the
       // sample donor in explicitly first, so a failed login must not
       // change that session.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final signedInBefore = state.currentDonor;
       expect(signedInBefore, isNotNull);
       // Wrong password for a real account…
@@ -152,7 +152,7 @@ void main() {
 
     test('a suspended account cannot log in', () async {
       final state = testState();
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       state.suspendUser('ngo-1', reason: 'Policy check');
       await state.auth.logout();
       await expectLater(
@@ -202,9 +202,9 @@ void main() {
 
     test('demo preview sign-in needs no password', () {
       final state = testState();
-      expect(state.auth.loginAsSampleDonor().role, 'Donor');
-      expect(state.auth.loginAsSampleNgo().role, 'NGO');
-      expect(state.auth.loginAsSampleAdmin().role, 'Admin');
+      expect(loginAsSampleDonor(state).role, 'Donor');
+      expect(loginAsSampleNgo(state).role, 'NGO');
+      expect(loginAsSampleAdmin(state).role, 'Admin');
       expect(state.auth.users, hasLength(6));
     });
 

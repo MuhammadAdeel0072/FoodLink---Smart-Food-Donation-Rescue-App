@@ -15,15 +15,19 @@ import 'support/test_auth.dart';
 /// pending), don-2 Available, don-3 Reserved, don-4 Delivered, don-5
 /// Cancelled; users donor-1, ngo-1/2/3, ngo-iqtedar, admin-1.
 
-DonorState asAdmin() => testState()..auth.loginAsSampleAdmin();
+DonorState asAdmin() {
+  final s = testState();
+  loginAsSampleAdmin(s);
+  return s;
+}
 
 void main() {
   group('Admin-only operations are refused for other roles', () {
     for (final role in ['Donor', 'NGO', 'Guest']) {
       test('$role cannot run admin operations', () async {
         final s = testState();
-        if (role == 'Donor') s.auth.loginAsSampleDonor();
-        if (role == 'NGO') s.auth.loginAsSampleNgo();
+        if (role == 'Donor') loginAsSampleDonor(s);
+        if (role == 'NGO') loginAsSampleNgo(s);
         if (role == 'Guest') await s.auth.logout();
         final ops = <void Function()>[
           () => s.suspendUser('ngo-1', reason: 'x'),
@@ -48,17 +52,6 @@ void main() {
         for (final op in ops) {
           expect(op, throwsStateError);
         }
-        // createAdminAccount is async: its error only surfaces on the
-        // returned Future, so the sync loop above cannot catch it.
-        await expectLater(
-          s.createAdminAccount(
-            fullName: 'X',
-            email: 'x@x.co',
-            phone: '1',
-            password: 'password1',
-          ),
-          throwsStateError,
-        );
         // Nothing changed.
         expect(s.userById('ngo-1')!.status, AccountStatus.active);
         expect(
@@ -71,7 +64,8 @@ void main() {
     test('changing a role string in the UI cannot grant admin rights', () {
       // A donor edits its own profile; role stays server-controlled in
       // the state layer and the guards read the stored user.
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       expect(
         () => s.updateAdminProfile(name: 'X', phone: '1'),
         throwsStateError,
@@ -135,22 +129,22 @@ void main() {
       expect(hidden.status, DonationStatus.underReview);
       expect(hidden.statusBeforeReview, DonationStatus.available);
       expect(hidden.isEligible, isFalse);
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
       expect(
         s.ngoAvailableDonations.map((d) => d.id),
         isNot(contains('don-2')),
       );
       expect(() => s.requestPickup('don-2', quantity: 1), throwsStateError);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(() => s.hideDonation('don-2', reason: 'again'), throwsStateError);
       s.restoreDonation('don-2', reason: 'Review complete');
       expect(
         s.donationRepository.getById('don-2')!.status,
         DonationStatus.available,
       );
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
       expect(s.ngoAvailableDonations.map((d) => d.id), contains('don-2'));
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         s.auditFor('don-2').map((e) => e.action),
         containsAllInOrder(['donationHidden', 'donationRestored']),
@@ -164,7 +158,7 @@ void main() {
     test('pending requests cannot be approved while under review', () {
       final s = asAdmin();
       s.hideDonation('don-1', reason: 'Possible duplicate listing');
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       expect(() => s.approveRequest('req-1'), throwsStateError);
       expect(
         s.requestRepository.getById('req-1')!.status,
@@ -198,13 +192,13 @@ void main() {
 
   group('Issue review (FR-61, FR-67)', () {
     String report(DonorState s) {
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       final r = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'The NGO did not arrive at the agreed time.',
         requestId: 'req-3',
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       return r.id;
     }
 
@@ -243,9 +237,9 @@ void main() {
           .where((n) => n.type == 'issueUpdated');
       expect(updates, hasLength(2));
       // The reporter sees the outcome; another user cannot read it.
-      s.auth.loginAsSampleDonor();
+      loginAsSampleDonor(s);
       expect(s.myIssueReports.single.resolution, contains('rescheduled'));
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
       expect(s.issueById(id), isNull);
     });
 
@@ -269,9 +263,10 @@ void main() {
 
   group('Audit log (FR-68, BR-16)', () {
     test('transaction changes are audited with actor and states', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.approveRequest('req-1');
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       final entry = s.auditFor('req-1').last;
       expect(entry.action, 'requestApproved');
       expect(entry.actorId, 'donor-1');
@@ -320,7 +315,8 @@ void main() {
     });
 
     test('collection, distribution and people served are aggregated', () async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.approveRequest('req-1');
       final ngoId = s.requestRepository.getById('req-1')!.ngoId;
       final ngo = s.userById(ngoId)!;
@@ -331,7 +327,7 @@ void main() {
         distributedQuantity: 6,
         beneficiaryCount: 20,
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       final report = s.platformReport();
       expect(report.peopleServed, greaterThanOrEqualTo(20));
       expect(report.quantityCollected['portions'], greaterThanOrEqualTo(6));
@@ -347,7 +343,8 @@ void main() {
 
   group('Admin notifications (FR-55, FR-57)', () {
     test('verification, issue and no-show alerts reach admins only', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.submitIssueReport(
         category: IssueCategory.account,
         description: 'Please check my account details.',
@@ -360,7 +357,7 @@ void main() {
         s.notificationsFor('donor-1').where((n) => n.type == 'issueReported'),
         isEmpty,
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       final unread = s.unreadNotificationCount;
       expect(unread, greaterThan(0));
       s.markAllNotificationsRead();

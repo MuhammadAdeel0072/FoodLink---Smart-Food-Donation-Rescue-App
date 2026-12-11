@@ -23,12 +23,12 @@ const food = FoodInfo(
   packagingCondition: 'Sealed',
 );
 
-void asDonor(DonorState s) => s.auth.loginAsSampleDonor();
+void asDonor(DonorState s) => loginAsSampleDonor(s);
 
 Future<void> asNgo(DonorState s, String who) async {
   switch (who) {
     case 'iqtedar':
-      s.auth.loginAsSampleNgo();
+      loginAsSampleNgo(s);
     case 'community':
       await s.auth.login(
         email: 'community@foodlink.demo',
@@ -201,7 +201,7 @@ void main() {
         ),
         throwsStateError,
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         () => s.removeDonation(d.id, reason: 'Policy check'),
         throwsStateError,

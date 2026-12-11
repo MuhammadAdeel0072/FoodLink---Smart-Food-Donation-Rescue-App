@@ -118,9 +118,8 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       _unresolvableRole = false;
     });
     // The gate owns top-level routing, and swapping `home` alone does
-    // not dismiss screens pushed over the old home: after a demo
-    // preview sign-in the DemoPreviewScreen stayed on top of the new
-    // dashboard (and after a login the AuthScreen did the same). When
+    // not dismiss screens pushed over the old home: after a login
+    // the AuthScreen stayed on top of the new dashboard. When
     // the signed-in state changes, dismiss any such pushed routes so
     // the gate's new home is actually visible. Only transitions pop:
     // a profile update emits a new user instance while the user is
@@ -186,7 +185,9 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       return Column(
         children: [
           VerifyEmailBanner(key: ValueKey(user.id), state: _state),
-          Expanded(child: DashboardScreen(role: user.role, state: _state)),
+          Expanded(
+            child: DashboardScreen(role: user.role, state: _state),
+          ),
         ],
       );
     }

@@ -14,6 +14,7 @@ import 'package:foodlink/screens/admin/admin_user_details_screen.dart';
 import 'package:foodlink/screens/admin/admin_users_screen.dart';
 import 'package:foodlink/screens/admin_dashboard.dart';
 import 'package:foodlink/state/donor_state.dart';
+
 import 'support/test_auth.dart';
 
 /// Required food information for test listings (SRS FR-12).
@@ -33,7 +34,7 @@ DonorState freshState() => testState();
 /// Fresh state with the sample admin signed in.
 DonorState adminState() {
   final state = freshState();
-  state.auth.loginAsSampleAdmin();
+  loginAsSampleAdmin(state);
   return state;
 }
 
@@ -90,10 +91,7 @@ void main() {
     test('invalid Admin credentials fail', () async {
       final state = freshState();
       await expectLater(
-        state.auth.login(
-          email: 'admin@gmail.com',
-          password: 'wrong-password',
-        ),
+        state.auth.login(email: 'admin@gmail.com', password: 'wrong-password'),
         throwsArgumentError,
       );
       await expectLater(
@@ -107,7 +105,7 @@ void main() {
 
     test('Donor cannot perform Admin mutations', () async {
       final state = freshState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => state.suspendUser('ngo-1', reason: 'Policy check'),
         throwsStateError,
@@ -118,15 +116,6 @@ void main() {
       );
       expect(
         () => state.removeDonation('don-2', reason: 'Policy check'),
-        throwsStateError,
-      );
-      await expectLater(
-        state.createAdminAccount(
-          fullName: 'Sneaky Admin',
-          email: 'sneaky@foodlink.demo',
-          phone: '0300-0000000',
-          password: 'AdminPass1',
-        ),
         throwsStateError,
       );
       // Nothing changed: the NGO is still active, the donation still
@@ -141,7 +130,7 @@ void main() {
 
     test('NGO cannot perform Admin mutations', () async {
       final state = freshState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(state.currentDonor?.role, 'NGO');
       expect(
         () => state.suspendUser('donor-1', reason: 'Policy check'),
@@ -153,15 +142,6 @@ void main() {
       );
       expect(
         () => state.removeDonation('don-2', reason: 'Policy check'),
-        throwsStateError,
-      );
-      await expectLater(
-        state.createAdminAccount(
-          fullName: 'Sneaky Admin',
-          email: 'sneaky@foodlink.demo',
-          phone: '0300-0000000',
-          password: 'AdminPass1',
-        ),
         throwsStateError,
       );
       expect(state.auth.getUserById('donor-1')?.status, AccountStatus.active);
@@ -182,14 +162,11 @@ void main() {
       );
       expect(state.currentDonor?.email, 'suspended@foodlink.demo');
       await state.auth.logout();
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       state.suspendUser(user.id, reason: 'Policy check');
       expect(state.auth.getUserById(user.id)?.status, AccountStatus.suspended);
       await expectLater(
-        state.auth.login(
-          email: 'suspended@foodlink.demo',
-          password: 'secret1',
-        ),
+        state.auth.login(email: 'suspended@foodlink.demo', password: 'secret1'),
         throwsArgumentError,
       );
       // The failed login leaves the admin session untouched.
@@ -198,7 +175,7 @@ void main() {
 
     test('logout clears the session', () async {
       final state = freshState();
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       expect(state.currentDonor, isNotNull);
       await state.auth.logout();
       expect(state.currentDonor, isNull);
@@ -236,7 +213,7 @@ void main() {
 
     test('stats update after data changes', () {
       final state = freshState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final now = DateTime.now();
       state.createDonation(
         foodName: 'Test Soup',
@@ -279,7 +256,7 @@ void main() {
         auth: InMemoryLocalAuthRepository(seedUsers: [admin]),
         seed: false,
       );
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       expect(state.totalUsers, 1);
       expect(state.totalDonors, 0);
       expect(state.totalNgos, 0);
@@ -377,14 +354,23 @@ void main() {
 
     test('suspending an admin succeeds when a second admin exists', () async {
       final state = adminState();
-      await state.createAdminAccount(
-        fullName: 'Second Admin',
-        email: 'admin2@foodlink.demo',
-        phone: '0300-7777777',
+      // Owner-provisioned second admin (DEC-06: no in-app creation;
+      // the fake's addUser stands in for the trusted process).
+      await state.auth.addUser(
+        const UserModel(
+          id: 'admin-2',
+          name: 'Second Admin',
+          email: 'admin2@foodlink.demo',
+          phone: '0300-7777777',
+          role: 'Admin',
+        ),
         password: 'AdminPass1',
       );
       expect(state.totalUsers, 7);
-      await state.auth.login(email: 'admin2@foodlink.demo', password: 'AdminPass1');
+      await state.auth.login(
+        email: 'admin2@foodlink.demo',
+        password: 'AdminPass1',
+      );
       state.suspendUser('admin-1', reason: 'Policy check');
       expect(
         state.auth.getUserById('admin-1')?.status,
@@ -421,7 +407,7 @@ void main() {
       // (loginAsSampleDonor does not check suspension), so the
       // createDonation guard itself must reject them.
       final shared = DonorState(auth: state.auth, seed: false);
-      shared.auth.loginAsSampleDonor();
+      loginAsSampleDonor(shared);
       expect(shared.currentDonor?.status, AccountStatus.suspended);
       final now = DateTime.now();
       expect(
@@ -503,7 +489,7 @@ void main() {
       );
       // The removed listing no longer shows up as eligible for the
       // donor who owns it.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(state.eligibleDonations.any((d) => d.id == 'don-2'), isFalse);
     });
 

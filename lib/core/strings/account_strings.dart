@@ -1,5 +1,5 @@
-/// User-facing strings for registration, profile editing and the demo
-/// preview (SRS FR-01, FR-02, FR-06, FR-09). Centralised so Urdu can be
+/// User-facing strings for registration and profile editing
+/// (SRS FR-01, FR-02, FR-06, FR-09). Centralised so Urdu can be
 /// added later (NFR-12).
 class AccountStrings {
   AccountStrings._();
@@ -43,8 +43,7 @@ class AccountStrings {
   static const String resendVerification = 'Resend verification email';
   static const String verificationEmailSent =
       'Verification email sent. Please check your inbox (and spam folder).';
-  static const String verificationCheckAgain =
-      "I've verified — check again";
+  static const String verificationCheckAgain = "I've verified — check again";
   static const String verificationStillPending =
       'Your email is not verified yet. Check your inbox, or resend the '
       'verification email.';
@@ -59,35 +58,5 @@ class AccountStrings {
       'If an account exists for this email, a password-reset link has '
       'been sent. Please check your inbox (and spam folder).';
 
-  // Demo preview (DEC-18 interim)
-  static const String demoPreview = 'Demo preview';
-  static const String demoPreviewButton = 'Demo preview (sample data)';
-  static const String demoPreviewTitle = 'Explore with sample data';
-  static const String demoPreviewIntro =
-      'The demo preview opens FoodLink as one of the built-in sample '
-      'accounts so you can see how each role works. It is not a real '
-      'account and it is not a way to sign in.';
-  static const List<String> demoPreviewFacts = [
-    'All people, organisations and donations in the preview are fictional '
-        'sample data.',
-    'Sample NGOs are marked "Verified (demo)". No administrator has '
-        'reviewed them and they are not real organisations.',
-    'The same rules apply as for any account: roles, suspension and NGO '
-        'verification are still checked.',
-    'Nothing is saved: the app keeps data only until it is closed.',
-  ];
-  static const String demoAsDonor = 'Preview as the sample donor';
-  static const String demoAsNgo = 'Preview as the sample NGO';
-  static const String demoAsAdmin = 'Preview as the sample administrator';
-  static const String demoDonorSubtitle =
-      'Adeel Khan (sample): list food and review NGO requests.';
-  static const String demoNgoSubtitle =
-      'Iqtedar NGO (sample, verified for the demo only): browse and '
-      'request donations.';
-  static const String demoAdminSubtitle =
-      'FoodLink Administrator (sample): verification, moderation and '
-      'reports.';
-  static const String demoBanner =
-      'Demo preview · sample data, not a real account';
   static const String sampleAccountLabel = 'Sample account (demo)';
 }

@@ -191,7 +191,7 @@ void main() {
         yearEstablished: '2020',
         documents: [verificationDoc('registration.pdf')],
       );
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       final ngo = state.userById(
         state.auth.users
             .firstWhere((u) => u.email == 'gate.ngo@foodlink.test')
@@ -332,7 +332,8 @@ void main() {
     });
 
     testWidgets('verified sample accounts see no banner', (tester) async {
-      final state = testState()..auth.loginAsSampleDonor();
+      final state = testState();
+      loginAsSampleDonor(state);
       await pumpGate(tester, state);
       expect(find.text('Donor Dashboard'), findsOneWidget);
       expect(find.text('Verify your email address'), findsNothing);

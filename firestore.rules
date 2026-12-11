@@ -1,9 +1,10 @@
-// FoodLink — Cloud Firestore security rules (Phase 4, DEC-10).
+// FoodLink — Cloud Firestore security rules (Phase 4 profiles,
+// Phase 5 donations; DEC-10).
 //
 // Deny by default: nothing in this file grants access except the
 // explicit rules below, and the catch-all at the end denies every
-// other collection (donations, pickup requests, allocations, ...)
-// until their phases write rules for them with tests.
+// other collection (pickup requests, allocations, ...) until
+// their phases write rules for them with tests.
 //
 // Field ownership (implementation plan §3; SRS §8.3, §13.1):
 //   * Trusted fields — role, accountStatus, emailVerified on
@@ -122,7 +123,116 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // Deny by default: every collection not listed above (donations,
+
+    // donations/{id} — food donations (Phase 5). The document holds
+    // only the general pickup area: no exact address or donor
+    // contact is collected at creation, so browse reads cannot leak
+    // it (exact address is shared after approval, Phase 6).
+    function isDonationOwner() {
+      return isSignedIn()
+        && resource.data.get('donorUid', '') == request.auth.uid;
+    }
+
+    function isOpenDonation() {
+      return resource.data.get('status', '') in
+        ['available', 'partiallyReserved', 'partiallyCollected'];
+    }
+
+    // A verified, active NGO (trusted fields only, DEC-10). Missing
+    // profile documents fail closed.
+    function isVerifiedNgo() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+             .data.get('role', '') == 'NGO'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid))
+             .data.get('accountStatus', '') == 'active'
+        && exists(/databases/$(database)/documents/ngoProfiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/ngoProfiles/$(request.auth.uid))
+             .data.get('verificationStatus', '') == 'verified';
+    }
+
+    function donationClientKeys() {
+      return [
+        'donorUid', 'donorName', 'foodName', 'description',
+        'category', 'totalQuantity', 'unit', 'divisible',
+        'safeUseDeadline', 'pickupStart', 'pickupEnd', 'generalArea',
+        'foodType', 'storageMethod', 'packagingCondition',
+        'preparedOrPackedAt', 'ingredients', 'allergens',
+        'declarationAccepted', 'imageRefs', 'status',
+        'cancellationReason', 'createdAt', 'updatedAt',
+      ];
+    }
+
+    match /donations/{id} {
+      // Owner and admin read any of theirs; a verified active NGO
+      // reads open listings for browsing. Guests and unverified
+      // NGOs read nothing.
+      allow read: if isDonationOwner() || isAdmin()
+        || (isOpenDonation() && isVerifiedNgo());
+
+      // Create: a donor only as themselves (no donorUid spoofing),
+      // client keys only, starting draft or available, server
+      // timestamps.
+      allow create: if isSignedIn()
+        && request.resource.data.get('donorUid', '') == request.auth.uid
+        && request.resource.data.keys().hasOnly(donationClientKeys())
+        && request.resource.data.get('status', '') in ['draft', 'available']
+        && request.resource.data.get('foodName', '') is string
+        && request.resource.data.get('foodName', '').size() > 0
+        && request.resource.data.get('totalQuantity', 0) is number
+        && request.resource.data.get('totalQuantity', 0) > 0
+        && request.resource.data.get('createdAt', request.time) == request.time
+        && request.resource.data.get('updatedAt', request.time) == request.time;
+
+      // Owner update: edit a draft/available listing, publish a
+      // draft, or cancel it. donorUid and createdAt never change;
+      // moderation fields are not the owner's to write;
+      // allocation-driven transitions (reserved/collected/completed)
+      // belong to the trusted backend (Phase 6).
+      allow update: if isDonationOwner()
+        && request.resource.data.get('donorUid', '') == resource.data.get('donorUid', '')
+        && request.resource.data.get('createdAt', request.time)
+             == resource.data.get('createdAt', request.time)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly([
+               'donorName', 'foodName', 'description', 'category',
+               'totalQuantity', 'unit', 'divisible', 'safeUseDeadline',
+               'pickupStart', 'pickupEnd', 'generalArea', 'foodType',
+               'storageMethod', 'packagingCondition',
+               'preparedOrPackedAt', 'ingredients', 'allergens',
+               'declarationAccepted', 'imageRefs', 'status',
+               'cancellationReason', 'updatedAt',
+             ])
+        && request.resource.data.get('updatedAt', request.time) == request.time
+        && (
+          (resource.data.get('status', '') in ['draft', 'available']
+            && request.resource.data.get('status', '')
+                 == resource.data.get('status', ''))
+          || (resource.data.get('status', '') == 'draft'
+            && request.resource.data.get('status', '') == 'available')
+          || (resource.data.get('status', '') in ['draft', 'available']
+            && request.resource.data.get('status', '') == 'cancelled')
+        );
+
+      // Admin moderation update (FR-62): hide/restore/remove only.
+      // Admins cannot edit listing content or pickup workflow here.
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly([
+               'status', 'moderationReason', 'statusBeforeReview',
+               'cancelledByAdmin', 'cancellationReason', 'updatedAt',
+             ])
+        && request.resource.data.get('status', '') in [
+          'available', 'partiallyReserved', 'partiallyCollected',
+          'underReview', 'cancelled', 'expired',
+        ];
+
+      // Cancel, never delete: history and audit stay intact.
+      allow delete: if false;
+    }
+
+    // Deny by default: every collection not listed above (
     // pickupRequests, allocations, ...) is closed until its phase
     // writes rules for it with tests.
     match /{document=**} {

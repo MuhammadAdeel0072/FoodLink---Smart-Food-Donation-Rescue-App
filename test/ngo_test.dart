@@ -31,7 +31,7 @@ const testFoodInfo = FoodInfo(
 /// Cancelled. The sample NGO is ngo-iqtedar with no requests.
 DonorState ngoState() {
   final state = testState();
-  state.auth.loginAsSampleNgo();
+  loginAsSampleNgo(state);
   return state;
 }
 
@@ -161,7 +161,7 @@ void main() {
     test('a suspended NGO cannot request, cancel or update', () async {
       final state = ngoState();
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       state.suspendUser('ngo-iqtedar', reason: 'Policy check');
       await state.auth.logout();
       await expectLater(
@@ -173,7 +173,7 @@ void main() {
       );
       // loginAsSampleNgo skips the suspension check, so the state
       // guards themselves must reject the in-flight session.
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final suspended = throwsA(
         isA<StateError>().having(
           (e) => e.message,
@@ -243,13 +243,13 @@ void main() {
         throwsStateError,
       );
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => state.cancelPickupRequest(request.id, reason: 'No longer needed'),
         throwsStateError,
       );
       state.approveRequest(request.id);
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         () => state.cancelPickupRequest(request.id, reason: 'No longer needed'),
         throwsStateError,
@@ -265,7 +265,7 @@ void main() {
     test('create, browse, request, approve, collect, deliver, monitor', () async {
       final state = testState();
       // 1. Donor creates a donation.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final now = DateTime.now();
       final created = state.createDonation(
         foodName: 'Lentil Soup',
@@ -282,7 +282,7 @@ void main() {
       );
 
       // 2. NGO browses and finds it.
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         state.ngoAvailableDonations.any((d) => d.id == created.id),
         isTrue,
@@ -316,10 +316,10 @@ void main() {
       );
       expect(() => state.approveRequest(request.id), throwsStateError);
       expect(() => state.rejectRequest(request.id), throwsStateError);
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       expect(() => state.approveRequest(request.id), throwsStateError);
 
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest(request.id);
       expect(
         state.donationRepository.getById(created.id)!.status,
@@ -335,7 +335,7 @@ void main() {
       );
 
       // 5. NGO sees the approval; donation left the browse list.
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         state.requestStage(state.myNgoRequests.first),
         NgoRequestStage.approved,
@@ -359,7 +359,7 @@ void main() {
       expect(() => state.markRequestCollected(request.id), throwsStateError);
 
       // 6. The requesting NGO collects, then delivers.
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(() => state.markRequestDelivered(request.id), throwsStateError);
       // DEC-03: approved is not enough; the donor schedules the pickup and
       // the NGO enters the one-time code.
@@ -386,7 +386,7 @@ void main() {
       expect(state.ngoPastRequests.single.id, request.id);
 
       // 7. Donor and Admin see the same final records.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final history = state.sortedHistory
           .where((h) => h.donationId == created.id)
           .map((h) => h.eventType)
@@ -402,7 +402,7 @@ void main() {
           'donationDelivered',
         ]),
       );
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       expect(state.donationCountByStatus(DonationStatus.completed), 2);
       expect(
         state.allRequests.firstWhere((r) => r.id == request.id).status,
@@ -416,9 +416,9 @@ void main() {
 
     test('donor and admin cannot mark collection or delivery', () async {
       final state = testState();
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(() => state.markRequestCollected('req-3'), throwsStateError);
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       expect(() => state.markRequestCollected('req-3'), throwsStateError);
       expect(() => state.markRequestDelivered('req-3'), throwsStateError);
       // ngo-3 (City Food Bank) owns req-3 and can collect it with the
@@ -434,7 +434,7 @@ void main() {
       final state = ngoState();
       final request = state.requestPickup('don-2');
       expect(() => state.markRequestCollected(request.id), throwsStateError);
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest(request.id);
       await scheduleAsDonor(state, request.id);
       // Simulate the deadline passing after the pickup was scheduled.
@@ -444,7 +444,7 @@ void main() {
           safeUseDeadline: DateTime.now().subtract(const Duration(minutes: 1)),
         ),
       );
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         () => state.markRequestCollected(
           request.id,
@@ -463,7 +463,7 @@ void main() {
     test('approval is refused for removed or expired donations', () {
       final state = ngoState();
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       final donation = state.donationRepository.getById('don-2')!;
       state.donationRepository.update(
         donation.copyWith(
@@ -480,9 +480,9 @@ void main() {
     test('admin removal cancels the NGO\'s pending request', () {
       final state = ngoState();
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       state.removeDonation('don-2', reason: 'Policy check');
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(
         state.requestStage(state.myNgoRequests.single),
         NgoRequestStage.cancelled,
@@ -568,10 +568,10 @@ void main() {
       final r1 = state.requestPickup('don-1');
       final r2 = state.requestPickup('don-2');
       expect(state.ngoPendingCount, 2);
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.rejectRequest(r1.id);
       state.approveRequest(r2.id);
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       expect(state.ngoPendingCount, 0);
       expect(state.ngoApprovedCount, 1);
       expect(state.ngoRejectedCount, 1);
@@ -629,11 +629,11 @@ void main() {
       expect(find.text('Welcome, Iqtedar NGO!'), findsOneWidget);
       expect(find.text('Overview'), findsOneWidget);
       expect(find.text('Needs your action'), findsNothing);
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest(request.id);
       // DEC-03: collection opens once the donor schedules the pickup.
       await scheduleAsDonor(state, request.id);
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       state.refresh();
       await tester.pumpAndSettle();
       expect(find.text('Needs your action'), findsOneWidget);
@@ -729,10 +729,10 @@ void main() {
       tall(tester);
       final state = ngoState();
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest(request.id);
       final code = (await scheduleAsDonor(state, request.id)).pickupCode;
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       await pump(
         tester,
         NgoRequestDetailsScreen(requestId: request.id, state: state),

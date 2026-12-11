@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/models/donation_model.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
+import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/screens/admin_dashboard.dart';
 import 'package:foodlink/state/donor_state.dart';
+
 import 'support/test_auth.dart';
+
 import 'package:foodlink/widgets/admin_stat_card.dart';
 
 DonorState freshState() => testState();
@@ -46,10 +49,7 @@ void main() {
     test('NGO login with a wrong password fails', () async {
       final state = freshState();
       await expectLater(
-        state.auth.login(
-          email: 'iqtedarNGO@gmail.com',
-          password: 'wrongpass',
-        ),
+        state.auth.login(email: 'iqtedarNGO@gmail.com', password: 'wrongpass'),
         throwsArgumentError,
       );
     });
@@ -143,7 +143,7 @@ void main() {
       'requestPickup creates a full-quantity request in the shared repository',
       () {
         final state = freshState();
-        state.auth.loginAsSampleNgo();
+        loginAsSampleNgo(state);
         final donation = state.donationRepository.getById('don-2')!;
         final request = state.requestPickup('don-2');
         expect(request.ngoId, 'ngo-iqtedar');
@@ -165,11 +165,11 @@ void main() {
 
     test("NGO-created request appears in the donor's Pickup Requests data", () {
       final state = freshState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final request = state.requestPickup('don-2');
       // Switch to the donor who owns the donation: the request must
       // be visible to them with no extra work.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(state.myRequests.any((r) => r.id == request.id), isTrue);
       final seen = state.myRequests.firstWhere((r) => r.id == request.id);
       expect(seen.ngoName, 'Iqtedar NGO');
@@ -180,7 +180,7 @@ void main() {
       'duplicate pickup request is blocked, another NGO may still request',
       () async {
         final state = freshState();
-        state.auth.loginAsSampleNgo();
+        loginAsSampleNgo(state);
         state.requestPickup('don-2');
         expect(() => state.requestPickup('don-2'), throwsStateError);
         // A different NGO has no request for this donation yet.
@@ -195,7 +195,7 @@ void main() {
 
     test('requestPickup rejects expired and non-available donations', () {
       final state = freshState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final now = DateTime.now();
       final expired = DonationModel(
         id: 'don-expired',
@@ -218,7 +218,7 @@ void main() {
       // don-3 is Reserved.
       expect(() => state.requestPickup('don-3'), throwsStateError);
       // A donor cannot request a pickup.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(() => state.requestPickup('don-2'), throwsStateError);
     });
 
@@ -244,13 +244,13 @@ void main() {
   group('Donor decisions update what the NGO sees', () {
     test('donor approval reserves the donation and shows Approved to NGO', () {
       final state = freshState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.approveRequest(request.id);
       final donation = state.donationRepository.getById('don-2')!;
       expect(donation.status, DonationStatus.reserved);
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final seen = state.myNgoRequests.firstWhere((r) => r.id == request.id);
       expect(seen.status, PickupRequestStatus.approved);
       expect(state.ngoAvailableDonations.any((d) => d.id == 'don-2'), isFalse);
@@ -258,13 +258,13 @@ void main() {
 
     test('donor rejection returns the donation and shows Rejected to NGO', () {
       final state = freshState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final request = state.requestPickup('don-2');
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       state.rejectRequest(request.id);
       final donation = state.donationRepository.getById('don-2')!;
       expect(donation.status, DonationStatus.available);
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       final seen = state.myNgoRequests.firstWhere((r) => r.id == request.id);
       expect(seen.status, PickupRequestStatus.rejected);
     });
@@ -273,7 +273,7 @@ void main() {
   group('NGO profile and Admin accounts', () {
     test('NGO profile update saves and validates', () {
       final state = freshState();
-      state.auth.loginAsSampleNgo();
+      loginAsSampleNgo(state);
       state.updateNgoProfile(
         fullName: 'Iqtedar NGO Updated',
         description: 'Updated description.',
@@ -314,7 +314,7 @@ void main() {
         throwsStateError,
       );
       // A donor cannot update an NGO profile.
-      state.auth.loginAsSampleDonor();
+      loginAsSampleDonor(state);
       expect(
         () => state.updateNgoProfile(
           fullName: 'Name',
@@ -327,31 +327,43 @@ void main() {
     });
 
     test(
-      'only an admin can create admin accounts, and the new admin logs in',
+      'no in-app Admin creation; an owner-provisioned admin logs in',
       () async {
         final state = freshState();
-        // Fresh state signs in as the sample donor: not an admin.
+        // DEC-06 (Phase 5): public registration cannot create an
+        // Admin, whoever is signed in.
         await expectLater(
-          state.createAdminAccount(
-            fullName: 'Second Admin',
+          state.auth.register(
+            name: 'Second Admin',
             email: 'admin2@foodlink.demo',
             phone: '0300-7777777',
             password: 'AdminPass1',
+            role: UserRole.admin,
           ),
-          throwsStateError,
+          throwsArgumentError,
         );
-        state.auth.loginAsSampleAdmin();
-        await state.createAdminAccount(
-          fullName: 'Second Admin',
-          email: 'admin2@foodlink.demo',
-          phone: '0300-7777777',
+        // The owner provisions the second admin through the trusted
+        // process (the fake's addUser stands in for it here); a
+        // duplicate provision is refused.
+        await state.auth.addUser(
+          const UserModel(
+            id: 'admin-2',
+            name: 'Second Admin',
+            email: 'admin2@foodlink.demo',
+            phone: '0300-7777777',
+            role: 'Admin',
+          ),
           password: 'AdminPass1',
         );
         await expectLater(
-          state.createAdminAccount(
-            fullName: 'Again',
-            email: 'admin2@foodlink.demo',
-            phone: '',
+          state.auth.addUser(
+            const UserModel(
+              id: 'admin-3',
+              name: 'Again',
+              email: 'admin2@foodlink.demo',
+              phone: '',
+              role: 'Admin',
+            ),
             password: 'AdminPass1',
           ),
           throwsStateError,
@@ -377,7 +389,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final state = freshState();
-      state.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(state);
       await tester.pumpWidget(MaterialApp(home: AdminDashboard(state: state)));
       await tester.pumpAndSettle();
       expect(find.text('Administrator Dashboard'), findsOneWidget);

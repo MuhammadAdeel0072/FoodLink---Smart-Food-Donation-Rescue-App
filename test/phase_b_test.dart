@@ -50,7 +50,7 @@ DonationModel don(DonorState s, String id) => s.donationRepository.getById(id)!;
 PickupRequestModel req(DonorState s, String id) =>
     s.requestRepository.getById(id)!;
 
-void asDonor(DonorState s) => s.auth.loginAsSampleDonor();
+void asDonor(DonorState s) => loginAsSampleDonor(s);
 Future<void> asNgo(DonorState s, String who) async {
   await s.auth.login(email: '$who@foodlink.demo', password: 'demo1234');
 }
@@ -289,7 +289,8 @@ void main() {
     testWidgets('form: add from gallery, refused file listed, remove', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       final picker = FakeAttachmentPicker(
         photos: [
           picked('rice.jpg'),
@@ -404,7 +405,7 @@ void main() {
         registeringAuthority: 'SECP',
         documents: [verificationDoc('blurry.jpg')],
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         () => s.reviewNgoVerification(
           ngo.id,
@@ -484,7 +485,7 @@ void main() {
           ),
         ],
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       await pumpScreen(
         tester,
         AdminVerificationReviewScreen(ngoId: ngo.id, state: s),
@@ -517,7 +518,7 @@ void main() {
       expect(s.verificationFor(ngo.id), isNull);
       asDonor(s);
       expect(s.verificationFor(ngo.id), isNull);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(s.verificationFor(ngo.id)!.documents.single.hasFile, isTrue);
       await s.auth.login(email: 'bright@foodlink.test', password: 'password123');
       expect(s.verificationFor(ngo.id), isNotNull);
@@ -627,7 +628,7 @@ void main() {
         () => s.confirmHandoverWithoutCode('req-3', reason: 'No signal'),
         throwsStateError,
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         () => s.markRequestCollected('req-3', pickupCode: code),
         throwsStateError,
@@ -673,7 +674,8 @@ void main() {
 
     testWidgets('donor sees the code; NGO enters it on the collection '
         'screen', (tester) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       final code = req(s, 'req-3').pickupCode;
       await pumpScreen(
         tester,
@@ -702,7 +704,8 @@ void main() {
     });
 
     testWidgets('donor fallback dialog requires a reason', (tester) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       await pumpScreen(
         tester,
         DonationDetailsScreen(donationId: 'don-3', state: s),
@@ -732,7 +735,8 @@ void main() {
   // ------------------------------------------------------------------
   group('Task 4 — expiry and cancellation cut-off (FR-48, DEC-04)', () {
     test('approved pickups cancel until the scheduled time, not after', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       expect(s.canCancelApprovedPickup(req(s, 'req-3')), isTrue);
       s.requestRepository.update(
         req(s, 'req-3').copyWith(
@@ -805,7 +809,8 @@ void main() {
     });
 
     test('a disputed pickup is left for the administrator', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'The NGO asked for more than agreed.',
@@ -908,7 +913,8 @@ void main() {
         isNot(contains(DonationStatus.reserved)),
       );
       // Through the workflow: a rejected request cannot be approved.
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.rejectRequest('req-1', reason: 'Too far');
       expect(() => s.approveRequest('req-1'), throwsStateError);
       expect(req(s, 'req-1').status, PickupRequestStatus.rejected);
@@ -1011,7 +1017,7 @@ void main() {
         throwsStateError,
       );
       // Admin cancels the pickup as the resolution.
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         () => s.resolveIssue(issue.id, resolution: ''),
         throwsArgumentError,
@@ -1042,26 +1048,27 @@ void main() {
     });
 
     test('dismissing a dispute lets the pickup continue', () {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       final issue = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'Not sure the NGO will come on time.',
         requestId: 'req-3',
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.dismissIssue(issue.id, reason: 'No problem found with the pickup.');
       expect(req(s, 'req-3').status, PickupRequestStatus.scheduled);
       expect(req(s, 'req-3').statusBeforeDispute, isNull);
       // cancelPickup is refused for a report that is not a dispute.
       final other = () {
-        s.auth.loginAsSampleDonor();
+        loginAsSampleDonor(s);
         return s.submitIssueReport(
           category: IssueCategory.donation,
           description: 'Question about my own listing.',
           donationId: 'don-2',
         );
       }();
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       expect(
         () => s.resolveIssue(
           other.id,
@@ -1073,12 +1080,13 @@ void main() {
     });
 
     test('hide / restore uses Under Review and returns to the real status', () {
-      final s = testState()..auth.loginAsSampleAdmin();
+      final s = testState();
+      loginAsSampleAdmin(s);
       s.hideDonation('don-1', reason: 'Reported as duplicate');
       expect(don(s, 'don-1').status, DonationStatus.underReview);
       asDonor(s);
       expect(() => s.approveRequest('req-1'), throwsStateError);
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       s.restoreDonation('don-1', reason: 'Checked, not a duplicate');
       expect(don(s, 'don-1').status, DonationStatus.available);
       final h = s.history.last;
@@ -1107,7 +1115,8 @@ void main() {
     testWidgets('add form offers "Save as draft" next to Create', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       await pumpScreen(tester, AddDonationScreen(state: s));
       expect(find.text(DonorStrings.saveDraft), findsOneWidget);
       expect(find.text('Create Donation'), findsOneWidget);
@@ -1123,7 +1132,8 @@ void main() {
 
     testWidgets('donor card disables Cancel after the scheduled time '
         '(DEC-04)', (tester) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       s.requestRepository.update(
         req(s, 'req-3').copyWith(
           confirmedPickupTime: DateTime.now().subtract(
@@ -1158,13 +1168,14 @@ void main() {
     testWidgets('admin issue screen offers "Resolve and cancel pickup"', (
       tester,
     ) async {
-      final s = testState()..auth.loginAsSampleDonor();
+      final s = testState();
+      loginAsSampleDonor(s);
       final issue = s.submitIssueReport(
         category: IssueCategory.transaction,
         description: 'Quantity collected did not match.',
         requestId: 'req-3',
       );
-      s.auth.loginAsSampleAdmin();
+      loginAsSampleAdmin(s);
       await pumpScreen(
         tester,
         AdminIssueDetailsScreen(issueId: issue.id, state: s),

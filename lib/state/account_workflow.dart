@@ -1,13 +1,10 @@
 part of 'donor_state.dart';
 
-/// Donor profile editing (SRS FR-06) and the separate demo preview of
-/// the seeded sample accounts (DEC-18 interim, Phase C).
+/// Donor profile editing (SRS FR-06).
 ///
-/// Phase 1 only: rules are enforced in memory. In the Firebase phase the
-/// profile rules move into security rules (a user may write only their
-/// own permitted fields; role, status and verification are
-/// server-controlled, FR-04), and the sample accounts exist only in an
-/// emulator seed, never in production.
+/// Phase 5 (DEC-18): the demo preview of seeded sample accounts is
+/// removed — sample accounts exist only in test fakes / the Auth
+/// emulator, never in production code paths.
 extension AccountWorkflow on DonorState {
   /// Donor types offered at registration and on the profile.
   static const List<String> donorTypes = <String>[
@@ -16,46 +13,6 @@ extension AccountWorkflow on DonorState {
     'Bakery',
     'Supermarket',
   ];
-
-  /// True while the signed-in account is one of the seeded sample
-  /// accounts. The app shows a "Demo preview · sample data" banner, and
-  /// the account is labelled as sample data wherever it appears.
-  bool get isDemoSession => currentDonor?.isSampleAccount ?? false;
-
-  /// Opens the demo preview for [role] ('Donor', 'NGO' or 'Admin'): ends
-  /// any current session, then signs in to that role's seeded sample
-  /// account. It never signs in to a registered (real) account, never
-  /// changes an account record, and the sample account goes through the
-  /// same role, suspension and verification checks as any other.
-  Future<UserModel> startDemoPreview(String role) async {
-    await auth.logout();
-    final UserModel user;
-    switch (role) {
-      case 'Donor':
-        user = auth.loginAsSampleDonor();
-      case 'NGO':
-        user = auth.loginAsSampleNgo();
-      case 'Admin':
-        user = auth.loginAsSampleAdmin();
-      default:
-        throw ArgumentError('Unknown role: $role');
-    }
-    if (!user.isSampleAccount) {
-      await auth.logout();
-      throw StateError('The demo preview is not available.');
-    }
-    if (user.status == AccountStatus.suspended) {
-      await auth.logout();
-      _changed();
-      throw StateError(
-        'This sample account is suspended, so the $role preview is not '
-        'available.',
-      );
-    }
-    _expireDue();
-    _changed();
-    return user;
-  }
 
   /// Saves the signed-in donor's own profile (SRS FR-06). Only the name,
   /// phone and donor type may change; the email, role, account status

@@ -152,11 +152,10 @@ class UserModel {
   final String organizationAddress;
   final String serviceArea;
 
-  /// True for the seeded sample accounts of this local prototype. They
-  /// are fictional demo data (DEC-18), reached through the separate
-  /// "Demo preview" entry, and are always labelled as sample data. A
-  /// registered account is never a sample account, and editing cannot
-  /// change this flag ([copyWith] has no parameter for it).
+  /// True only for test-fixture sample accounts (DEC-18, Phase 5:
+  /// they exist only in test fakes / the Auth emulator). A
+  /// registered account is never a sample account, and editing
+  /// cannot change this flag ([copyWith] has no parameter for it).
   final bool isSampleAccount;
 
   /// Whether the Firebase Auth user has verified this email address
@@ -295,9 +294,7 @@ class UserModel {
     final role = userDoc['role'];
     if (role is! String ||
         (role != 'Donor' && role != 'NGO' && role != 'Admin')) {
-      throw FormatException(
-        'Unknown or missing role in users/$uid document.',
-      );
+      throw FormatException('Unknown or missing role in users/$uid document.');
     }
     final status = switch (userDoc['accountStatus']) {
       'active' => AccountStatus.active,

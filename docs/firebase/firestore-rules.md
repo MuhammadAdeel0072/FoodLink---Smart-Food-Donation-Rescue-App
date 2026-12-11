@@ -1,4 +1,4 @@
-# FoodLink — Firestore Security Rules (Phase 4)
+# FoodLink — Firestore Security Rules (Phases 4–5)
 
 Source of truth: `firestore.rules` in the repo root. Deploy (owner
 only, after review):
@@ -13,8 +13,8 @@ back here.
 ## What the rules enforce
 
 - **Deny by default.** Every collection not listed in the file
-  (donations, pickup requests, allocations, …) is closed until its
-  phase writes rules for it with tests.
+  (pickup requests, allocations, …) is closed until its phase
+  writes rules for it with tests.
 - **`users/{uid}`**: the owner reads their own document; an admin
   reads any. Create: the owner only, client-owned fields only
   (`displayName`, `phone`, `email`, `donorType`), and the email
@@ -28,6 +28,19 @@ back here.
 - **`ngoVerifications/{id}`**: the owning NGO and admins read; no
   client writes at all (server-only).
 - **`auditLogs/{id}`**: admins read; no client writes at all.
+- **`donations/{id}`** (Phase 5): the owner donor and admins read;
+  a verified, active NGO (trusted `users/{uid}.role` +
+  `ngoProfiles/{uid}.verificationStatus`) reads open listings for
+  browsing; guests and unverified NGOs read nothing. Create: a
+  donor only as themselves (`donorUid == request.auth.uid`),
+  client keys only, starting `draft` or `available`, server
+  timestamps. Owner update: edit a draft/available listing,
+  publish a draft, or cancel it — `donorUid`/`createdAt` never
+  change and allocation transitions (reserved/collected/completed)
+  are not owner-writable. Admin update: moderation fields only
+  (hide/restore/remove). Delete: never (cancel instead). The
+  document holds only the general pickup area; no exact address or
+  donor contact field exists on it.
 - **Admin checks** read the mirrored custom claim
   (`request.auth.token.role == "Admin"`, DEC-10). Until the
   Functions that mirror the claim are deployed, no user carries
@@ -81,4 +94,12 @@ before the rules are deployed:
 6. Any client write to `ngoVerifications/{id}` or `auditLogs/{id}`
    → denied.
 7. Any read/write on an unlisted collection (e.g.
-   `donations/{id}`) → denied.
+   `pickupRequests/{id}`) → denied.
+8. A donor creates `donations/{id}` with their own `donorUid` →
+   allowed; with another donor's UID → denied.
+9. A donor updates their own available donation → allowed;
+   another donor's → denied; changing `donorUid` → denied.
+10. A verified active NGO reads an available donation → allowed;
+    an unverified NGO or a guest → denied.
+11. A donor sets their donation `reserved` → denied (trusted
+    backend only, Phase 6).
