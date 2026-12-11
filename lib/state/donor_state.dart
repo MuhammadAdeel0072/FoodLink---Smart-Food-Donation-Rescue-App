@@ -3086,7 +3086,11 @@ class DonorState extends ChangeNotifier {
       throw StateError('Only an active account can be suspended.');
     }
     final why = _requireReason(reason);
-    auth.updateUser(target.copyWith(status: AccountStatus.suspended));
+    // Phase 4: a status change is a trusted-field change — it goes
+    // through updateTrustedFields, never updateUser (which refuses
+    // it), and the durable write belongs to the `setAccountStatus`
+    // Function (not deployed until Blaze is approved, DEC-05).
+    auth.updateTrustedFields(target.copyWith(status: AccountStatus.suspended));
     _recordAccountStatusChange(
       target,
       action: 'accountSuspended',
@@ -3110,7 +3114,9 @@ class DonorState extends ChangeNotifier {
       throw StateError('Only a suspended account can be activated.');
     }
     final why = _requireReason(reason);
-    auth.updateUser(target.copyWith(status: AccountStatus.active));
+    // Phase 4: see suspendUser — status changes go through
+    // updateTrustedFields.
+    auth.updateTrustedFields(target.copyWith(status: AccountStatus.active));
     _recordAccountStatusChange(
       target,
       action: 'accountReactivated',

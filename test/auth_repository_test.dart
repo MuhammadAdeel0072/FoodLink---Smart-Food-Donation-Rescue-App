@@ -231,12 +231,57 @@ void main() {
         ),
         throwsArgumentError,
       );
-      // Profile fields and status may still change.
+      // Profile fields may still change.
       final renamed = state.auth.updateUser(
         donor.copyWith(name: 'Adeel Renamed'),
       );
       expect(renamed.name, 'Adeel Renamed');
       expect(state.auth.getUserById('donor-1')!.name, 'Adeel Renamed');
+    });
+
+    test('updateUser refuses status and verification changes; '
+        'updateTrustedFields allows them', () {
+      final state = testState();
+      final donor = state.auth.getUserById('donor-1')!;
+      expect(
+        () => state.auth.updateUser(
+          donor.copyWith(status: AccountStatus.suspended),
+        ),
+        throwsArgumentError,
+      );
+      final ngo = state.auth.getUserById('ngo-iqtedar')!;
+      // The sample NGO is already verified, so the refused change
+      // must be to a different state.
+      expect(
+        () => state.auth.updateUser(
+          ngo.copyWith(verificationStatus: NgoVerificationStatus.rejected),
+        ),
+        throwsArgumentError,
+      );
+      // The guarded workflow path may change them.
+      final suspended = state.auth.updateTrustedFields(
+        donor.copyWith(status: AccountStatus.suspended),
+      );
+      expect(suspended.status, AccountStatus.suspended);
+      // ...but even it cannot change a role or the verification flag.
+      expect(
+        () => state.auth.updateTrustedFields(
+          UserModel(
+            id: donor.id,
+            name: donor.name,
+            email: donor.email,
+            phone: donor.phone,
+            role: 'Admin',
+          ),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => state.auth.updateTrustedFields(
+          donor.copyWith(emailVerified: false),
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('the model never carries a password', () async {

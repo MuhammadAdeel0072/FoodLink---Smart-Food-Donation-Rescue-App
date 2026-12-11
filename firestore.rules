@@ -1,0 +1,132 @@
+// FoodLink — Cloud Firestore security rules (Phase 4, DEC-10).
+//
+// Deny by default: nothing in this file grants access except the
+// explicit rules below, and the catch-all at the end denies every
+// other collection (donations, pickup requests, allocations, ...)
+// until their phases write rules for them with tests.
+//
+// Field ownership (implementation plan §3; SRS §8.3, §13.1):
+//   * Trusted fields — role, accountStatus, emailVerified on
+//     users/{uid}; verificationStatus on ngoProfiles/{uid} — are
+//     NEVER writable by any client. Only trusted logic (Cloud
+//     Functions, or an owner-run Admin SDK script) writes them.
+//     There is no rule here that allows them, so a client that
+//     tries gets PERMISSION_DENIED.
+//   * Client-owned fields — displayName, phone, donorType on
+//     users/{uid}; the organisation fields on ngoProfiles/{uid} —
+//     may be written by the owning user only, and only those keys.
+//   * ngoVerifications/{id} and auditLogs/{id} are server-only:
+//     no client reads ngoVerifications except the owning NGO and
+//     admins, no client reads auditLogs except admins, and no
+//     client writes either collection at all.
+//
+// Admin checks read the mirrored custom claim
+// (request.auth.token.role == 'Admin', DEC-10). Until the Functions
+// that mirror the claim are deployed, no user carries the claim and
+// the admin branches are closed — fail closed, as intended.
+//
+// Deploy (owner only, after review):
+//   firebase deploy --only firestore:rules
+// Never edit these rules in the console without copying the change
+// back here — this file is the source of truth.
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // The mirrored custom claim (DEC-10). The Functions set it from
+    // users/{uid}.role; rules never trust a role value the client
+    // supplies in a document write.
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.get('role', '') == 'Admin';
+    }
+
+    // users/{uid} — one document per account (SRS §9).
+    match /users/{uid} {
+      // The owner reads their own profile; an admin reads any
+      // profile (user lists, verification queue).
+      allow read: if isOwner(uid) || isAdmin();
+
+      // Create: the owner only, client-owned fields only, and the
+      // email must match the authenticated user's email (no
+      // impersonation). No role, accountStatus or emailVerified key
+      // may appear — trusted provisioning writes those.
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'displayName', 'phone', 'email', 'donorType',
+          'createdAt', 'updatedAt',
+        ])
+        && request.resource.data.get('email', '') == request.auth.token.email;
+
+      // Update: the owner only, and only the client-owned fields
+      // may change. Any attempt to touch a trusted field (or any
+      // other key) is denied.
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'phone', 'donorType', 'updatedAt']);
+
+      // A profile is never deleted by a client (retention is
+      // DEC-15, still pending).
+      allow delete: if false;
+    }
+
+    // ngoProfiles/{uid} — one document per NGO organisation (SRS §9).
+    match /ngoProfiles/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+
+      // Create: the owning NGO only, client-owned organisation
+      // fields only. No verificationStatus key may appear.
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'organizationName', 'contactPerson', 'officialEmail',
+          'phone', 'address', 'serviceArea', 'description',
+          'workingArea', 'communitiesServed',
+          'createdAt', 'updatedAt',
+        ]);
+
+      // Update: the owning NGO only, client-owned fields only.
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'organizationName', 'contactPerson', 'officialEmail',
+            'phone', 'address', 'serviceArea', 'description',
+            'workingArea', 'communitiesServed', 'updatedAt',
+          ]);
+
+      allow delete: if false;
+    }
+
+    // ngoVerifications/{id} — verification submissions and decisions
+    // (SRS §9). Server-only: the owning NGO and admins may read;
+    // no client may create, update or delete.
+    match /ngoVerifications/{id} {
+      allow read: if isSignedIn()
+        && (resource.data.get('ngoUid', '') == request.auth.uid
+          || isAdmin());
+      allow create, update, delete: if false;
+    }
+
+    // auditLogs/{id} — append-only audit trail (SRS §9). Admins may
+    // read; no client may write.
+    match /auditLogs/{id} {
+      allow read: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Deny by default: every collection not listed above (donations,
+    // pickupRequests, allocations, ...) is closed until its phase
+    // writes rules for it with tests.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

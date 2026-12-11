@@ -280,6 +280,28 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   }
 
   @override
+  UserModel updateTrustedFields(UserModel user) {
+    // The fake is the whole store: there is no Firestore document
+    // and no Functions deployment to defer to, so the guarded
+    // workflow change is stored exactly like updateUser used to
+    // store it. The guard still applies — ID, email, role and the
+    // verification flag cannot change even here (DEC-10).
+    final index = _users.indexWhere((u) => u.id == user.id);
+    if (index < 0) {
+      throw StateError('User not found.');
+    }
+    AuthRepository.checkTrustedUpdateAllowed(
+      existing: _users[index],
+      updated: user,
+    );
+    _users[index] = user;
+    if (_currentUser?.id == user.id) {
+      _setCurrentUser(user);
+    }
+    return user;
+  }
+
+  @override
   UserModel? getUserById(String id) {
     final matches = _users.where((u) => u.id == id);
     return matches.isEmpty ? null : matches.first;

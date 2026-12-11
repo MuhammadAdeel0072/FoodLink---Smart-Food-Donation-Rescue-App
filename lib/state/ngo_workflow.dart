@@ -311,7 +311,13 @@ extension NgoWorkflow on DonorState {
     );
     _verifications[ngo.id] = record;
     final from = ngo.verificationStatus;
-    auth.updateUser(
+    // Phase 4: submitting verification moves the trusted
+    // verification status — it goes through updateTrustedFields,
+    // never updateUser (which refuses it). The durable write
+    // belongs to the `submitNGOVerification` Function (not deployed
+    // until Blaze is approved, DEC-05); until then the submission
+    // lives in this session's record.
+    auth.updateTrustedFields(
       ngo.copyWith(
         verificationStatus: NgoVerificationStatus.pending,
         verificationIsDemo: false,
@@ -387,7 +393,10 @@ extension NgoWorkflow on DonorState {
           reviewerName: admin.name,
           decisionReason: why,
         );
-    auth.updateUser(
+    // Phase 4: an admin verification decision is a trusted-field
+    // change — see submitVerification above. The durable write
+    // belongs to the `reviewNGOVerification` Function.
+    auth.updateTrustedFields(
       ngo.copyWith(verificationStatus: decision, verificationIsDemo: false),
     );
     _addHistory(

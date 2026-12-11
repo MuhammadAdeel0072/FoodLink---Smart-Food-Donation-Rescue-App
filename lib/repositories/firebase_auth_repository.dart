@@ -7,6 +7,7 @@ import '../firebase_options.dart';
 import '../models/user_model.dart';
 import '../models/user_role.dart';
 import 'auth_repository.dart';
+import 'profile_repository.dart';
 import 'sample_users.dart';
 
 /// Production authentication: Firebase Authentication email/password.
@@ -20,6 +21,19 @@ import 'sample_users.dart';
 /// account whose profile was created in an earlier session fails closed
 /// (see [login]) instead of guessing a role.
 ///
+/// Phase 4 (DEC-10): profiles persist in Firestore
+/// ([ProfileRepository]) and `users/{uid}.role` is the role source of
+/// truth. [login] resolves the profile from the document — a missing
+/// or malformed document fails closed, and a suspended document fails
+/// closed — and [register] writes the client-owned profile fields
+/// (never role, status or verification: those are trusted fields,
+/// written only by the Cloud Functions or an owner-run script).
+/// Registration still yields a working session for the requested
+/// role; the document's role is what the NEXT sign-in resolves, so
+/// an account whose role has not been provisioned yet fails closed
+/// at that sign-in (and at the gate's unresolvable-role error
+/// screen) until trusted provisioning lands (DEC-05 billing).
+///
 /// The demo preview ([loginAsSampleDonor]/[loginAsSampleNgo]/
 /// [loginAsSampleAdmin]) is local in this implementation too: it signs
 /// in to a seeded sample profile with no credential check and never
@@ -29,21 +43,44 @@ import 'sample_users.dart';
 /// The constructor never touches Firebase, so constructing the
 /// repository is safe before Firebase is initialized (for example in
 /// widget tests that pump the app without `main()`). Every method that
-/// needs Firebase reaches it lazily through [_auth].
+/// needs Firebase reaches it lazily through [_auth] (and Firestore
+/// through [_profileRepo]).
 class FirebaseAuthRepository implements AuthRepository {
   /// [auth] is the Firebase Auth instance to use (tests inject the
   /// fake-platform instance); [secondaryAuth] is the Auth instance
-  /// used for admin creation (see [addUser]). Both default to the real
-  /// Firebase instances.
-  FirebaseAuthRepository({FirebaseAuth? auth, FirebaseAuth? secondaryAuth})
-    : _authOverride = auth,
-      _secondaryAuthOverride = secondaryAuth,
-      _profiles = <String, UserModel>{
-        for (final user in sampleUsers) user.id: user,
-      };
+  /// used for admin creation (see [addUser]); [profiles] is the
+  /// Firestore profile store (tests inject a fake-backed one). All
+  /// three default to the real Firebase instances.
+  FirebaseAuthRepository({
+    FirebaseAuth? auth,
+    FirebaseAuth? secondaryAuth,
+    ProfileRepository? profiles,
+  }) : _authOverride = auth,
+       _secondaryAuthOverride = secondaryAuth,
+       _profilesOverride = profiles,
+       _profiles = <String, UserModel>{
+         for (final user in sampleUsers) user.id: user,
+       };
 
   final FirebaseAuth? _authOverride;
   final FirebaseAuth? _secondaryAuthOverride;
+  final ProfileRepository? _profilesOverride;
+
+  /// Lazily created Firestore-backed profile store, used only when
+  /// no [ProfileRepository] was injected. Null means "no Firestore
+  /// in this process" (tests without Firebase): the repository then
+  /// behaves as it did in Phase 1 — session profiles only.
+  ProfileRepository? _firestoreProfiles;
+
+  /// The Firestore profile store, or null when there is none in this
+  /// process. With no Firebase app initialized there is no Firestore
+  /// to read, so profile resolution falls back to the session cache
+  /// (the Phase 1 behaviour widget tests rely on).
+  ProfileRepository? get _profileRepo {
+    if (_profilesOverride != null) return _profilesOverride;
+    if (Firebase.apps.isEmpty) return null;
+    return _firestoreProfiles ??= FirestoreProfileRepository();
+  }
 
   /// Profiles known in this session: the seeded sample accounts plus
   /// accounts registered (or added) in this session, keyed by user ID.
@@ -98,9 +135,145 @@ class FirebaseAuthRepository implements AuthRepository {
       ).distinct();
     }
     return _mergeStreams(
-      _auth.authStateChanges().map(_fromFirebaseUser),
+      _firebaseLeg(),
       _localChanges.stream,
     ).distinct();
+  }
+
+  /// Sign-ins in flight ([login]/[register]). While one runs, the
+  /// Firebase platform already emits the new user — before the
+  /// operation has stored the session profile. The Firebase leg of
+  /// [authStateChanges] skips user events while this is non-zero:
+  /// the local leg emits the resolved profile when the operation
+  /// completes, so the gate never sees a spurious role-less profile
+  /// for a user who just signed in. Sign-out (null) events are
+  /// never skipped.
+  int _signInInProgress = 0;
+
+  /// Runs a sign-in operation with [_signInInProgress] held, so the
+  /// Firebase leg (above) can tell a just-signed-in user from a
+  /// restored session.
+  Future<T> _trackSignIn<T>(Future<T> Function() run) async {
+    _signInInProgress++;
+    try {
+      return await run();
+    } finally {
+      _signInInProgress--;
+    }
+  }
+
+  /// The Firebase session leg of [authStateChanges], with Firestore
+  /// role resolution (Phase 4, DEC-10).
+  ///
+  /// A Firebase user whose profile is already cached in this session
+  /// is emitted synchronously from the cache (the sign-in /
+  /// registration path, where [login] already resolved the profile
+  /// from the document). A Firebase user with no cached profile can
+  /// only be a restored session after a cold start: the profile is
+  /// resolved from Firestore first, so the gate never routes on a
+  /// guessed role. The gate shows its loading state until this leg's
+  /// first event, so the read does not flash a wrong screen.
+  ///
+  /// A resolution that finishes after the session moved on (sign-out
+  /// or a different sign-in while the document was read) is dropped:
+  /// the current Firebase user is re-checked before the resolved
+  /// profile is emitted, so a stale profile can never reach the gate
+  /// after a newer event.
+  Stream<UserModel?> _firebaseLeg() {
+    late final StreamController<UserModel?> controller;
+    StreamSubscription<User?>? sub;
+    controller = StreamController<UserModel?>(
+      onListen: () {
+        sub = _auth.authStateChanges().listen((fbUser) async {
+          if (controller.isClosed) return;
+          if (fbUser == null) {
+            controller.add(null);
+            return;
+          }
+          if (_signInInProgress > 0) {
+            // A sign-in is running: the platform emitted the new
+            // user before the operation stored the session profile.
+            // The local leg emits the resolved profile when it
+            // completes; resolving here would emit a spurious
+            // role-less profile for a user who just signed in.
+            return;
+          }
+          final cached = _profiles[fbUser.uid];
+          if (cached != null) {
+            controller.add(_syncEmailVerified(cached, fbUser));
+            return;
+          }
+          final resolved = await _resolveRestoredSession(fbUser);
+          if (controller.isClosed) return;
+          if (_auth.currentUser?.uid != fbUser.uid) return;
+          controller.add(resolved);
+        }, onError: controller.addError);
+      },
+      onCancel: () async {
+        await sub?.cancel();
+      },
+    );
+    return controller.stream;
+  }
+
+  /// Returns the cached profile with the verification flag re-synced
+  /// from the Firebase user (Phase 3), storing the synced copy.
+  UserModel _syncEmailVerified(UserModel profile, User fbUser) {
+    if (profile.emailVerified == fbUser.emailVerified) return profile;
+    final synced = profile.copyWith(emailVerified: fbUser.emailVerified);
+    _profiles[fbUser.uid] = synced;
+    return synced;
+  }
+
+  /// Resolves a restored Firebase session (cold start) from the
+  /// Firestore profile document.
+  ///
+  /// * Missing or malformed document: a minimal profile with no role
+  ///   (`role: ''`). The gate treats that as unresolvable — it ends
+  ///   the session and shows its error screen instead of silently
+  ///   bouncing to Welcome (Phase 2 follow-up). The profile is not
+  ///   cached: a role-less record must never be mistaken for a
+  ///   resolved one.
+  /// * Suspended document: the session is ended here (local session
+  ///   cleared, Firebase sign-out best effort) and null is returned,
+  ///   so no dashboard is ever shown for a suspended account. The
+  ///   next sign-in reports the suspension precisely (see [login]).
+  /// * Valid document: the resolved profile, cached for the session.
+  Future<UserModel?> _resolveRestoredSession(User fbUser) async {
+    final repo = _profileRepo;
+    if (repo == null) {
+      // No Firestore in this process (tests without Firebase):
+      // the Phase 1 minimal profile.
+      return _minimalProfile(fbUser);
+    }
+    final resolved = await repo.fetchProfile(
+      fbUser.uid,
+      emailVerified: fbUser.emailVerified,
+    );
+    if (resolved == null) return _minimalProfile(fbUser);
+    if (resolved.status == AccountStatus.suspended) {
+      if (_auth.currentUser?.uid == fbUser.uid) {
+        _setCurrentUser(null);
+        await _signOutBestEffort();
+      }
+      return null;
+    }
+    _profiles[fbUser.uid] = resolved;
+    return resolved;
+  }
+
+  /// A profile for a Firebase user the app has no resolved profile
+  /// for: no role, so the gate fails it closed (see
+  /// [_resolveRestoredSession]).
+  UserModel _minimalProfile(User fbUser) {
+    return UserModel(
+      id: fbUser.uid,
+      name: fbUser.displayName ?? '',
+      email: fbUser.email ?? '',
+      phone: '',
+      role: '',
+      emailVerified: fbUser.emailVerified,
+    );
   }
 
   /// Merges two streams into one, forwarding every event from either.
@@ -126,34 +299,28 @@ class FirebaseAuthRepository implements AuthRepository {
     return controller.stream;
   }
 
-  /// Maps a Firebase user to the app's [UserModel]. A profile created in
-  /// this session is returned as stored; a restored session with no
-  /// local profile (Phase 1: profiles are session-only) yields a minimal
-  /// profile with no role, so no role-gated UI treats it as a role.
-  /// Role resolution for restored sessions lands in Phase 4. The
-  /// verification flag is always read from the Firebase user itself
-  /// (Phase 3), so a stored profile is re-synced to it here.
-  UserModel? _fromFirebaseUser(User? user) {
-    if (user == null) return null;
-    final profile = _profiles[user.uid];
-    if (profile != null) {
-      if (profile.emailVerified == user.emailVerified) return profile;
-      final synced = profile.copyWith(emailVerified: user.emailVerified);
-      _profiles[user.uid] = synced;
-      return synced;
-    }
-    return UserModel(
-      id: user.uid,
-      name: user.displayName ?? '',
-      email: user.email ?? '',
-      phone: '',
-      role: '',
-      emailVerified: user.emailVerified,
+  @override
+  Future<UserModel> register({
+    required String name,
+    required String email,
+    required String phone,
+    required String password,
+    UserRole role = UserRole.donor,
+    String? donorType,
+  }) {
+    return _trackSignIn(
+      () => _register(
+        name: name,
+        email: email,
+        phone: phone,
+        password: password,
+        role: role,
+        donorType: donorType,
+      ),
     );
   }
 
-  @override
-  Future<UserModel> register({
+  Future<UserModel> _register({
     required String name,
     required String email,
     required String phone,
@@ -196,6 +363,18 @@ class FirebaseAuthRepository implements AuthRepository {
     );
     _profiles[fbUser.uid] = user;
     _setCurrentUser(user);
+    // Phase 4 (DEC-10): persist the client-owned profile fields to
+    // Firestore. The document carries no role, status or
+    // verification — trusted provisioning (the `completeRegistration`
+    // Function, or an owner-run script) fills those in afterwards.
+    // The session profile above already carries the requested role,
+    // so the user can use the app in this session; the NEXT sign-in
+    // resolves the role from the document instead (see [login]). A
+    // failed write is best effort, like the display-name and
+    // verification-email writes below: the account already exists,
+    // and a missing document fails closed at the next sign-in exactly
+    // as an earlier-session account does today.
+    await _writeProfileBestEffort((repo) => repo.createProfile(user));
     try {
       // Auxiliary only: the profile record already holds the name.
       await fbUser.updateDisplayName(name.trim());
@@ -220,6 +399,15 @@ class FirebaseAuthRepository implements AuthRepository {
   Future<UserModel> login({
     required String email,
     required String password,
+  }) {
+    return _trackSignIn(
+      () => _login(email: email, password: password),
+    );
+  }
+
+  Future<UserModel> _login({
+    required String email,
+    required String password,
   }) async {
     final cleanEmail = email.trim().toLowerCase();
     final UserCredential credential;
@@ -232,13 +420,22 @@ class FirebaseAuthRepository implements AuthRepository {
       throw _mapLoginError(e);
     }
     final fbUser = credential.user!;
-    final profile = _profiles[fbUser.uid];
+    // Phase 4 (DEC-10): the profile is resolved from the Firestore
+    // document, not from the session cache — a restart must not lose
+    // it, and the role comes from the trusted document.
+    final profile = await _resolveSignedInProfile(fbUser);
+    if (_auth.currentUser?.uid != fbUser.uid) {
+      // The session moved on while the profile was read (sign-out
+      // or a different sign-in): do not establish a session for a
+      // Firebase user who is no longer signed in.
+      throw ArgumentError('You could not be signed in. Please try again.');
+    }
     if (profile == null) {
-      // The Firebase credential is valid, but the app's profile for
-      // this account was created in an earlier session and is not on
-      // this device (Phase 1: profiles are session-only; Phase 4
-      // persists them in Firestore). Fail closed rather than guess a
-      // role, and end the Firebase session we just opened.
+      // The Firebase credential is valid, but there is no usable
+      // profile document for this account: it was never provisioned
+      // (trusted provisioning has not run for it yet), or the
+      // document is malformed. Fail closed rather than guess a role,
+      // and end the Firebase session we just opened.
       await _signOutBestEffort();
       throw ArgumentError(
         'We couldn\'t find your account profile on this device. '
@@ -249,15 +446,9 @@ class FirebaseAuthRepository implements AuthRepository {
       await _signOutBestEffort();
       throw ArgumentError('This account is suspended.');
     }
-    // Phase 3: the verification flag is read from the Firebase user,
-    // so a verification completed since the profile was stored is
-    // visible immediately after sign-in.
-    final synced = profile.emailVerified == fbUser.emailVerified
-        ? profile
-        : profile.copyWith(emailVerified: fbUser.emailVerified);
-    if (!identical(synced, profile)) _profiles[fbUser.uid] = synced;
-    _setCurrentUser(synced);
-    return synced;
+    _profiles[fbUser.uid] = profile;
+    _setCurrentUser(profile);
+    return profile;
   }
 
   /// Ends the Firebase session after a login that cannot complete
@@ -270,6 +461,83 @@ class FirebaseAuthRepository implements AuthRepository {
     } catch (_) {
       // The app-level session was never established; nothing else to do.
     }
+  }
+
+  /// Runs a Firestore profile write without failing the caller's
+  /// operation when Firestore is unavailable (no network, no
+  /// Firestore in this process, permissions). The session record is
+  /// always updated first; the document is the durable copy, and a
+  /// write that fails here leaves the next sign-in to fail closed
+  /// rather than surfacing a raw Firestore error for an operation
+  /// that otherwise succeeded.
+  Future<void> _writeProfileBestEffort(
+    Future<void> Function(ProfileRepository repo) write,
+  ) async {
+    final repo = _profileRepo;
+    if (repo == null) return;
+    try {
+      await write(repo);
+    } catch (_) {
+      // Best effort only — see above.
+    }
+  }
+
+  /// UIDs whose account status or NGO verification status changed
+  /// through [updateTrustedFields] in this process and may not be
+  /// durable yet (the Functions own the durable write). At sign-in
+  /// their cached values are overlaid on the document's, so an
+  /// admin's decision is not undone by a re-login in the same
+  /// session. An entry clears once a document read agrees with the
+  /// cached values — the change is durable then, and the document is
+  /// authoritative again.
+  final Set<String> _trustedChangedInSession = <String>{};
+
+  /// Merges a freshly read document profile with any pending
+  /// in-session trusted change for its UID (see
+  /// [_trustedChangedInSession]). Returns the profile the session
+  /// should use.
+  UserModel _mergePendingTrustedChanges(UserModel docProfile) {
+    final cached = _profiles[docProfile.id];
+    if (cached == null) return docProfile;
+    if (!_trustedChangedInSession.contains(docProfile.id)) {
+      return docProfile;
+    }
+    if (cached.status == docProfile.status &&
+        cached.verificationStatus == docProfile.verificationStatus) {
+      // The durable store caught up with the in-session change:
+      // the document is authoritative again.
+      _trustedChangedInSession.remove(docProfile.id);
+      return docProfile;
+    }
+    return docProfile.copyWith(
+      status: cached.status,
+      verificationStatus: cached.verificationStatus,
+    );
+  }
+
+  /// Resolves the signed-in user's profile for [login]: a fresh read
+  /// of the Firestore document (Phase 4, DEC-10). Returns null when
+  /// there is no resolvable profile — the document is missing or
+  /// malformed, or the read failed. With no Firestore in this
+  /// process (tests without Firebase) the session cache is the
+  /// profile, as in Phase 1. The document always wins for the role
+  /// itself: a role never changes in-session.
+  Future<UserModel?> _resolveSignedInProfile(User fbUser) async {
+    final repo = _profileRepo;
+    if (repo == null) {
+      final cached = _profiles[fbUser.uid];
+      if (cached == null) return null;
+      // Phase 3: the verification flag is read from the Firebase
+      // user, so a verification completed since the profile was
+      // stored is visible immediately after sign-in.
+      return _syncEmailVerified(cached, fbUser);
+    }
+    final resolved = await repo.fetchProfile(
+      fbUser.uid,
+      emailVerified: fbUser.emailVerified,
+    );
+    if (resolved == null) return null;
+    return _mergePendingTrustedChanges(resolved);
   }
 
   UserModel _loginAsSample(String id) {
@@ -356,21 +624,73 @@ class FirebaseAuthRepository implements AuthRepository {
     // current verification flag.
     final fresh = _auth.currentUser;
     if (fresh == null) return null;
+    // Phase 4: re-read the profile document as well, so a role or
+    // verification provisioned since sign-in (or an admin decision
+    // made elsewhere) reaches the session without a re-login. The
+    // document wins for the role; a pending in-session trusted
+    // change (see _mergePendingTrustedChanges) is kept. This never
+    // signs the user out: a missing document or a suspended document
+    // leaves the session untouched here — the next sign-in (and the
+    // guards, for a suspended account) fail closed instead.
+    final repo = _profileRepo;
+    final docProfile = repo == null
+        ? null
+        : await repo.fetchProfile(
+            fresh.uid,
+            emailVerified: fresh.emailVerified,
+          );
     final profile = _profiles[fresh.uid];
-    if (profile == null) {
-      // Restored session with no local profile (Phase 1 profiles are
-      // session-only): report the live flag without changing the
-      // session — the gate already fails such sessions closed.
-      return _fromFirebaseUser(fresh);
+    final UserModel updated;
+    if (docProfile != null) {
+      updated = _mergePendingTrustedChanges(docProfile);
+    } else if (profile != null) {
+      updated = _syncEmailVerified(profile, fresh);
+    } else {
+      // Restored session with no local profile: report the live flag
+      // without changing the session — the gate already fails such
+      // sessions closed.
+      return _minimalProfile(fresh);
     }
-    if (profile.emailVerified == fresh.emailVerified) return profile;
-    final updated = profile.copyWith(emailVerified: fresh.emailVerified);
+    if (profile != null && _sameProfile(profile, updated)) return profile;
     _profiles[fresh.uid] = updated;
     // Emit so the gate, the verification banner and the NGO request
-    // guard see the new flag without a re-login. This never signs
+    // guard see the new state without a re-login. This never signs
     // the user out: the session is untouched.
     _setCurrentUser(updated);
     return updated;
+  }
+
+  /// Field-by-field equality for the profile values the document can
+  /// change, so [refreshCurrentUser] does not emit a new session
+  /// event when nothing actually changed.
+  static bool _sameProfile(UserModel a, UserModel b) {
+    return a.id == b.id &&
+        a.name == b.name &&
+        a.email == b.email &&
+        a.phone == b.phone &&
+        a.role == b.role &&
+        a.donorType == b.donorType &&
+        a.ngoDescription == b.ngoDescription &&
+        a.workingArea == b.workingArea &&
+        a.communitiesServed == b.communitiesServed &&
+        a.status == b.status &&
+        a.verificationStatus == b.verificationStatus &&
+        a.contactPerson == b.contactPerson &&
+        a.officialEmail == b.officialEmail &&
+        a.organizationAddress == b.organizationAddress &&
+        a.serviceArea == b.serviceArea &&
+        a.emailVerified == b.emailVerified;
+  }
+
+  /// Persists a record's client-owned profile fields to Firestore
+  /// without awaiting the write (the profile methods are
+  /// synchronous by contract — the workflow layer is sync
+  /// throughout). Sample accounts never live in Firestore (DEC-18),
+  /// so a demo-preview session never writes a document. The write
+  /// itself is best effort (see [_writeProfileBestEffort]).
+  void _persistClientFields(UserModel user) {
+    if (user.isSampleAccount) return;
+    unawaited(_writeProfileBestEffort((repo) => repo.updateClientFields(user)));
   }
 
   @override
@@ -383,6 +703,7 @@ class FirebaseAuthRepository implements AuthRepository {
     final updated = user.copyWith(name: name.trim(), phone: phone.trim());
     _profiles[user.id] = updated;
     _setCurrentUser(updated);
+    _persistClientFields(updated);
     return updated;
   }
 
@@ -397,6 +718,34 @@ class FirebaseAuthRepository implements AuthRepository {
     if (_currentUser?.id == user.id) {
       _setCurrentUser(user);
     }
+    _persistClientFields(user);
+    return user;
+  }
+
+  @override
+  UserModel updateTrustedFields(UserModel user) {
+    final existing = _profiles[user.id];
+    if (existing == null) {
+      throw StateError('User not found.');
+    }
+    AuthRepository.checkTrustedUpdateAllowed(
+      existing: existing,
+      updated: user,
+    );
+    _profiles[user.id] = user;
+    if (_currentUser?.id == user.id) {
+      _setCurrentUser(user);
+    }
+    // Session record only — deliberately no Firestore write: the
+    // account status and NGO verification status are trusted fields
+    // (DEC-10) and `firestore.rules` denies client writes to them.
+    // The durable write belongs to the Cloud Functions
+    // (`setAccountStatus`, `reviewNGOVerification`), which are not
+    // deployed until Blaze billing is approved (DEC-05). The change
+    // is recorded as pending (see [_trustedChangedInSession]) so a
+    // re-login in this session does not undo it; the next sign-in
+    // re-reads the document.
+    _trustedChangedInSession.add(user.id);
     return user;
   }
 
@@ -428,6 +777,7 @@ class FirebaseAuthRepository implements AuthRepository {
     );
     _profiles[user.id] = updated;
     _setCurrentUser(updated);
+    _persistClientFields(updated);
     return updated;
   }
 
@@ -458,6 +808,12 @@ class FirebaseAuthRepository implements AuthRepository {
       }
       final stored = user.copyWith(id: fbUser.uid, email: cleanEmail);
       _profiles[fbUser.uid] = stored;
+      // Phase 4: persist the client-owned profile fields. The
+      // document carries no role — an admin account's role is set
+      // only by owner provisioning (DEC-06), so the new admin
+      // cannot sign in until the owner provisions them (the
+      // `provisionAdmin` Function, or an owner-run script).
+      await _writeProfileBestEffort((repo) => repo.createProfile(stored));
       return stored;
     } on FirebaseAuthException catch (e) {
       if (e.code == 'email-already-in-use') {

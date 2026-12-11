@@ -66,6 +66,27 @@ class AccountFieldError extends ArgumentError {
 ///   earlier session cannot be signed in to until Phase 4 persists
 ///   profiles (login fails closed with a clear message instead of
 ///   guessing a role).
+///
+/// Phase 4 (DEC-10) closes that gap: profiles persist in Firestore
+/// ([ProfileRepository]) and `users/{uid}.role` is the role source of
+/// truth. [FirebaseAuthRepository] resolves the profile from the
+/// document on sign-in; a missing or malformed document fails closed
+/// (sign out, no dashboard). Client-owned profile fields are written
+/// through [ProfileRepository] only; role, account status, NGO
+/// verification status and [UserModel.emailVerified] can never be
+/// written by client code — [checkUpdateAllowed] refuses them through
+/// [updateUser], and the only path that touches status/verification
+/// is [updateTrustedFields], reserved for the guarded admin and
+/// verification workflows ([DonorState.suspendUser] /
+/// `activateUser`, `reviewNgoVerification`, `submitVerification`).
+/// In the Firebase implementation that method updates the session
+/// record only: the durable write belongs to the Cloud Functions
+/// (`functions/`), which are not deployed until Blaze billing is
+/// approved (DEC-05) — so an admin decision made in the app is
+/// visible in this session and is re-read from the document at the
+/// next sign-in. [firestore.rules] denies the same writes
+/// server-side, so the repository guard is defence in depth, not
+/// the enforcement.
 abstract class AuthRepository {
   /// Shown when a registration email is already taken. It does not say
   /// whose account it is or anything about it (FR-09).
@@ -141,12 +162,32 @@ abstract class AuthRepository {
   /// account status and ID cannot change here.
   UserModel updateProfile({required String name, required String phone});
 
-  /// Replaces a stored record wholesale by ID. The ID, email and role of
-  /// the stored record cannot change through this method — [checkUpdateAllowed]
-  /// enforces that (SRS §8.3: no client path may grant itself a role).
-  /// Only profile fields, account status and verification status may
-  /// change. Throws [StateError] when the ID is unknown.
+  /// Replaces a stored record wholesale by ID. The ID, email, role,
+  /// account status, NGO verification status and email-verification
+  /// flag of the stored record cannot change through this method —
+  /// [checkUpdateAllowed] enforces that (SRS §8.3: no client path
+  /// may grant itself a role, unsuspend itself, or verify itself).
+  /// Only profile fields may change. Admin and verification workflow
+  /// changes to status/verification go through [updateTrustedFields],
+  /// never here. Throws [StateError] when the ID is unknown.
   UserModel updateUser(UserModel user);
+
+  /// Applies a record change that touches server-owned fields
+  /// (account status or NGO verification status). Only the guarded
+  /// admin and verification workflow methods may call it
+  /// ([DonorState.suspendUser] / `activateUser`,
+  /// `reviewNgoVerification`, `submitVerification`) — never a
+  /// profile-edit screen and never a user on their own record
+  /// outside those workflows. [checkTrustedUpdateAllowed] still
+  /// refuses ID, email, role and email-verification changes: a role
+  /// change has no client path at all (DEC-10).
+  ///
+  /// What it persists depends on the implementation: the test fake
+  /// stores the record; the Firebase implementation updates the
+  /// session record only — the durable write belongs to the Cloud
+  /// Functions, which are not deployed until Blaze billing is
+  /// approved (DEC-05). Throws [StateError] when the ID is unknown.
+  UserModel updateTrustedFields(UserModel user);
 
   /// Looks up an account by ID, or null when unknown.
   UserModel? getUserById(String id);
@@ -259,12 +300,38 @@ abstract class AuthRepository {
   }
 
   /// The [updateUser] guard (SRS §8.3): the stored record's ID, email,
-  /// role and email-verification flag cannot change. Profile fields,
-  /// account status and verification status may change; everything else
-  /// goes through the dedicated methods. [emailVerified] is read from
-  /// Firebase only (Phase 3: `reload()`), never written by client code.
-  /// Throws [ArgumentError] on a forbidden change.
+  /// role, account status, NGO verification status and
+  /// email-verification flag cannot change. Only profile fields may
+  /// change through [updateUser]; everything else goes through the
+  /// dedicated methods ([updateTrustedFields] for the guarded admin
+  /// and verification workflows, trusted Functions for the durable
+  /// write). [emailVerified] is read from Firebase only (Phase 3:
+  /// `reload()`), never written by client code. Throws
+  /// [ArgumentError] on a forbidden change.
   static void checkUpdateAllowed({
+    required UserModel existing,
+    required UserModel updated,
+  }) {
+    if (updated.id != existing.id ||
+        updated.email.toLowerCase() != existing.email.toLowerCase() ||
+        updated.role != existing.role ||
+        updated.status != existing.status ||
+        updated.verificationStatus != existing.verificationStatus ||
+        updated.emailVerified != existing.emailVerified) {
+      throw ArgumentError(
+        'Email, role, account status, NGO verification and email '
+        'verification cannot be changed through updateUser.',
+      );
+    }
+  }
+
+  /// The [updateTrustedFields] guard (SRS §8.3): the guarded admin
+  /// and verification workflows may change account status and NGO
+  /// verification status, but ID, email, role and the
+  /// email-verification flag still cannot change through any client
+  /// path — a role change belongs to trusted provisioning only
+  /// (DEC-10). Throws [ArgumentError] on a forbidden change.
+  static void checkTrustedUpdateAllowed({
     required UserModel existing,
     required UserModel updated,
   }) {
@@ -273,8 +340,8 @@ abstract class AuthRepository {
         updated.role != existing.role ||
         updated.emailVerified != existing.emailVerified) {
       throw ArgumentError(
-        'Email, role, email verification and ID cannot be changed '
-        'through updateUser.',
+        'Email, role and email verification cannot be changed '
+        'through updateTrustedFields.',
       );
     }
   }

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart' hide Type;
+import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -9,6 +11,7 @@ import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/models/user_role.dart';
 import 'package:foodlink/repositories/auth_repository.dart';
 import 'package:foodlink/repositories/firebase_auth_repository.dart';
+import 'package:foodlink/repositories/profile_repository.dart';
 
 /// Minimal fake Firebase platform: records `initializeApp` calls and
 /// serves the created app back. It never touches a network, a method
@@ -295,6 +298,7 @@ void main() {
   late _FakeFirebasePlatform coreFake;
   late _FakeFirebaseAuthPlatform authFake;
   late FirebaseAuthPlatform originalAuthPlatform;
+  late FakeFirebaseFirestore firestoreFake;
 
   setUpAll(() async {
     coreFake = _FakeFirebasePlatform();
@@ -319,6 +323,7 @@ void main() {
 
   setUp(() {
     authFake.reset();
+    firestoreFake = FakeFirebaseFirestore();
   });
 
   FirebaseAuthRepository repository() => FirebaseAuthRepository(
@@ -327,7 +332,26 @@ void main() {
     // repository logic (UID mapping, creator session untouched) is what
     // is under test, not the secondary-app dance itself.
     secondaryAuth: FirebaseAuth.instance,
+    // The Firestore profile store is the fake: no test touches a live
+    // project, and no test needs the emulator to run.
+    profiles: FirestoreProfileRepository(firestore: firestoreFake),
   );
+
+  /// Simulates trusted provisioning (the `completeRegistration`
+  /// Function): writes the trusted fields into the fake Firestore
+  /// document for [uid]. A test that needs a successful re-login
+  /// must call this after registration — an unprovisioned account
+  /// fails closed at login by design (Phase 4, DEC-10).
+  Future<void> provisionFakeProfile(
+    String uid, {
+    String role = 'Donor',
+    String accountStatus = 'active',
+  }) async {
+    await firestoreFake.collection('users').doc(uid).set({
+      'role': role,
+      'accountStatus': accountStatus,
+    }, SetOptions(merge: true));
+  }
 
   group('FirebaseAuthRepository (fake platform)', () {
     test('registration uses the Firebase UID as the stable ID', () async {
@@ -366,6 +390,10 @@ void main() {
         phone: '',
         password: 'secret1',
       );
+      // Phase 4: the re-login resolves the role from the document,
+      // so the account must be provisioned first (as the
+      // `completeRegistration` Function would).
+      await provisionFakeProfile(created.id);
       await repo.logout();
       final user = await repo.login(
         email: 'back@foodlink.demo',
@@ -522,7 +550,10 @@ void main() {
         phone: '',
         password: 'secret1',
       );
-      repo.updateUser(
+      await provisionFakeProfile(created.id);
+      // Phase 4: a suspension is a trusted-field change — it goes
+      // through updateTrustedFields now (updateUser refuses it).
+      repo.updateTrustedFields(
         created.copyWith(status: AccountStatus.suspended),
       );
       await repo.logout();
@@ -675,6 +706,25 @@ void main() {
         ),
         throwsArgumentError,
       );
+      // Phase 4: account status and NGO verification status are
+      // trusted fields too — updateUser refuses them; only
+      // updateTrustedFields (the guarded workflow path) may change
+      // them.
+      expect(
+        () => repo.updateUser(
+          donor.copyWith(status: AccountStatus.suspended),
+        ),
+        throwsArgumentError,
+      );
+      final ngo = repo.getUserById('ngo-iqtedar')!;
+      // The sample NGO is already verified, so the refused change
+      // must be to a different state.
+      expect(
+        () => repo.updateUser(
+          ngo.copyWith(verificationStatus: NgoVerificationStatus.rejected),
+        ),
+        throwsArgumentError,
+      );
     });
 
     test('addUser creates an admin with a Firebase UID', () async {
@@ -696,6 +746,10 @@ void main() {
       // The creating admin stays signed in at the repository level.
       expect(repo.currentUser?.id, 'admin-1');
       expect(repo.getUserById(admin.id)?.email, 'admin2@foodlink.demo');
+      // Phase 4 (DEC-06): the new admin's document carries no role
+      // until the owner provisions them — provision it here, as the
+      // `provisionAdmin` Function would, before they can sign in.
+      await provisionFakeProfile(admin.id, role: 'Admin');
       // The new admin can sign in with the password it was given.
       await repo.logout();
       final signedIn = await repo.login(
@@ -759,13 +813,15 @@ void main() {
 
     test('login syncs the verified flag from Firebase', () async {
       final repo = repository();
-      await repo.register(
+      final created = await repo.register(
         name: 'Syncer',
         email: 'sync@foodlink.demo',
         phone: '',
         password: 'secret1',
       );
       authFake.setEmailVerified('sync@foodlink.demo', true);
+      // Phase 4: the re-login resolves from the document.
+      await provisionFakeProfile(created.id);
       await repo.logout();
       final user = await repo.login(
         email: 'sync@foodlink.demo',
@@ -839,6 +895,271 @@ void main() {
             (e) => e.message,
             'message',
             'Too many verification emails. Please try again later.',
+          ),
+        ),
+      );
+    });
+  });
+
+  group('FirebaseAuthRepository Firestore profiles (Phase 4)', () {
+    test('registration writes the profile document with client '
+        'fields only', () async {
+      final repo = repository();
+      final user = await repo.register(
+        name: 'Doc Donor',
+        email: 'doc@foodlink.demo',
+        phone: '0300-1234567',
+        password: 'secret1',
+      );
+      final data = (await firestoreFake
+              .collection('users')
+              .doc(user.id)
+              .get())
+          .data()!;
+      expect(data['displayName'], 'Doc Donor');
+      expect(data['phone'], '0300-1234567');
+      expect(data['email'], 'doc@foodlink.demo');
+      // Trusted fields are never in a client write (DEC-10).
+      expect(data.containsKey('role'), isFalse);
+      expect(data.containsKey('accountStatus'), isFalse);
+      expect(data.containsKey('emailVerified'), isFalse);
+    });
+
+    test('registration of an NGO writes the NGO profile document',
+        () async {
+      final repo = repository();
+      final user = await repo.register(
+        name: 'Doc NGO',
+        email: 'docngo@foodlink.demo',
+        phone: '0300-1234567',
+        password: 'secret12',
+        role: UserRole.ngo,
+      );
+      final ngoDoc = await firestoreFake
+          .collection('ngoProfiles')
+          .doc(user.id)
+          .get();
+      expect(ngoDoc.exists, isTrue);
+      expect(ngoDoc.data()!['organizationName'], 'Doc NGO');
+      expect(
+        ngoDoc.data()!.containsKey('verificationStatus'),
+        isFalse,
+      );
+    });
+
+    test('login fails closed when the account has no provisioned role',
+        () async {
+      final repo = repository();
+      await repo.register(
+        name: 'Unprovisioned',
+        email: 'unprov@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      await repo.logout();
+      // The document exists but carries no role: trusted
+      // provisioning has not run for this account yet.
+      await expectLater(
+        repo.login(email: 'unprov@foodlink.demo', password: 'secret1'),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('couldn\'t find your account profile'),
+          ),
+        ),
+      );
+      expect(repo.currentUser, isNull);
+      expect(FirebaseAuth.instance.currentUser, isNull);
+    });
+
+    test('login resolves the role from the document after '
+        'provisioning', () async {
+      final repo = repository();
+      final created = await repo.register(
+        name: 'Provisioned NGO',
+        email: 'provngo@foodlink.demo',
+        phone: '0300-1234567',
+        password: 'secret12',
+        role: UserRole.ngo,
+      );
+      await provisionFakeProfile(created.id, role: 'NGO');
+      await firestoreFake.collection('ngoProfiles').doc(created.id).set({
+        'verificationStatus': 'verified',
+      }, SetOptions(merge: true));
+      await repo.logout();
+      final user = await repo.login(
+        email: 'provngo@foodlink.demo',
+        password: 'secret12',
+      );
+      expect(user.id, created.id);
+      expect(user.role, 'NGO');
+      expect(user.verificationStatus, NgoVerificationStatus.verified);
+    });
+
+    test('login fails closed on a malformed role document', () async {
+      final repo = repository();
+      final created = await repo.register(
+        name: 'Malformed',
+        email: 'malformed@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      await provisionFakeProfile(created.id, role: 'SuperUser');
+      await repo.logout();
+      await expectLater(
+        repo.login(
+          email: 'malformed@foodlink.demo',
+          password: 'secret1',
+        ),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('couldn\'t find your account profile'),
+          ),
+        ),
+      );
+      expect(repo.currentUser, isNull);
+    });
+
+    test('a suspended document blocks login', () async {
+      final repo = repository();
+      final created = await repo.register(
+        name: 'Doc Suspended',
+        email: 'docsusp@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      await provisionFakeProfile(
+        created.id,
+        accountStatus: 'suspended',
+      );
+      await repo.logout();
+      await expectLater(
+        repo.login(email: 'docsusp@foodlink.demo', password: 'secret1'),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'This account is suspended.',
+          ),
+        ),
+      );
+    });
+
+    test('a suspension applied in-session survives a re-login',
+        () async {
+      final repo = repository();
+      final created = await repo.register(
+        name: 'Session Suspended',
+        email: 'sesssusp@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      await provisionFakeProfile(created.id);
+      // The admin suspends in-session: the session record changes,
+      // the document does not (the durable write is the
+      // `setAccountStatus` Function, not deployed yet).
+      repo.updateTrustedFields(
+        created.copyWith(status: AccountStatus.suspended),
+      );
+      final docData = (await firestoreFake
+              .collection('users')
+              .doc(created.id)
+              .get())
+          .data()!;
+      expect(docData['accountStatus'], 'active');
+      await repo.logout();
+      await expectLater(
+        repo.login(
+          email: 'sesssusp@foodlink.demo',
+          password: 'secret1',
+        ),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            'This account is suspended.',
+          ),
+        ),
+      );
+    });
+
+    test('updateTrustedFields never writes trusted fields to the '
+        'document', () async {
+      final repo = repository();
+      final created = await repo.register(
+        name: 'Trusted Fields',
+        email: 'trusted@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      await provisionFakeProfile(created.id);
+      repo.updateTrustedFields(
+        created.copyWith(status: AccountStatus.suspended),
+      );
+      // Session record changed; document untouched: the provisioned
+      // status is still what provisioning wrote.
+      expect(repo.getUserById(created.id)?.status, AccountStatus.suspended);
+      final docData = (await firestoreFake
+              .collection('users')
+              .doc(created.id)
+              .get())
+          .data()!;
+      expect(docData['accountStatus'], 'active');
+    });
+
+    test('refreshCurrentUser picks up a document change without a '
+        're-login', () async {
+      final repo = repository();
+      final created = await repo.register(
+        name: 'Before Rename',
+        email: 'rename@foodlink.demo',
+        phone: '',
+        password: 'secret1',
+      );
+      await provisionFakeProfile(created.id);
+      // The document changes elsewhere (another device, the owner
+      // script): the display name is edited directly.
+      await firestoreFake.collection('users').doc(created.id).set({
+        'displayName': 'After Rename',
+      }, SetOptions(merge: true));
+      final updated = await repo.refreshCurrentUser();
+      expect(updated?.name, 'After Rename');
+      expect(repo.currentUser?.name, 'After Rename');
+    });
+
+    test('addUser writes a role-less profile document', () async {
+      final repo = repository();
+      repo.loginAsSampleAdmin();
+      final admin = await repo.addUser(
+        const UserModel(
+          id: 'admin-local',
+          name: 'Third Admin',
+          email: 'admin3@foodlink.demo',
+          phone: '0300-7777777',
+          role: 'Admin',
+        ),
+        password: 'AdminPass1',
+      );
+      final data = (await firestoreFake
+              .collection('users')
+              .doc(admin.id)
+              .get())
+          .data()!;
+      expect(data['displayName'], 'Third Admin');
+      expect(data.containsKey('role'), isFalse);
+      // DEC-06: the new admin cannot sign in until the owner
+      // provisions them.
+      await repo.logout();
+      await expectLater(
+        repo.login(email: 'admin3@foodlink.demo', password: 'AdminPass1'),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.message,
+            'message',
+            contains('couldn\'t find your account profile'),
           ),
         ),
       );

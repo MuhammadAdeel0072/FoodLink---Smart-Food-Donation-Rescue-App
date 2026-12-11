@@ -78,6 +78,17 @@ extension NgoVerificationStatusLabel on NgoVerificationStatus {
 /// through [AuthRepository.updateUser]. Only NGO pickup requests are
 /// gated on it (see `ngoRequestBlockedReason`); it is separate from
 /// NGO verification and never implies it.
+///
+/// Phase 4: the persisted profile lives in Firestore
+/// (`users/{uid}` + `ngoProfiles/{uid}`, see [ProfileRepository]).
+/// [fromFirestore] is the strict parser for those documents: the
+/// trusted fields (role, account status, NGO verification status)
+/// must be known values or parsing throws — an unknown role is never
+/// silently defaulted to Donor. [toMap]/[fromMap] are the separate
+/// local map format (used by tests and the in-memory fake); [toMap]
+/// is NOT a Firestore write map — it contains trusted fields, and
+/// only [ProfileRepository]'s explicit field maps may be written to
+/// Firestore from the client.
 class UserModel {
   const UserModel({
     required this.id,
@@ -252,6 +263,98 @@ class UserModel {
       serviceArea: map['serviceArea'] as String? ?? '',
       isSampleAccount: map['isSampleAccount'] as bool? ?? false,
       emailVerified: map['emailVerified'] as bool? ?? false,
+    );
+  }
+
+  /// Strict parser for the Firestore profile documents (Phase 4,
+  /// DEC-10): `userDoc` is the `users/{uid}` document, `ngoDoc` the
+  /// `ngoProfiles/{uid}` document when one exists.
+  ///
+  /// Trusted fields are validated, never defaulted: [role] must be
+  /// exactly `Donor`, `NGO` or `Admin`; `accountStatus` exactly
+  /// `active` or `suspended`; an NGO's `verificationStatus` (when
+  /// present) one of the five known states. Anything else — a
+  /// missing, mistyped or unknown value — throws [FormatException],
+  /// and the caller ([ProfileRepository]) turns that into "no
+  /// resolvable profile", so the sign-in fails closed instead of
+  /// routing an account with an unknown role to a dashboard.
+  ///
+  /// Client-owned fields are lenient (absent means empty / the
+  /// default): only the trusted fields decide whether the document
+  /// is usable. [emailVerified] is NOT read from the document — the
+  /// Firebase Auth user is authoritative for it (Phase 3), so the
+  /// caller passes it in. Demo flags are always false for a
+  /// Firestore-backed account: sample accounts never live in
+  /// Firestore (DEC-18).
+  factory UserModel.fromFirestore(
+    Map<String, dynamic> userDoc, {
+    required String uid,
+    required bool emailVerified,
+    Map<String, dynamic>? ngoDoc,
+  }) {
+    final role = userDoc['role'];
+    if (role is! String ||
+        (role != 'Donor' && role != 'NGO' && role != 'Admin')) {
+      throw FormatException(
+        'Unknown or missing role in users/$uid document.',
+      );
+    }
+    final status = switch (userDoc['accountStatus']) {
+      'active' => AccountStatus.active,
+      'suspended' => AccountStatus.suspended,
+      _ => throw FormatException(
+        'Unknown accountStatus in users/$uid document.',
+      ),
+    };
+    var verificationStatus = NgoVerificationStatus.notSubmitted;
+    var ngoDescription = '';
+    var workingArea = '';
+    var communitiesServed = '';
+    var contactPerson = '';
+    var officialEmail = '';
+    var organizationAddress = '';
+    var serviceArea = '';
+    if (role == 'NGO' && ngoDoc != null) {
+      final verificationRaw = ngoDoc['verificationStatus'];
+      if (verificationRaw != null) {
+        verificationStatus = switch (verificationRaw) {
+          'notSubmitted' => NgoVerificationStatus.notSubmitted,
+          'pending' => NgoVerificationStatus.pending,
+          'verified' => NgoVerificationStatus.verified,
+          'rejected' => NgoVerificationStatus.rejected,
+          'suspended' => NgoVerificationStatus.suspended,
+          _ => throw FormatException(
+            'Unknown verificationStatus in ngoProfiles/$uid document.',
+          ),
+        };
+      }
+      ngoDescription = ngoDoc['description'] as String? ?? '';
+      workingArea = ngoDoc['workingArea'] as String? ?? '';
+      communitiesServed = ngoDoc['communitiesServed'] as String? ?? '';
+      contactPerson = ngoDoc['contactPerson'] as String? ?? '';
+      officialEmail = ngoDoc['officialEmail'] as String? ?? '';
+      organizationAddress = ngoDoc['address'] as String? ?? '';
+      serviceArea = ngoDoc['serviceArea'] as String? ?? '';
+    }
+    return UserModel(
+      id: uid,
+      name: userDoc['displayName'] as String? ?? '',
+      email: userDoc['email'] as String? ?? '',
+      phone: userDoc['phone'] as String? ?? '',
+      role: role,
+      donorType: userDoc['donorType'] as String? ?? 'Household',
+      ngoDescription: ngoDescription,
+      workingArea: workingArea,
+      communitiesServed: communitiesServed,
+      status: status,
+      verificationStatus: verificationStatus,
+      verificationIsDemo: false,
+      contactPerson: contactPerson,
+      officialEmail: officialEmail,
+      organizationAddress: organizationAddress,
+      serviceArea: serviceArea,
+      isSampleAccount: false,
+      emailVerified: emailVerified,
     );
   }
 }
