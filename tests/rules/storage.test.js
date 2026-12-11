@@ -2,6 +2,25 @@
 // read model mirroring Firestore, list split, delete cleanup.
 // Requires BOTH firestore and storage emulators: storage.rules
 // cross-reads Firestore (users, ngoProfiles, donations, locks).
+//
+// EMULATOR LIMITATION (firebase-tools issue #5251): the Storage
+// emulator's cross-service firestore.get() throws an
+// EvaluationException when the target document contains a null
+// field, so every storage rule path that reads the donation
+// document denied unconditionally while seeded donations carried
+// the production shape's null fields (preparedOrPackedAt,
+// expiredAt, moderationReason, statusBeforeReview,
+// lastWorkflowRequestId). Production donation documents DO
+// contain those nulls; whether production Storage rules are
+// affected is an owner-verification item (see storage.rules
+// header). Until that is settled, this suite seeds donations
+// WITHOUT null-valued keys so it verifies the authorization
+// logic modulo the emulator bug. This deliberately diverges
+// from the production document shape in exactly those fields;
+// storage.rules reads only donorUid, status and imageRefs from
+// the donation, none of which is ever null. Revert to plain
+// donationDoc seeding once the emulator handles nulls or
+// production is proven safe.
 
 import { describe, it, before, after, beforeEach } from 'node:test';
 import { assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
@@ -14,7 +33,7 @@ import {
 } from 'firebase/storage';
 import {
   cleanupEnv,
-  donationDoc,
+  donationDoc as donationDocWithNulls,
   initEnv,
   lockDoc,
   reset,
@@ -22,6 +41,15 @@ import {
   seedDoc,
   storage,
 } from './helpers.js';
+
+// See the emulator-limitation note at the top of this file:
+// seeded donations omit null-valued keys for this suite only.
+function donationDoc(overrides = {}) {
+  return Object.fromEntries(
+    Object.entries(donationDocWithNulls(overrides))
+      .filter(([, v]) => v !== null),
+  );
+}
 
 before(initEnv);
 after(cleanupEnv);
@@ -48,6 +76,10 @@ async function seedObject(path = IMG, contentType = 'image/jpeg') {
 beforeEach(async () => {
   await reset();
   await resetStorage();
+  // Overwrite the base seed's don1 (production shape, with null
+  // fields) with the null-free shape this suite uses; see the
+  // emulator-limitation note at the top of this file.
+  await seedDoc('donations/don1', donationDoc());
 });
 
 describe('storage upload validation', () => {

@@ -377,6 +377,15 @@ async function seedBase(d) {
 
 // Clear Firestore, reseed trusted base data, then run the test's
 // own seeding callback (rules-disabled handle) if given.
+//
+// ISOLATION: all three test files share one emulator project and
+// reset state in beforeEach. They MUST run sequentially
+// (package.json: node --test --test-concurrency=1). Parallel file
+// processes clear/reseed under each other, which produced
+// Transaction lock timeouts in clearFirestore and cross-file
+// interference (e.g. a storage test's seeded donation status
+// being reset to the base seed mid-test, making denied uploads
+// unexpectedly succeed).
 export async function reset(seedFn) {
   await testEnv.clearFirestore();
   await seed(async (d) => {

@@ -28,6 +28,17 @@
 // Deploy (owner only, after review):
 //   firebase deploy --only storage
 // Never edit in the console without copying back here.
+//
+// PRODUCTION LIMIT (owner decision pending): Storage rules may
+// read at most 2 unique Firestore documents per evaluation. The
+// owner/admin paths read users + donations (2, OK), but the
+// verified-NGO read path reads users + ngoProfiles + donations
+// (3), plus activePickupRequests on the closed-listing lock path
+// (4). That path is expected to fail in production until the
+// owner chooses a fix (e.g. mirroring role/verification into
+// custom claims so the NGO read needs only donations + lock).
+// The emulator does not enforce this limit, so emulator passes
+// do not prove the NGO read path in production.
 
 rules_version = '2';
 
@@ -48,12 +59,12 @@ service firebase.storage {
         /databases/(default)/documents/donations/$(id)).data;
     }
     function hasActiveRole(role) {
-      return isSignedIn()
+      let u = isSignedIn()
         && firestore.exists(
              /databases/(default)/documents/users/$(request.auth.uid))
-        && userData(request.auth.uid).get('role', '') == role
-        && userData(request.auth.uid).get('accountStatus', '')
-             == 'active';
+        ? userData(request.auth.uid) : {};
+      return u.get('role', '') == role
+        && u.get('accountStatus', '') == 'active';
     }
     // Mirrored custom claim (DEC-10) plus trusted document, so a
     // suspended/demoted admin loses access with a stale claim.
@@ -63,11 +74,12 @@ service firebase.storage {
         && hasActiveRole('Admin');
     }
     function isVerifiedNgo() {
-      return hasActiveRole('NGO')
+      let p = isSignedIn()
         && firestore.exists(
              /databases/(default)/documents/ngoProfiles/$(request.auth.uid))
-        && ngoProfileData(request.auth.uid)
-             .get('verificationStatus', '') == 'verified';
+        ? ngoProfileData(request.auth.uid) : {};
+      return hasActiveRole('NGO')
+        && p.get('verificationStatus', '') == 'verified';
     }
     function donationExists(donationId) {
       return firestore.exists(
@@ -79,26 +91,25 @@ service firebase.storage {
              ['available', 'partiallyReserved', 'partiallyCollected'];
     }
     function hasActiveDonationLock(donationId) {
-      return firestore.exists(
-          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
-        && firestore.get(
-          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
-             .data.get('status', '') == 'active'
-        && firestore.get(
-          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
-             .data.get('donationId', '') == donationId
-        && firestore.get(
-          /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
-             .data.get('ngoUid', '') == request.auth.uid;
+      let lock = isSignedIn()
+        && firestore.exists(
+             /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid))
+        ? firestore.get(
+            /databases/(default)/documents/activePickupRequests/$(donationId + '_' + request.auth.uid)).data
+        : {};
+      return lock.get('status', '') == 'active'
+        && lock.get('donationId', '') == donationId
+        && lock.get('ngoUid', '') == request.auth.uid;
     }
     // The object must be a referenced photo of the real donation
     // owned by the path donor (Phase 8 read binding).
     function isReferencedImage(donorUid, donationId, imageId) {
-      return donationExists(donationId)
-        && donationData(donationId).get('donorUid', '') == donorUid
+      let don = donationExists(donationId)
+        ? donationData(donationId) : {};
+      return don.get('donorUid', '') == donorUid
         && ('donations/' + donorUid + '/' + donationId
               + '/images/' + imageId)
-             in donationData(donationId).get('imageRefs', []);
+             in don.get('imageRefs', []);
     }
     // DEC-19: JPEG/PNG only, at most 5 MB, extension matching the
     // declared type, no custom metadata (download tokens etc.).
@@ -113,11 +124,14 @@ service firebase.storage {
                in request.resource.metadata)
         && request.resource.metadata.size() == 0;
     }
-    function isOwnDonation(donorUid, donationId) {
+    // Own donation in one of the given statuses, single read.
+    function isOwnDonationInStatus(donorUid, donationId, statuses) {
+      let don = donationExists(donationId)
+        ? donationData(donationId) : {};
       return hasActiveRole('Donor')
         && request.auth.uid == donorUid
-        && donationExists(donationId)
-        && donationData(donationId).get('donorUid', '') == donorUid;
+        && don.get('donorUid', '') == donorUid
+        && don.get('status', '') in statuses;
     }
 
     // Folder listing (owner/admin only; NGOs get exact refs).
@@ -143,14 +157,14 @@ service firebase.storage {
         || isAdmin();
       // Create/replace only while the listing is editable, so
       // moderation/dispute evidence cannot be overwritten.
-      allow create, update: if isOwnDonation(donorUid, donationId)
-        && donationData(donationId).get('status', '')
-             in ['draft', 'available']
+      allow create, update:
+        if isOwnDonationInStatus(donorUid, donationId,
+             ['draft', 'available'])
         && isValidDonationImage(imageId);
       // Delete for edit removal and cancel cleanup.
-      allow delete: if isOwnDonation(donorUid, donationId)
-        && donationData(donationId).get('status', '')
-             in ['draft', 'available', 'cancelled'];
+      allow delete:
+        if isOwnDonationInStatus(donorUid, donationId,
+             ['draft', 'available', 'cancelled']);
     }
 
     // Everything else (including NGO verification documents, whose
