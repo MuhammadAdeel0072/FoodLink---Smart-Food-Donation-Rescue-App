@@ -291,6 +291,7 @@ void main() {
   group('Reschedule (FR-47)', () {
     test('donor accepts the seeded NGO proposal', () {
       final s = testState();
+      asDonor(s);
       final proposal = req(s, 'req-3').rescheduleProposal!;
       expect(s.rescheduleProposalsForDonor.map((r) => r.id), ['req-3']);
       s.respondToReschedule('req-3', accept: true);
@@ -304,6 +305,7 @@ void main() {
 
     test('donor declines with a reason; the time stays', () {
       final s = testState();
+      asDonor(s);
       final before = req(s, 'req-3').confirmedPickupTime;
       s.respondToReschedule('req-3', accept: false, reason: 'Shop closes at 2');
       expect(req(s, 'req-3').confirmedPickupTime, before);
@@ -350,6 +352,7 @@ void main() {
 
     test('a proposal must be before the safe-use deadline', () async {
       final s = testState();
+      asDonor(s);
       s.respondToReschedule('req-3', accept: false);
       await asNgo(s, 'city');
       expect(
@@ -365,6 +368,7 @@ void main() {
   group('No-show (FR-46, §6.4)', () {
     test('only after the scheduled time, once, without closing the pickup', () {
       final s = testState();
+      asDonor(s);
       expect(s.canReportNoShow(req(s, 'req-3')), isFalse);
       expect(() => s.reportNoShow('req-3'), throwsStateError);
       // Move the scheduled time into the past.
@@ -403,6 +407,7 @@ void main() {
 
     test('pending requests lapse and everyone is told, once', () async {
       final s = testState();
+      asDonor(s);
       pastDeadline(s, 'don-1');
       expect(s.processExpiry(), 1);
       for (final id in ['req-1', 'req-2']) {
@@ -452,6 +457,7 @@ void main() {
   group('Privacy and verification (FR-16, FR-59, BR-15)', () {
     test('no notification ever carries pickup details', () {
       final s = testState();
+      asDonor(s);
       s.approveRequest('req-1');
       s.confirmPickup(
         'req-1',
@@ -499,6 +505,7 @@ void main() {
       tester,
     ) async {
       final s = testState();
+      asDonor(s);
       await pump(tester, DonationDetailsScreen(donationId: 'don-3', state: s));
       final accept = find.widgetWithText(FilledButton, 'Accept');
       await tester.ensureVisible(accept);
@@ -547,6 +554,7 @@ void main() {
       tester,
     ) async {
       final s = testState();
+      asDonor(s);
       s.respondToReschedule('req-3', accept: false);
       s.requestRepository.update(
         req(s, 'req-3').copyWith(

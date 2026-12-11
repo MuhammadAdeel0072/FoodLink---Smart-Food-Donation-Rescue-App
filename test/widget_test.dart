@@ -13,6 +13,7 @@ import 'package:foodlink/screens/welcome_screen.dart';
 void main() {
   testWidgets('welcome opens role selection', (tester) async {
     await tester.pumpWidget(const FoodLinkApp());
+    await tester.pumpAndSettle();
     expect(find.text('FoodLink'), findsOneWidget);
     await tester.tap(find.text('Get Started'));
     await tester.pumpAndSettle();
@@ -26,6 +27,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(const FoodLinkApp());
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Log In'));
     await tester.pumpAndSettle();
     expect(find.text('Welcome back'), findsOneWidget);
@@ -39,6 +41,7 @@ void main() {
       tester,
     ) async {
       await tester.pumpWidget(const FoodLinkApp());
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Get Started'));
       await tester.pumpAndSettle();
       await tester.tap(find.text(role));
@@ -92,9 +95,7 @@ void main() {
         findsOneWidget,
       );
       // All three dashboards ask for logout confirmation.
-      await tester.tap(
-        find.byTooltip(role == 'Donor' ? 'Back to welcome' : 'Log out'),
-      );
+      await tester.tap(find.byTooltip('Log out'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Log Out'));
       await tester.pumpAndSettle();

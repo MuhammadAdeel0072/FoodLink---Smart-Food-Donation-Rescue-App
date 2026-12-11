@@ -101,9 +101,7 @@ class DonorDashboardScreen extends StatelessWidget {
                       _open(context, DonorProfileScreen(state: state)),
                 ),
                 IconButton(
-                  // Tooltip kept as 'Back to welcome' so the existing
-                  // navigation test and the shared logout behaviour match.
-                  tooltip: 'Back to welcome',
+                  tooltip: 'Log out',
                   icon: const Icon(Icons.logout_rounded),
                   onPressed: () => confirmDonorLogout(context, state),
                 ),

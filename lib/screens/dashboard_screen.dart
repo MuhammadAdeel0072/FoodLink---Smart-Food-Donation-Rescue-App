@@ -1,17 +1,27 @@
 import 'package:flutter/material.dart';
 
+import '../state/donor_state.dart';
 import '../widgets/role_nav_shell.dart';
 
 /// Role dispatcher for dashboards (SRS FR-03).
 ///
 /// Each role opens its 5-tab [RoleNavShell]: the Donor, NGO and Admin
 /// tabs share the same shell, with the role's own screens on each tab.
-/// Unknown roles fall back to the Donor shell rather than showing a
-/// preview screen with no data behind it.
+/// The auth gate is the only production caller and only ever passes a
+/// role it established from the signed-in account.
+///
+/// An unknown role never renders a role shell: that would hand a
+/// dashboard to an account whose role was not established. It renders
+/// an explicit safe screen instead, with a sign-out that returns to
+/// Welcome through the gate.
 class DashboardScreen extends StatelessWidget {
-  const DashboardScreen({super.key, required this.role});
+  const DashboardScreen({super.key, required this.role, this.state});
 
   final String role;
+
+  /// Injected by the auth gate (and tests); defaults to
+  /// [DonorState.instance] for the sign-out on the safe screen.
+  final DonorState? state;
 
   @override
   Widget build(BuildContext context) {
@@ -24,8 +34,51 @@ class DashboardScreen extends StatelessWidget {
     if (role == 'Admin') {
       return const RoleNavShell(role: 'Admin');
     }
-    // Unknown role: fall back to the donor shell rather than
-    // showing a preview screen with no data behind it.
-    return const RoleNavShell(role: 'Donor');
+    return _UnknownRoleScreen(state: state);
+  }
+}
+
+/// Fail-closed screen for a role that cannot be established. No role
+/// shell, no workflow data — just the explanation and a way out.
+class _UnknownRoleScreen extends StatelessWidget {
+  const _UnknownRoleScreen({this.state});
+
+  final DonorState? state;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.account_circle_outlined, size: 48),
+              const SizedBox(height: 16),
+              const Text(
+                'We couldn\'t open your account.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Your account has no role we recognise. Please sign out '
+                'and sign in again.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: () async {
+                  final s = state ?? DonorState.instance;
+                  await s.auth.logout();
+                },
+                child: const Text('Sign out'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

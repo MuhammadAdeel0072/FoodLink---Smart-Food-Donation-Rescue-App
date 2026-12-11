@@ -90,9 +90,10 @@ class AdminDashboard extends StatelessWidget {
                     );
                     if (!confirmed) return;
                     if (!context.mounted) return;
+                    // The auth gate listens to auth-state changes and
+                    // returns to the welcome screen — no navigation
+                    // happens here.
                     await state.auth.logout();
-                    if (!context.mounted) return;
-                    Navigator.popUntil(context, (route) => route.isFirst);
                   },
                 ),
                 const SizedBox(width: 6),

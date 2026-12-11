@@ -80,6 +80,7 @@ void main() {
       tester,
     ) async {
       await tester.pumpWidget(const FoodLinkApp());
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Explore as guest'));
       await tester.pumpAndSettle();
       expect(find.text('Welcome to FoodLink'), findsOneWidget);

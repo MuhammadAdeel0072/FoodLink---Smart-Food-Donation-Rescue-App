@@ -4,7 +4,6 @@ import '../core/strings/account_strings.dart';
 import '../core/theme/donor_theme.dart';
 import '../state/donor_state.dart';
 import '../widgets/donor/donor_components.dart';
-import 'dashboard_screen.dart';
 
 /// The separate, clearly labelled Demo preview (Phase C, DEC-18
 /// interim). It opens one of the seeded sample accounts so each role can
@@ -21,16 +20,15 @@ class DemoPreviewScreen extends StatelessWidget {
   Future<void> _open(BuildContext context, String role) async {
     final s = state ?? DonorState.instance;
     try {
-      final user = await s.startDemoPreview(role);
-      if (!context.mounted) return;
-      Navigator.pushAndRemoveUntil(
-        context,
-        MaterialPageRoute(builder: (_) => DashboardScreen(role: user.role)),
-        (route) => route.isFirst,
-      );
+      await s.startDemoPreview(role);
+      // The auth gate listens to authStateChanges and routes to the
+      // dashboard; navigating here would stack a second dashboard
+      // above the gate's.
     } on StateError catch (e) {
+      if (!context.mounted) return;
       showDonorSnack(context, e.message, error: true);
     } on ArgumentError catch (e) {
+      if (!context.mounted) return;
       showDonorSnack(context, '${e.message}', error: true);
     }
   }

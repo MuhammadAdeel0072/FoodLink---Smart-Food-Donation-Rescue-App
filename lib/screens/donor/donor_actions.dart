@@ -16,7 +16,9 @@ import 'pickup_coordination_screen.dart';
 /// business rules; these helpers only add the confirmation dialogs and
 /// the success / error feedback so all screens behave identically.
 
-/// Asks for confirmation, signs out and returns to the welcome screen.
+/// Asks for confirmation and signs out. The auth gate listens to
+/// auth-state changes and returns to the welcome screen — no navigation
+/// happens here.
 Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
   final confirmed = await showDonorConfirmDialog(
     context,
@@ -28,8 +30,6 @@ Future<void> confirmDonorLogout(BuildContext context, DonorState state) async {
   );
   if (!confirmed || !context.mounted) return;
   await state.auth.logout();
-  if (!context.mounted) return;
-  Navigator.popUntil(context, (route) => route.isFirst);
 }
 
 /// Opens the create-donation form and confirms success.

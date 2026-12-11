@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'screens/welcome_screen.dart';
+import 'screens/auth_gate_screen.dart';
 import 'state/donor_state.dart';
 
 /// Root widget. Expiry (SRS FR-48, BR-14, decision DEC-04) is evaluated
@@ -77,7 +77,11 @@ class _FoodLinkAppState extends State<FoodLinkApp> with WidgetsBindingObserver {
           ),
         ),
       ),
-      home: const WelcomeScreen(),
+      // The auth gate (Phase 2) owns the top level: it shows a loading
+      // state until the session resolves, Welcome when signed out, and
+      // the role dashboard when signed in. Nothing else decides which
+      // top-level screen shows.
+      home: AuthGateScreen(state: _state),
     );
   }
 }

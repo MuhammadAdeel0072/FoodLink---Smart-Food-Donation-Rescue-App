@@ -53,8 +53,10 @@ void main() {
 
     test('invalid credentials fail with one generic message', () async {
       final state = testState();
-      // The seeded state starts signed in as the sample donor (preserved
-      // Phase 1 startup behaviour); a failed login must not change that.
+      // Phase 2: the state starts signed out (no auto-sign-in); sign the
+      // sample donor in explicitly first, so a failed login must not
+      // change that session.
+      state.auth.loginAsSampleDonor();
       final signedInBefore = state.currentDonor;
       expect(signedInBefore, isNotNull);
       // Wrong password for a real account…
@@ -172,16 +174,29 @@ void main() {
       final state = testState();
       final seen = <UserModel?>[];
       final sub = state.auth.authStateChanges.listen(seen.add);
+      // Let the async* stream run its first yield (the current session,
+      // null while signed out) before signing in: the yield reads the
+      // session when the generator starts, so a sign-in issued in the
+      // same synchronous block would otherwise become the "initial"
+      // emission.
+      await Future<void>.delayed(Duration.zero);
       await state.auth.login(
         email: 'adeel@foodlink.demo',
         password: 'demo1234',
       );
       await state.auth.logout();
-      // Let the broadcast stream deliver.
+      // Let the broadcast stream deliver. Each hop (repository
+      // controller -> yield* -> listener) takes its own event turn, so
+      // one zero delay is not enough for the sign-out null to arrive.
+      await Future<void>.delayed(Duration.zero);
       await Future<void>.delayed(Duration.zero);
       await sub.cancel();
-      expect(seen, hasLength(2));
-      expect(seen.first?.email, 'adeel@foodlink.demo');
+      // The stream emits the current session on subscribe (Firebase
+      // parity): null while signed out, then the user on sign-in, then
+      // null again on sign-out.
+      expect(seen, hasLength(3));
+      expect(seen.first, isNull);
+      expect(seen[1]?.email, 'adeel@foodlink.demo');
       expect(seen.last, isNull);
     });
 

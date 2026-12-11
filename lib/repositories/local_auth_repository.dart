@@ -57,7 +57,15 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   List<UserModel> get users => List<UserModel>.unmodifiable(_users);
 
   @override
-  Stream<UserModel?> get authStateChanges => _controller.stream;
+  Stream<UserModel?> get authStateChanges async* {
+    // Mirror Firebase Auth: the stream emits the current session
+    // immediately on listen, then every change. The auth gate (Phase 2)
+    // resolves its loading state on the first event, so a listener must
+    // never wait indefinitely for an event that only a later change
+    // produces.
+    yield _currentUser;
+    yield* _controller.stream;
+  }
 
   int _idSeq = 0;
 

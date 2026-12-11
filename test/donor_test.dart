@@ -96,6 +96,7 @@ void main() {
   group('Donation creation and validation (FR-10, BR-01)', () {
     test('creating a donation adds it and updates history', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       final before = state.totalDonations;
       final now = DateTime.now();
       final donation = state.createDonation(
@@ -123,6 +124,7 @@ void main() {
 
     test('creation rejects zero quantity, past deadline and bad window', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       final now = DateTime.now();
       expect(
         () => state.createDonation(
@@ -178,6 +180,7 @@ void main() {
   group('Edit and cancel with status restrictions (FR-15)', () {
     test('an available donation can be edited', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       // don-2 (Fresh Bread). don-1 is also Available since DEC-12 (pending
       // requests hold nothing), so the listing is named explicitly.
       final donation = state.myDonations.firstWhere((d) => d.id == 'don-2');
@@ -200,6 +203,7 @@ void main() {
 
     test('a reserved donation cannot be edited or cancelled', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       final donation = state.myDonations.firstWhere(
         (d) => d.status == DonationStatus.reserved,
       );
@@ -229,6 +233,7 @@ void main() {
 
     test('cancelling an available donation cancels its pending requests', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       final donation = state.myDonations.firstWhere((d) => d.id == 'don-1');
       // BR-09: pending requests hold no quantity, so it stays Available.
       expect(donation.status, DonationStatus.available);
@@ -253,6 +258,7 @@ void main() {
   group('Pickup request approval and rejection (FR-16, FR-17, FR-37)', () {
     test('approving a pending request reserves the donation', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       state.approveRequest('req-1');
       final request = state.requestRepository.getById('req-1')!;
       expect(request.status, PickupRequestStatus.approved);
@@ -262,6 +268,7 @@ void main() {
 
     test('duplicate approval is prevented (FR-37, BR-07)', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       state.approveRequest('req-1');
       // don-1 now has an active approved request, so approving the
       // second pending request for the same donation must fail.
@@ -274,6 +281,7 @@ void main() {
       'rejecting all pending requests returns the donation to Available',
       () {
         final state = freshState();
+        state.auth.loginAsSampleDonor();
         state.rejectRequest('req-1');
         var donation = state.donationRepository.getById('don-1')!;
         expect(donation.status, DonationStatus.available);
@@ -333,6 +341,7 @@ void main() {
 
     test('seeded dashboard counts match the sample data', () {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       expect(state.totalDonations, 5);
       // don-1 and don-2: pending requests hold no quantity (BR-09, DEC-12).
       expect(state.availableCount, 2);
@@ -346,6 +355,7 @@ void main() {
       tester,
     ) async {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       await tester.pumpWidget(
         MaterialApp(home: DonorDashboardScreen(state: state)),
       );
@@ -385,6 +395,7 @@ void main() {
       tester,
     ) async {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       await tester.pumpWidget(
         MaterialApp(home: PickupRequestsScreen(state: state)),
       );
@@ -401,6 +412,7 @@ void main() {
 
     testWidgets('my donations screen lists seeded donations', (tester) async {
       final state = freshState();
+      state.auth.loginAsSampleDonor();
       await tester.pumpWidget(
         MaterialApp(home: MyDonationsScreen(state: state)),
       );

@@ -312,7 +312,14 @@ class DonorState extends ChangeNotifier {
 
   void _seedSampleData() {
     final now = DateTime.now();
-    final donor = auth.loginAsSampleDonor();
+    // The seeded donations belong to the sample donor, but seeding
+    // never signs anyone in (Phase 2): the auth gate starts signed out
+    // and only a real sign-in, registration or demo preview opens a
+    // session. The sample donor record is looked up, not signed in to.
+    final donor = auth.getUserById('donor-1');
+    if (donor == null) {
+      throw StateError('The seeded sample donor is missing.');
+    }
 
     DateTime day(int daysFromNow, int hour, [int minute = 0]) {
       final base = now.add(Duration(days: daysFromNow));

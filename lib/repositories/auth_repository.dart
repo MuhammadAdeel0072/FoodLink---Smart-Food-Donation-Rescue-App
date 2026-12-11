@@ -78,7 +78,9 @@ abstract class AuthRepository {
 
   /// Emits the signed-in user whenever the session changes (sign-in,
   /// registration, sign-out, demo preview). The auth gate (Phase 2)
-  /// listens to this; nothing listens to it yet in Phase 1.
+  /// listens to this. The stream emits the current session immediately
+  /// on listen, then every change — matching Firebase Auth's own
+  /// `authStateChanges` behaviour.
   Stream<UserModel?> get authStateChanges;
 
   /// Creates a Donor or NGO account and signs it in. Public registration

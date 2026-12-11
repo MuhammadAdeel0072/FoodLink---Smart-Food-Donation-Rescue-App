@@ -131,6 +131,7 @@ void main() {
       tester,
     ) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       await pump(tester, DonorDashboardScreen(state: state));
       expect(find.text('2 requests need your decision'), findsOneWidget);
       await tester.tap(find.text('2 requests need your decision'));
@@ -145,6 +146,7 @@ void main() {
       tester,
     ) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       await pump(
         tester,
         MyDonationsScreen(state: state, initialFilter: 'Available'),
@@ -187,6 +189,7 @@ void main() {
 
     testWidgets('edit donation saves through DonorState', (tester) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       await pump(
         tester,
         MyDonationsScreen(state: state, initialFilter: 'Available'),
@@ -219,6 +222,7 @@ void main() {
 
     testWidgets('reject in the inbox asks first, then rejects', (tester) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       await pump(
         tester,
         PickupRequestsScreen(state: state, initialFilter: 'Pending'),
@@ -239,6 +243,7 @@ void main() {
       tester,
     ) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       state.approveRequest('req-1');
       await pump(
         tester,
@@ -256,6 +261,7 @@ void main() {
 
     testWidgets('request details approves after confirmation', (tester) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       await pump(
         tester,
         RequestDetailsScreen(requestId: 'req-1', state: state),
@@ -317,6 +323,7 @@ void main() {
 
     testWidgets('profile log out asks first and signs out', (tester) async {
       final state = DonorState();
+      state.auth.loginAsSampleDonor();
       await pump(tester, DonorProfileScreen(state: state));
       await tester.scrollUntilVisible(
         find.text('Log out'),

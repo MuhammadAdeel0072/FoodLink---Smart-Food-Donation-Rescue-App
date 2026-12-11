@@ -3,11 +3,9 @@ import 'package:flutter/material.dart';
 import '../core/strings/account_strings.dart';
 import '../core/theme/donor_theme.dart';
 import '../core/utils/validators.dart';
-import '../models/user_model.dart';
 import '../models/user_role.dart';
 import '../repositories/auth_repository.dart';
 import '../state/donor_state.dart';
-import 'dashboard_screen.dart';
 import 'role_selection_screen.dart';
 
 /// Authentication screen (shared entry point, SRS FR-01 / FR-02).
@@ -101,14 +99,6 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
-  void _goToDashboard(String role) {
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (_) => DashboardScreen(role: role)),
-      (route) => route.isFirst,
-    );
-  }
-
   void _showError(String message) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
@@ -127,6 +117,11 @@ class _AuthScreenState extends State<AuthScreen> {
       ? Validators.ngoMinPassword
       : Validators.donorMinPassword;
 
+  /// On success the auth gate routes to the dashboard: the sign-in (or
+  /// registration) fires `authStateChanges`, the gate resolves the role
+  /// and shows the dashboard. This screen never pushes a dashboard
+  /// itself — pushing one would stack a second dashboard above the
+  /// gate's and leave Welcome underneath it (the old back-button leak).
   Future<void> _submit() async {
     FocusScope.of(context).unfocus();
     if (_submitting) return;
@@ -146,9 +141,8 @@ class _AuthScreenState extends State<AuthScreen> {
       return;
     }
     try {
-      final UserModel user;
       if (widget.isSignup) {
-        user = await _state.auth.register(
+        await _state.auth.register(
           name: _nameController.text,
           email: _emailController.text,
           phone: _phoneController.text,
@@ -157,13 +151,12 @@ class _AuthScreenState extends State<AuthScreen> {
           donorType: _donorType,
         );
       } else {
-        user = await _state.auth.login(
+        await _state.auth.login(
           email: _emailController.text,
           password: _passwordController.text,
         );
       }
       if (!mounted) return;
-      _goToDashboard(user.role);
     } on AccountFieldError catch (e) {
       // Shown beside the field; every entered value is kept.
       if (!mounted) return;

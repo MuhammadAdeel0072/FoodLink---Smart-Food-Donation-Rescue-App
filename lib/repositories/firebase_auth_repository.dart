@@ -51,12 +51,21 @@ class FirebaseAuthRepository implements AuthRepository {
 
   UserModel? _currentUser;
 
+  /// Local session changes (sign-in, registration, demo sign-in,
+  /// sign-out, profile updates). The auth gate must see these even
+  /// though they never touch Firebase — a demo-preview sign-in, for
+  /// example, is local-only and the Firebase session stream stays
+  /// silent for it.
+  final StreamController<UserModel?> _localChanges =
+      StreamController<UserModel?>.broadcast();
+
   FirebaseAuth get _auth => _authOverride ?? FirebaseAuth.instance;
 
   void _setCurrentUser(UserModel? user) {
     // The session cache is the app's source of truth; the stream in
     // [authStateChanges] follows the Firebase session itself.
     _currentUser = user;
+    _localChanges.add(user);
   }
 
   @override
@@ -67,11 +76,54 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   Stream<UserModel?> get authStateChanges {
-    // No Firebase app in this process (for example widget tests that
-    // pump the app without main()): there is no Firebase session to
-    // follow, so the stream carries only the cached session state.
-    if (Firebase.apps.isEmpty) return Stream<UserModel?>.value(_currentUser);
-    return _auth.authStateChanges().map(_fromFirebaseUser);
+    // The auth gate (Phase 2) resolves its loading state on the first
+    // event and must see every session change, so this stream merges
+    // two sources and drops consecutive duplicates (a password
+    // sign-in emits the same profile instance on both legs):
+    //
+    // * the Firebase session stream — the only signal for a restored
+    //   session after a cold start, and for sign-outs that happen
+    //   outside the app;
+    // * local cache changes — the only signal for demo-preview and
+    //   other local-only sign-ins, which never touch Firebase.
+    //
+    // With no Firebase app in this process (widget tests that pump the
+    // app without main()), there is no Firebase session to follow, so
+    // the stream emits the cached session first and then local changes
+    // only.
+    if (Firebase.apps.isEmpty) {
+      return _mergeStreams(
+        Stream<UserModel?>.value(_currentUser),
+        _localChanges.stream,
+      ).distinct();
+    }
+    return _mergeStreams(
+      _auth.authStateChanges().map(_fromFirebaseUser),
+      _localChanges.stream,
+    ).distinct();
+  }
+
+  /// Merges two streams into one, forwarding every event from either.
+  /// The merged stream is single-subscription; cancelling it cancels
+  /// both source subscriptions.
+  static Stream<T> _mergeStreams<T>(Stream<T> first, Stream<T> second) {
+    late final StreamController<T> controller;
+    StreamSubscription<T>? subFirst;
+    StreamSubscription<T>? subSecond;
+    controller = StreamController<T>(
+      onListen: () {
+        subFirst = first.listen(controller.add, onError: controller.addError);
+        subSecond = second.listen(
+          controller.add,
+          onError: controller.addError,
+        );
+      },
+      onCancel: () async {
+        await subFirst?.cancel();
+        await subSecond?.cancel();
+      },
+    );
+    return controller.stream;
   }
 
   /// Maps a Firebase user to the app's [UserModel]. A profile created in
