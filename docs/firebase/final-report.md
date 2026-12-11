@@ -163,7 +163,7 @@ with firebase-admin 14.6.0's Node ≥22 requirement; fix under
 DEC-09 before deployment.**
 
 Rules tests (`tests/rules/package.json`, no lockfile tracked):
-dev `@firebase/rules-unit-testing ^3.0.4`, `firebase ^11.0.0`,
+dev `@firebase/rules-unit-testing ^4.0.1`, `firebase ^11.0.0`,
 Node ≥20. Windows-install only.
 
 ## 6. Firestore collection structure

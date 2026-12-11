@@ -1118,7 +1118,7 @@ service cloud.firestore {
                     && donationAfterData(resource.data.get('donationId', ''))
                          .get('allocatedQuantity', -1)
                          == donationData(resource.data.get('donationId', ''))
-                              .get('totalQuantity', 0)))
+                              .get('totalQuantity', 0))
             && donationAfterData(resource.data.get('donationId', ''))
                  .get('reservedQuantity', -1)
                  == donationData(resource.data.get('donationId', ''))
@@ -1215,8 +1215,11 @@ service cloud.firestore {
                  'rescheduleProposal', 'updatedAt'])
             && isEligibleNgoUid(resource.data.get('ngoUid', ''))
             && donationData(resource.data.get('donationId', ''))
-                 .get('status', '')
-                 not in ['cancelled', 'expired', 'underReview']
+                 .get('status', '') != 'cancelled'
+&& donationData(resource.data.get('donationId', ''))
+     .get('status', '') != 'expired'
+&& donationData(resource.data.get('donationId', ''))
+     .get('status', '') != 'underReview'
             && (request.resource.data.get('confirmedPickupTime', null)
                   == resource.data.get('confirmedPickupTime', null)
                 || validPickupInstant(
@@ -1340,9 +1343,9 @@ service cloud.firestore {
                  'collectedAt', 'handover', 'rescheduleProposal',
                  'updatedAt'])
             && request.resource.data.get('rescheduleProposal', null) == null
-            && donationData(resource.data.get('donationId', ''))
-                 .get('status', '')
-                 not in ['cancelled', 'expired', 'underReview', 'draft']
+            && !(donationData(resource.data.get('donationId', ''))
+       .get('status', '')
+       in ['cancelled', 'expired', 'underReview', 'draft'])
             && donationData(resource.data.get('donationId', ''))
                  .get('safeUseDeadline', request.time) >= request.time
             && request.resource.data.get('collectedQuantity', -1)
@@ -1633,9 +1636,9 @@ service cloud.firestore {
             && newStatus() == 'released'
             && requestAfterData(requestId).get('status', '')
                  in ['cancelled', 'expired']
-            && requestData(requestId).get('status', '')
-                 not in ['cancelled', 'expired', 'delivered',
-                         'rejected']
+            && !(requestData(requestId).get('status', '')
+       in ['cancelled', 'expired', 'delivered',
+           'rejected'])
             && request.resource.data.get('collectedQuantity', -1)
                  == resource.data.get('collectedQuantity', -2))
           // Refuse at handover.

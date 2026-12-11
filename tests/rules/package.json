@@ -1,1 +1,17 @@
-{"description":"Firebase Emulator Suite security-rules tests for FoodLink firestore.rules and storage.rules (Phase 8). Emulator only: never point these at a real project.","devDependencies":{"@firebase/rules-unit-testing":"^3.0.4","firebase":"^11.0.0"},"engines":{"node":">=20"},"name":"foodlink-rules-tests","private":true,"scripts":{"test":"node --test"},"type":"module","version":"1.0.0"}
+{
+  "description": "Firebase Emulator Suite security-rules tests for FoodLink firestore.rules and storage.rules (Phase 8). Emulator only: never point these at a real project.",
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "foodlink-rules-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
+  "type": "module",
+  "version": "1.0.0"
+}
