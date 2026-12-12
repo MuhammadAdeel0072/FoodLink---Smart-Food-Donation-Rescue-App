@@ -397,9 +397,10 @@ void main() {
       loginAsSampleAdmin(state);
       await tester.pumpWidget(MaterialApp(home: AdminDashboard(state: state)));
       await tester.pumpAndSettle();
-      expect(find.text('Administrator Dashboard'), findsOneWidget);
-      // The 16-stat dashboard (Admin module): '6' is both total users
-      // and active accounts, '1' is shared by several counts, and
+      expect(find.text('FoodLink Admin'), findsOneWidget);
+      // The capped 16-stat dashboard (four tiles per section; the
+      // rest live behind the management filters): '6' is total users,
+      // '1' is shared by several counts, and
       // 'Pending' is both a stat label and a request chip, so these
       // are findsWidgets now; the old 4-card assertions no longer apply.
       expect(find.text('Users'), findsOneWidget);
@@ -434,7 +435,7 @@ void main() {
       );
       expect(find.text('Collected'), findsOneWidget);
       expect(find.text('1'), findsWidgets);
-      expect(find.text('Removed'), findsOneWidget);
+      expect(find.text('Completed'), findsWidgets);
       // The old hardcoded values must not appear as summary values.
       expect(find.text('12'), findsNothing);
       expect(find.text('8'), findsNothing);

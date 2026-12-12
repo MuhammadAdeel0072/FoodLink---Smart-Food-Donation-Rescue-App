@@ -86,7 +86,7 @@ void main() {
               ? 'Donor Dashboard'
               : role == 'NGO'
               ? 'FoodLink NGO'
-              : 'FoodLink - Admin',
+              : 'FoodLink Admin',
         ),
         findsOneWidget,
       );

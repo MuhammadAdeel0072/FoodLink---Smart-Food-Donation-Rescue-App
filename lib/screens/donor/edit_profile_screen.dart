@@ -7,6 +7,7 @@ import '../../repositories/auth_repository.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';
+import '../../widgets/donor_type_selector.dart';
 
 /// Edit donor profile (SRS FR-06). Only the name, phone and donor type
 /// can change; the sign-in email and account type are shown read-only
@@ -26,7 +27,16 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _nameController;
   late final TextEditingController _phoneController;
-  late String _donorType;
+
+  /// Selected configured category, or null for "Other" (free text).
+  /// An existing custom/inactive value starts as Other with the
+  /// stored text — preserved, never coerced to a default (Phase 3).
+  String? _donorType;
+  bool _donorTypeTouched = false;
+  final TextEditingController _otherTypeController = TextEditingController();
+
+  String get _effectiveDonorType =>
+      _donorType ?? _otherTypeController.text.trim();
   late final String _initialName;
   late final String _initialPhone;
   late final String _initialType;
@@ -42,25 +52,40 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final donor = _state.currentDonor;
     _initialName = donor?.name ?? '';
     _initialPhone = donor?.phone ?? '';
-    _initialType = AccountWorkflow.donorTypes.contains(donor?.donorType)
-        ? donor!.donorType
-        : AccountWorkflow.donorTypes.first;
-    _donorType = _initialType;
+    _initialType = donor?.donorType ?? '';
+    _applyInitialType(_state.donorTypeConfig.activeNames);
+    _state.loadDonorTypeConfig().then((config) {
+      if (!mounted || _donorTypeTouched) return;
+      setState(() => _applyInitialType(config.activeNames));
+    });
     _nameController = TextEditingController(text: _initialName);
     _phoneController = TextEditingController(text: _initialPhone);
+  }
+
+  /// Selects the stored type when it is an active category;
+  /// otherwise "Other" carrying the stored text verbatim.
+  void _applyInitialType(List<String> options) {
+    if (options.contains(_initialType)) {
+      _donorType = _initialType;
+      _otherTypeController.text = '';
+    } else {
+      _donorType = null;
+      _otherTypeController.text = _initialType;
+    }
   }
 
   @override
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
+    _otherTypeController.dispose();
     super.dispose();
   }
 
   bool get _dirty =>
       _nameController.text.trim() != _initialName ||
       _phoneController.text.trim() != _initialPhone ||
-      _donorType != _initialType;
+      _effectiveDonorType != _initialType;
 
   String? _serverErrorFor(AccountField field) =>
       _serverError?.field == field ? _serverError!.message : null;
@@ -77,7 +102,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       _state.updateDonorProfile(
         name: _nameController.text,
         phone: _phoneController.text,
-        donorType: _donorType,
+        donorType: _effectiveDonorType,
       );
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -208,21 +233,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                   ),
                   const SizedBox(height: DonorSpace.lg),
                   Text(
-                    'Donor type',
+                    AccountStrings.donorTypeLabel,
                     style: Theme.of(context).textTheme.labelLarge,
                   ),
                   const SizedBox(height: DonorSpace.sm),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final type in AccountWorkflow.donorTypes)
-                        ChoiceChip(
-                          label: Text(type),
-                          selected: type == _donorType,
-                          onSelected: (_) => setState(() => _donorType = type),
-                        ),
-                    ],
+                  DonorTypeSelector(
+                    options: _state.donorTypeConfig.activeNames,
+                    selected: _donorType,
+                    otherController: _otherTypeController,
+                    onSelected: (type) => setState(() {
+                      _donorType = type;
+                      _donorTypeTouched = true;
+                    }),
+                    onOtherChanged: () =>
+                        setState(() => _donorTypeTouched = true),
                   ),
                   const SizedBox(height: DonorSpace.xl),
                   // FR-04: protected fields are shown, never editable.

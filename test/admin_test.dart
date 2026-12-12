@@ -679,15 +679,15 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: AdminDashboard(state: state)));
       await tester.pumpAndSettle();
       // True AppBar title (lib/screens/admin_dashboard.dart).
-      expect(find.text('FoodLink - Admin'), findsOneWidget);
+      expect(find.text('FoodLink Admin'), findsOneWidget);
       expect(find.text('FoodLink Administrator'), findsOneWidget);
       expect(find.text('Total users'), findsOneWidget);
       expect(find.text('Donors'), findsOneWidget);
       expect(find.text('NGOs'), findsOneWidget);
       expect(find.text('Donations'), findsOneWidget);
       expect(find.text('Pickup Requests'), findsOneWidget);
-      // '6' is the value of TWO stat cards (Total users and Active
-      // accounts), so it must be findsWidgets, not findsOneWidget.
+      // '6' is the Total users value; other cards may share it, so
+      // findsWidgets rather than findsOneWidget.
       expect(find.text('6'), findsWidgets);
       expect(find.text('Sample users'), findsNothing);
       await tester.tap(find.text('Total users'));
@@ -700,7 +700,7 @@ void main() {
     testWidgets('every admin screen renders without error', (tester) async {
       final state = adminState();
       final screens = <({Widget screen, String title})>[
-        (screen: AdminDashboard(state: state), title: 'FoodLink - Admin'),
+        (screen: AdminDashboard(state: state), title: 'FoodLink Admin'),
         (screen: AdminUsersScreen(state: state), title: 'Manage Users'),
         (
           screen: AdminUserDetailsScreen(userId: 'donor-1', state: state),
@@ -756,7 +756,7 @@ void main() {
       final state = adminState();
       await tester.pumpWidget(MaterialApp(home: AdminDashboard(state: state)));
       await tester.pumpAndSettle();
-      expect(find.text('FoodLink - Admin'), findsOneWidget);
+      expect(find.text('FoodLink Admin'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

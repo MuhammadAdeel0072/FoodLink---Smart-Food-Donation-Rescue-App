@@ -11,6 +11,10 @@ include: package:flutter_lints/flutter.yaml
 
 analyzer:
   exclude:
+    # Archived pre-SRS code kept for reference only (gitignored, not part of
+    # the app, imports point at the old package structure). Excluding it
+    # keeps `flutter analyze` scoped to the current app and its tests.
+    - legacy/**
     - build/**
     - android/**
     - ios/**

@@ -104,6 +104,7 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                     child: TextField(
                       controller: _searchController,
                       decoration: const InputDecoration(
+                        labelText: 'Search requests',
                         hintText: 'Search by NGO or food name',
                         prefixIcon: Icon(Icons.search),
                       ),
@@ -118,7 +119,7 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                       isExpanded: true,
                       value: _requestStatusFilter,
                       decoration: const InputDecoration(
-                        labelText: 'Filter by request status',
+                        labelText: 'Request status',
                       ),
                       items:
                           <PickupRequestStatus?>[
@@ -146,7 +147,7 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                       isExpanded: true,
                       value: _donationStatusFilter,
                       decoration: const InputDecoration(
-                        labelText: 'Filter by donation status',
+                        labelText: 'Donation status',
                       ),
                       items: <DonationStatus?>[null, ...DonationStatus.values]
                           .map(
@@ -191,13 +192,6 @@ class _AdminRequestsScreenState extends State<AdminRequestsScreen> {
                                         title: 'No matching requests',
                                         message:
                                             'Try a different search or filter.',
-                                      ),
-                                    ),
-                                    const SizedBox(height: DonorSpace.sm),
-                                    Center(
-                                      child: TextButton(
-                                        onPressed: _clearFilters,
-                                        child: Text('Clear filters'),
                                       ),
                                     ),
                                   ],

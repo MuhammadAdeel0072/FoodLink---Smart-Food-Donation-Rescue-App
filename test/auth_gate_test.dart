@@ -59,7 +59,7 @@ void main() {
       final state = testState();
       loginAsSampleAdmin(state);
       await pumpGate(tester, state);
-      expect(find.text('FoodLink - Admin'), findsOneWidget);
+      expect(find.text('FoodLink Admin'), findsOneWidget);
       expect(find.text('Get Started'), findsNothing);
     });
 
@@ -81,8 +81,8 @@ void main() {
       expect(find.text('Donor Dashboard'), findsNothing);
     });
 
-    testWidgets('registration routes to the dashboard for the new '
-        'account', (tester) async {
+    testWidgets('registration routes to the verification gate, then '
+        'to the dashboard once verified', (tester) async {
       final state = testState();
       await pumpGate(tester, state);
       await state.auth.register(
@@ -93,8 +93,14 @@ void main() {
         role: UserRole.ngo,
       );
       await tester.pumpAndSettle();
-      expect(find.text('FoodLink NGO'), findsOneWidget);
+      // Unverified: the verification screen, never the dashboard.
+      expect(find.text('Verify your email address'), findsOneWidget);
+      expect(find.text('FoodLink NGO'), findsNothing);
       expect(find.text('Get Started'), findsNothing);
+      await verifyTestEmail(state, 'gate@foodlink.test');
+      await tester.pumpAndSettle();
+      expect(find.text('FoodLink NGO'), findsOneWidget);
+      expect(find.text('Verify your email address'), findsNothing);
     });
 
     testWidgets('an authenticated account with a missing role document '
@@ -134,7 +140,7 @@ void main() {
       // bouncing to Welcome.
       expect(find.text('Donor Dashboard'), findsNothing);
       expect(find.text('FoodLink NGO'), findsNothing);
-      expect(find.text('FoodLink - Admin'), findsNothing);
+      expect(find.text('FoodLink Admin'), findsNothing);
       expect(find.text('Welcome back'), findsNothing);
       expect(find.text('Get Started'), findsNothing);
       expect(find.text("We couldn't open your account."), findsOneWidget);
@@ -232,7 +238,7 @@ void main() {
       expect(find.text("We couldn't open your account."), findsOneWidget);
       expect(find.text('Donor Dashboard'), findsNothing);
       expect(find.text('FoodLink NGO'), findsNothing);
-      expect(find.text('FoodLink - Admin'), findsNothing);
+      expect(find.text('FoodLink Admin'), findsNothing);
       await tester.tap(find.text('Sign out'));
       await tester.pumpAndSettle();
       expect(state.auth.currentUser, isNull);

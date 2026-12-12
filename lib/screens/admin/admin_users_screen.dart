@@ -107,51 +107,70 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                   TextField(
                     controller: _searchController,
                     decoration: const InputDecoration(
+                      labelText: 'Search users',
                       prefixIcon: Icon(Icons.search),
                       hintText: 'Search by name or email',
                     ),
                     onChanged: (value) => setState(() => _searchQuery = value),
                   ),
                   const SizedBox(height: DonorSpace.md),
-                  DropdownButtonFormField<String>(
-                    value: _roleFilter,
-                    decoration: const InputDecoration(labelText: 'Role'),
-                    items: const [
-                      DropdownMenuItem<String>(value: null, child: Text('All')),
-                      DropdownMenuItem<String>(
-                        value: 'Donor',
-                        child: Text('Donor'),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: _roleFilter,
+                          isExpanded: true,
+                          decoration: const InputDecoration(labelText: 'Role'),
+                          items: const [
+                            DropdownMenuItem<String>(
+                              value: null,
+                              child: Text('All roles'),
+                            ),
+                            DropdownMenuItem<String>(
+                              value: 'Donor',
+                              child: Text('Donor'),
+                            ),
+                            DropdownMenuItem<String>(
+                              value: 'NGO',
+                              child: Text('NGO'),
+                            ),
+                            DropdownMenuItem<String>(
+                              value: 'Admin',
+                              child: Text('Admin'),
+                            ),
+                          ],
+                          onChanged: (value) =>
+                              setState(() => _roleFilter = value),
+                        ),
                       ),
-                      DropdownMenuItem<String>(
-                        value: 'NGO',
-                        child: Text('NGO'),
-                      ),
-                      DropdownMenuItem<String>(
-                        value: 'Admin',
-                        child: Text('Admin'),
+                      const SizedBox(width: DonorSpace.md),
+                      Expanded(
+                        child: DropdownButtonFormField<AccountStatus>(
+                          value: _statusFilter,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Status',
+                          ),
+                          items: const [
+                            DropdownMenuItem<AccountStatus>(
+                              value: null,
+                              child: Text('All statuses'),
+                            ),
+                            DropdownMenuItem<AccountStatus>(
+                              value: AccountStatus.active,
+                              child: Text('Active'),
+                            ),
+                            DropdownMenuItem<AccountStatus>(
+                              value: AccountStatus.suspended,
+                              child: Text('Suspended'),
+                            ),
+                          ],
+                          onChanged: (value) =>
+                              setState(() => _statusFilter = value),
+                        ),
                       ),
                     ],
-                    onChanged: (value) => setState(() => _roleFilter = value),
-                  ),
-                  const SizedBox(height: DonorSpace.md),
-                  DropdownButtonFormField<AccountStatus>(
-                    value: _statusFilter,
-                    decoration: const InputDecoration(labelText: 'Status'),
-                    items: const [
-                      DropdownMenuItem<AccountStatus>(
-                        value: null,
-                        child: Text('All'),
-                      ),
-                      DropdownMenuItem<AccountStatus>(
-                        value: AccountStatus.active,
-                        child: Text('Active'),
-                      ),
-                      DropdownMenuItem<AccountStatus>(
-                        value: AccountStatus.suspended,
-                        child: Text('Suspended'),
-                      ),
-                    ],
-                    onChanged: (value) => setState(() => _statusFilter = value),
                   ),
                   if (_hasActiveFilters)
                     Align(
@@ -171,21 +190,12 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
                       ),
                     )
                   else if (filtered.isEmpty)
-                    Column(
-                      children: [
-                        const DonorCard(
-                          child: DonorEmptyState(
-                            icon: Icons.search_off_outlined,
-                            title: 'No matching users',
-                            message: 'Try a different search or clear the filters to see all users.',
-                          ),
-                        ),
-                        const SizedBox(height: DonorSpace.sm),
-                        TextButton(
-                          onPressed: _clearFilters,
-                          child: const Text('Clear filters'),
-                        ),
-                      ],
+                    const DonorCard(
+                      child: DonorEmptyState(
+                        icon: Icons.search_off_outlined,
+                        title: 'No matching users',
+                        message: 'Try a different search or clear the filters to see all users.',
+                      ),
                     )
                   else
                     for (final user in filtered)

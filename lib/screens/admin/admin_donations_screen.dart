@@ -121,6 +121,7 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                     child: TextField(
                       controller: _searchController,
                       decoration: const InputDecoration(
+                        labelText: 'Search donations',
                         hintText: 'Search by food or donor name',
                         prefixIcon: Icon(Icons.search),
                       ),
@@ -134,9 +135,7 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                     child: DropdownButtonFormField<String?>(
                       isExpanded: true,
                       value: _category,
-                      decoration: const InputDecoration(
-                        labelText: 'Filter by category',
-                      ),
+                      decoration: const InputDecoration(labelText: 'Category'),
                       items: <String?>[null, ...foodCategories]
                           .map(
                             (category) => DropdownMenuItem<String?>(
@@ -156,9 +155,7 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                     child: DropdownButtonFormField<DonationStatus?>(
                       isExpanded: true,
                       value: _statusFilter,
-                      decoration: const InputDecoration(
-                        labelText: 'Filter by status',
-                      ),
+                      decoration: const InputDecoration(labelText: 'Status'),
                       items: <DonationStatus?>[null, ...DonationStatus.values]
                           .map(
                             (status) => DropdownMenuItem<DonationStatus?>(
@@ -179,9 +176,7 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                     child: DropdownButtonFormField<String>(
                       isExpanded: true,
                       value: _deadlineFilter,
-                      decoration: const InputDecoration(
-                        labelText: 'Filter by deadline',
-                      ),
+                      decoration: const InputDecoration(labelText: 'Deadline'),
                       items:
                           const <String>[
                                 'All',
@@ -233,13 +228,6 @@ class _AdminDonationsScreenState extends State<AdminDonationsScreen> {
                                         title: 'No matching donations',
                                         message:
                                             'Try a different search or filter.',
-                                      ),
-                                    ),
-                                    const SizedBox(height: DonorSpace.sm),
-                                    Center(
-                                      child: TextButton(
-                                        onPressed: _clearFilters,
-                                        child: Text('Clear filters'),
                                       ),
                                     ),
                                   ],

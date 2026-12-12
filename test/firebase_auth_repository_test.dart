@@ -302,6 +302,70 @@ class _FakeFirebaseAuthPlatform extends FirebaseAuthPlatform {
   }
 }
 
+/// ProfileRepository wrapper counting resolution reads (Phase 4
+/// performance: the shared auth stream must resolve a restored
+/// session once, however many listeners subscribe).
+class _CountingProfileRepository implements ProfileRepository {
+  _CountingProfileRepository(this._inner);
+
+  final ProfileRepository _inner;
+  int fetchProfileCalls = 0;
+  int fetchAllProfilesCalls = 0;
+
+  @override
+  Future<UserModel?> fetchProfile(String uid, {required bool emailVerified}) {
+    fetchProfileCalls++;
+    return _inner.fetchProfile(uid, emailVerified: emailVerified);
+  }
+
+  @override
+  Future<List<UserModel>> fetchAllProfiles() {
+    fetchAllProfilesCalls++;
+    return _inner.fetchAllProfiles();
+  }
+
+  @override
+  Future<void> createProfile(UserModel user) => _inner.createProfile(user);
+
+  @override
+  Future<ProvisioningShell?> fetchProvisioningShell(String uid) =>
+      _inner.fetchProvisioningShell(uid);
+
+  @override
+  Future<void> updateClientFields(UserModel user) =>
+      _inner.updateClientFields(user);
+
+  @override
+  Future<void> adminSetAccountStatus(
+    String uid,
+    AccountStatus status, {
+    required String actorUid,
+    required String reason,
+  }) => _inner.adminSetAccountStatus(
+    uid,
+    status,
+    actorUid: actorUid,
+    reason: reason,
+  );
+
+  @override
+  Future<void> adminSetNgoVerification(
+    String uid,
+    NgoVerificationStatus status, {
+    required String actorUid,
+    required String reason,
+  }) => _inner.adminSetNgoVerification(
+    uid,
+    status,
+    actorUid: actorUid,
+    reason: reason,
+  );
+
+  @override
+  Future<void> submitNgoVerification(String uid) =>
+      _inner.submitNgoVerification(uid);
+}
+
 void main() {
   late _FakeFirebasePlatform coreFake;
   late _FakeFirebaseAuthPlatform authFake;
@@ -696,6 +760,64 @@ void main() {
       expect(seen.first?.email, 'stream@foodlink.demo');
       expect(seen.first?.role, 'Donor');
       expect(seen.last, isNull);
+    });
+
+    test('authStateChanges is one shared stream: two listeners, one '
+        'profile resolution, late listener replayed', () async {
+      // Register through one repository instance, then build a
+      // fresh one (empty session cache, as after a cold start)
+      // over a counting profile store.
+      final first = repository();
+      await first.register(
+        name: 'Shared Stream',
+        email: 'shared@foodlink.demo',
+        phone: '',
+        password: 'SharedPass1',
+      );
+      await FirebaseAuth.instance.signOut();
+
+      final counting = _CountingProfileRepository(
+        FirestoreProfileRepository(firestore: firestoreFake),
+      );
+      final repo = FirebaseAuthRepository(
+        auth: FirebaseAuth.instance,
+        secondaryAuth: FirebaseAuth.instance,
+        profiles: counting,
+      );
+      // Memoized: every access is the same broadcast stream.
+      expect(identical(repo.authStateChanges, repo.authStateChanges), isTrue);
+
+      // Gate + DonorState both subscribe before the session
+      // appears; a direct platform sign-in is the restored
+      // session signal the Firebase leg resolves.
+      final seenA = <UserModel?>[];
+      final seenB = <UserModel?>[];
+      final subA = repo.authStateChanges.listen(seenA.add);
+      final subB = repo.authStateChanges.listen(seenB.add);
+      await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: 'shared@foodlink.demo',
+        password: 'SharedPass1',
+      );
+      for (var i = 0; i < 20 && seenA.isEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(seenA.single?.email, 'shared@foodlink.demo');
+      expect(seenB.single?.email, 'shared@foodlink.demo');
+      // One resolution for both listeners (before: one Firebase
+      // leg per listener, each resolving the profile).
+      expect(counting.fetchProfileCalls, 1);
+
+      // A late listener is replayed the current session
+      // immediately, with no new resolution.
+      final seenC = <UserModel?>[];
+      final subC = repo.authStateChanges.listen(seenC.add);
+      await Future<void>.delayed(Duration.zero);
+      expect(seenC.single?.email, 'shared@foodlink.demo');
+      expect(counting.fetchProfileCalls, 1);
+
+      await subA.cancel();
+      await subB.cancel();
+      await subC.cancel();
     });
 
     test('no sample accounts exist in the production repository', () {

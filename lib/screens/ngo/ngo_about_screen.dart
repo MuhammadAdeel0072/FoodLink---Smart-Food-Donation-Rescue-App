@@ -114,7 +114,7 @@ class NgoAboutScreen extends StatelessWidget {
             const FoodSafetyCard(),
             const SizedBox(height: DonorSpace.lg),
             const Text(
-              'Prototype: data is kept in memory and is not saved after the app restarts.',
+              'Your donations, requests and records are saved to your account.',
               textAlign: TextAlign.center,
               style: TextStyle(color: DonorColors.muted),
             ),

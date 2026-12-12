@@ -81,7 +81,7 @@ class AdminStatCard extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             label,
-            maxLines: 2,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               fontSize: 13,
@@ -94,7 +94,7 @@ class AdminStatCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               subtitle!,
-              maxLines: 2,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 fontSize: 13,

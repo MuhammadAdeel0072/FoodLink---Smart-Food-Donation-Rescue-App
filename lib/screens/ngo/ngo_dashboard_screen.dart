@@ -4,8 +4,10 @@ import '../../core/strings/ngo_strings.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../core/utils/donor_format.dart';
 import '../../models/ngo_request_stage.dart';
+import '../../models/pickup_request_model.dart';
 import '../../models/user_model.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/common/dashboard_data_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
 import '../donor/donor_notifications_screen.dart';
@@ -52,25 +54,65 @@ class NgoDashboardScreen extends StatelessWidget {
           final user = state.currentDonor;
           final donations = state.ngoAvailableDonations;
           final preview = donations.take(3).toList();
-          final needsAction = state.ngoActiveRequests
-              .where(
-                (r) =>
-                    state.requestStage(r) == NgoRequestStage.approved ||
-                    state.requestStage(r) == NgoRequestStage.scheduled ||
-                    state.requestStage(r) == NgoRequestStage.noShow ||
-                    state.requestStage(r) == NgoRequestStage.collected,
-              )
-              .toList();
+          // Phase 4: one pass over the NGO's requests computes
+          // every stage count/list this dashboard shows, instead
+          // of each getter re-scanning myNgoRequests (and
+          // re-deriving each request's stage) per tile.
+          final myRequests = state.myNgoRequests;
+          final stageCounts = <NgoRequestStage, int>{};
+          final needsAction = <PickupRequestModel>[];
+          final upcoming = <PickupRequestModel>[];
+          final toDistribute = <PickupRequestModel>[];
+          final replies = <PickupRequestModel>[];
+          var activeCount = 0;
+          var pastCount = 0;
+          for (final r in myRequests) {
+            final stage = state.requestStage(r);
+            stageCounts[stage] = (stageCounts[stage] ?? 0) + 1;
+            if (stage.isActive) {
+              activeCount++;
+            } else {
+              pastCount++;
+            }
+            if (stage == NgoRequestStage.approved ||
+                stage == NgoRequestStage.scheduled ||
+                stage == NgoRequestStage.noShow ||
+                stage == NgoRequestStage.collected) {
+              needsAction.add(r);
+            }
+            if (stage == NgoRequestStage.approved ||
+                stage == NgoRequestStage.scheduled ||
+                stage == NgoRequestStage.noShow) {
+              upcoming.add(r);
+            }
+            if (stage == NgoRequestStage.collected) toDistribute.add(r);
+            if (state.canCoordinatePickup(r) &&
+                r.rescheduleProposal?.proposedByRole == 'Donor') {
+              replies.add(r);
+            }
+          }
+          upcoming.sort(
+            (a, b) => (a.confirmedPickupTime ?? a.proposedPickupTime).compareTo(
+              b.confirmedPickupTime ?? b.proposedPickupTime,
+            ),
+          );
+          int stageCount(NgoRequestStage stage) => stageCounts[stage] ?? 0;
+          final pendingCount = stageCount(NgoRequestStage.pending);
+          final approvedCount =
+              stageCount(NgoRequestStage.approved) +
+              stageCount(NgoRequestStage.scheduled) +
+              stageCount(NgoRequestStage.noShow);
+          final collectedCount = stageCount(NgoRequestStage.collected);
+          final deliveredCount = stageCount(NgoRequestStage.delivered);
+          final unreadCount = state.unreadNotificationCount;
           final profileIncomplete =
               user != null && !state.isNgoProfileComplete(user);
           final verification = user?.verificationStatus;
           final blocked = state.myNgoRequestBlockedReason;
-          final upcoming = state.ngoUpcomingPickups;
-          final toDistribute = state.ngoAwaitingDistribution;
-          final replies = state.ngoRescheduleProposalsToAnswer;
           final impact = state.ngoImpact;
           final activity = state.ngoRecentActivity();
           final latest = state.myNotifications.take(3).toList();
+          final dataState = dashboardDataState(state);
 
           void openRequests([NgoRequestStage? stage]) => _open(
             context,
@@ -90,7 +132,7 @@ class NgoDashboardScreen extends StatelessWidget {
               ),
               actions: [
                 DonorNotificationBell(
-                  unread: state.unreadNotificationCount,
+                  unread: unreadCount,
                   onPressed: () =>
                       _open(context, NgoNotificationsScreen(state: state)),
                 ),
@@ -103,412 +145,472 @@ class NgoDashboardScreen extends StatelessWidget {
               ],
             ),
             body: DonorBody(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(
-                  DonorSpace.page,
-                  DonorSpace.sm,
-                  DonorSpace.page,
-                  DonorSpace.xxxl,
-                ),
-                children: [
-                  _HeroCard(
-                    name: user?.name ?? 'NGO',
-                    email: user?.email ?? '',
-                    area: user?.workingArea ?? '',
-                    verification: user == null
-                        ? null
-                        : (user.verificationIsDemo
-                              ? '${user.verificationStatus.label} (demo)'
-                              : user.verificationStatus.label),
-                    onVerification: () =>
-                        _open(context, NgoVerificationScreen(state: state)),
-                    onBrowse: () =>
-                        _open(context, NgoBrowseDonationsScreen(state: state)),
-                  ),
-                  if (blocked != null &&
-                      verification != NgoVerificationStatus.verified) ...[
-                    const SizedBox(height: DonorSpace.lg),
-                    DonorNotice(
-                      tone:
-                          verification == NgoVerificationStatus.rejected ||
-                              verification == NgoVerificationStatus.suspended
-                          ? DonorTone.danger
-                          : DonorTone.warning,
-                      icon: Icons.verified_user_outlined,
-                      title:
-                          'Verification ${verification?.label.toLowerCase() ?? ''}',
-                      message: blocked,
-                      actionLabel: NgoStrings.verificationTitle,
-                      onAction: () =>
-                          _open(context, NgoVerificationScreen(state: state)),
-                    ),
-                  ],
-                  if (profileIncomplete) ...[
-                    const SizedBox(height: DonorSpace.lg),
-                    DonorNotice(
-                      tone: DonorTone.warning,
-                      title: 'Complete your NGO profile',
-                      message:
-                          'Add your contact person, address, areas and '
-                          'description. Verification needs a complete '
-                          'profile.',
-                      actionLabel: 'Complete profile',
-                      onAction: () =>
-                          _open(context, NgoEditProfileScreen(state: state)),
-                    ),
-                  ],
-                  const SizedBox(height: DonorSpace.xxl),
-                  const DonorSectionHeader(
-                    title: 'Overview',
-                    subtitle: 'Live — updates with every donor decision',
-                  ),
-                  NgoStatGrid(
-                    tiles: [
-                      NgoStatTile(
-                        label: 'Available food',
-                        value: donations.length,
-                        icon: Icons.restaurant,
-                        onTap: () => _open(
-                          context,
-                          NgoBrowseDonationsScreen(state: state),
+              child: dataState.blocking
+                  ? RefreshIndicator(
+                      onRefresh: () => refreshDashboardData(state),
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(
+                          DonorSpace.page,
+                          DonorSpace.lg,
+                          DonorSpace.page,
+                          DonorSpace.xxxl,
                         ),
-                      ),
-                      NgoStatTile(
-                        label: 'Pending',
-                        value: state.ngoPendingCount,
-                        icon: NgoRequestStage.pending.icon,
-                        color: DonorColors.accentInk,
-                        onTap: () => openRequests(NgoRequestStage.pending),
-                      ),
-                      NgoStatTile(
-                        label: 'Approved',
-                        value: state.ngoApprovedCount,
-                        icon: NgoRequestStage.approved.icon,
-                        color: DonorColors.primary,
-                        onTap: () => openRequests(NgoRequestStage.approved),
-                      ),
-                      NgoStatTile(
-                        label: 'Collected',
-                        value: state.ngoCollectedCount,
-                        icon: NgoRequestStage.collected.icon,
-                        color: DonorColors.violet,
-                        onTap: () => openRequests(NgoRequestStage.collected),
-                      ),
-                      NgoStatTile(
-                        label: 'Delivered',
-                        value: state.ngoDeliveredCount,
-                        icon: NgoRequestStage.delivered.icon,
-                        color: DonorColors.teal,
-                        onTap: () => openRequests(NgoRequestStage.delivered),
-                      ),
-                      NgoStatTile(
-                        label: 'Total requests',
-                        value: state.myNgoRequests.length,
-                        icon: Icons.assignment_outlined,
-                        color: DonorColors.info,
-                        onTap: openRequests,
-                      ),
-                    ],
-                  ),
-                  if (replies.isNotEmpty) ...[
-                    const SizedBox(height: DonorSpace.lg),
-                    DonorNotice(
-                      tone: DonorTone.info,
-                      icon: Icons.update_rounded,
-                      title: replies.length == 1
-                          ? 'The donor proposed a new pickup time'
-                          : '${replies.length} new pickup times to answer',
-                      message: 'Accept or decline so both sides agree.',
-                      actionLabel: 'Reply',
-                      onAction: () => _open(
-                        context,
-                        NgoRequestDetailsScreen(
-                          requestId: replies.first.id,
-                          state: state,
-                        ),
-                      ),
-                    ),
-                  ],
-                  if (needsAction.isNotEmpty) ...[
-                    const SizedBox(height: DonorSpace.xxl),
-                    DonorSectionHeader(
-                      title: 'Needs your action',
-                      subtitle: 'Approved pickups and deliveries waiting',
-                      actionLabel: 'My Requests',
-                      onAction: openRequests,
-                    ),
-                    for (final request in needsAction.take(3))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
-                        child: NgoRequestCard(
-                          request: request,
-                          stage: state.requestStage(request),
-                          donation: state.donationRepository.getById(
-                            request.donationId,
-                          ),
-                          actions: ngoRequestActionButtons(
-                            context,
-                            state,
-                            request,
-                            state.requestStage(request),
-                          ),
-                          onTap: () => _open(
-                            context,
-                            NgoRequestDetailsScreen(
-                              requestId: request.id,
-                              state: state,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                  const SizedBox(height: DonorSpace.xxl),
-                  DonorSectionHeader(
-                    title: 'Available donations',
-                    subtitle: 'Earliest safe-use deadline first',
-                    actionLabel: donations.isEmpty ? null : 'See all',
-                    onAction: () =>
-                        _open(context, NgoBrowseDonationsScreen(state: state)),
-                  ),
-                  if (preview.isEmpty)
-                    DonorCard(
-                      child: DonorEmptyState(
-                        icon: Icons.no_food_outlined,
-                        title: 'No available donations at the moment.',
-                        message: 'New donations appear here as soon as donors post them.',
-                      ),
-                    )
-                  else
-                    for (final donation in preview)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
-                        child: NgoDonationCard(
-                          donation: donation,
-                          available: state.remainingQuantity(donation),
-                          alreadyRequested:
-                              state.myOpenRequestFor(donation.id) != null,
-                          onTap: () => _open(
-                            context,
-                            NgoDonationDetailsScreen(
-                              donationId: donation.id,
-                              state: state,
-                            ),
-                          ),
-                          onRequest: blocked != null
-                              ? null
-                              : () => startPickupRequest(
-                                  context,
-                                  state,
-                                  donation,
-                                ),
-                        ),
-                      ),
-                  const SizedBox(height: DonorSpace.xxl),
-                  DonorSectionHeader(
-                    title: NgoStrings.upcomingPickups,
-                    subtitle: 'Approved pickups, soonest first',
-                    badge: upcoming.isEmpty ? null : upcoming.length,
-                  ),
-                  if (upcoming.isEmpty)
-                    const DonorCard(
-                      shadow: false,
-                      child: DonorMetaLine(
-                        icon: Icons.event_available_outlined,
-                        text:
-                            'No upcoming pickups. Approved requests appear '
-                            'here.',
-                      ),
-                    )
-                  else
-                    DonorCard(
-                      padding: EdgeInsets.zero,
-                      shadow: false,
-                      child: Column(
                         children: [
-                          for (final (i, r) in upcoming.take(4).indexed) ...[
-                            if (i > 0) const Divider(height: 1),
-                            _ActionTile(
-                              icon: r.isPickupConfirmed
-                                  ? Icons.event_available_rounded
-                                  : Icons.pending_actions_rounded,
-                              title: r.donationName,
-                              subtitle: r.isPickupConfirmed
-                                  ? 'Scheduled ${DonorFormat.dateTime(r.confirmedPickupTime!)}'
-                                  : 'Waiting for the donor to confirm',
-                              onTap: () => _open(
+                          if (dataState.hasError)
+                            DashboardSyncErrorNotice(state: state)
+                          else
+                            const DashboardLoadingState(),
+                        ],
+                      ),
+                    )
+                  : RefreshIndicator(
+                      onRefresh: () => refreshDashboardData(state),
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(
+                          DonorSpace.page,
+                          DonorSpace.sm,
+                          DonorSpace.page,
+                          DonorSpace.xxxl,
+                        ),
+                        children: [
+                          if (dataState.hasError) ...[
+                            DashboardSyncErrorNotice(state: state),
+                            const SizedBox(height: DonorSpace.lg),
+                          ],
+                          _HeroCard(
+                            name: user?.name ?? 'NGO',
+                            email: user?.email ?? '',
+                            area: user?.workingArea ?? '',
+                            verification: user == null
+                                ? null
+                                : (user.verificationIsDemo
+                                      ? '${user.verificationStatus.label} (demo)'
+                                      : user.verificationStatus.label),
+                            onVerification: () => _open(
+                              context,
+                              NgoVerificationScreen(state: state),
+                            ),
+                            onBrowse: () => _open(
+                              context,
+                              NgoBrowseDonationsScreen(state: state),
+                            ),
+                          ),
+                          if (blocked != null &&
+                              verification !=
+                                  NgoVerificationStatus.verified) ...[
+                            const SizedBox(height: DonorSpace.lg),
+                            DonorNotice(
+                              tone:
+                                  verification ==
+                                          NgoVerificationStatus.rejected ||
+                                      verification ==
+                                          NgoVerificationStatus.suspended
+                                  ? DonorTone.danger
+                                  : DonorTone.warning,
+                              icon: Icons.verified_user_outlined,
+                              title:
+                                  'Verification ${verification?.label.toLowerCase() ?? ''}',
+                              message: blocked,
+                              actionLabel: NgoStrings.verificationTitle,
+                              onAction: () => _open(
+                                context,
+                                NgoVerificationScreen(state: state),
+                              ),
+                            ),
+                          ],
+                          if (profileIncomplete) ...[
+                            const SizedBox(height: DonorSpace.lg),
+                            DonorNotice(
+                              tone: DonorTone.warning,
+                              title: 'Complete your NGO profile',
+                              message:
+                                  'Add your contact person, address, areas and '
+                                  'description. Verification needs a complete '
+                                  'profile.',
+                              actionLabel: 'Complete profile',
+                              onAction: () => _open(
+                                context,
+                                NgoEditProfileScreen(state: state),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(height: DonorSpace.xxl),
+                          const DonorSectionHeader(
+                            title: 'Overview',
+                            subtitle:
+                                'Live — updates with every donor decision',
+                          ),
+                          NgoStatGrid(
+                            tiles: [
+                              NgoStatTile(
+                                label: 'Available food',
+                                value: donations.length,
+                                icon: Icons.restaurant,
+                                onTap: () => _open(
+                                  context,
+                                  NgoBrowseDonationsScreen(state: state),
+                                ),
+                              ),
+                              NgoStatTile(
+                                label: 'Pending',
+                                value: pendingCount,
+                                icon: NgoRequestStage.pending.icon,
+                                color: DonorColors.accentInk,
+                                onTap: () =>
+                                    openRequests(NgoRequestStage.pending),
+                              ),
+                              NgoStatTile(
+                                label: 'Approved',
+                                value: approvedCount,
+                                icon: NgoRequestStage.approved.icon,
+                                color: DonorColors.primary,
+                                onTap: () =>
+                                    openRequests(NgoRequestStage.approved),
+                              ),
+                              NgoStatTile(
+                                label: 'Collected',
+                                value: collectedCount,
+                                icon: NgoRequestStage.collected.icon,
+                                color: DonorColors.violet,
+                                onTap: () =>
+                                    openRequests(NgoRequestStage.collected),
+                              ),
+                              NgoStatTile(
+                                label: 'Delivered',
+                                value: deliveredCount,
+                                icon: NgoRequestStage.delivered.icon,
+                                color: DonorColors.teal,
+                                onTap: () =>
+                                    openRequests(NgoRequestStage.delivered),
+                              ),
+                              NgoStatTile(
+                                label: 'Total requests',
+                                value: myRequests.length,
+                                icon: Icons.assignment_outlined,
+                                color: DonorColors.info,
+                                onTap: openRequests,
+                              ),
+                            ],
+                          ),
+                          if (replies.isNotEmpty) ...[
+                            const SizedBox(height: DonorSpace.lg),
+                            DonorNotice(
+                              tone: DonorTone.info,
+                              icon: Icons.update_rounded,
+                              title: replies.length == 1
+                                  ? 'The donor proposed a new pickup time'
+                                  : '${replies.length} new pickup times to answer',
+                              message: 'Accept or decline so both sides agree.',
+                              actionLabel: 'Reply',
+                              onAction: () => _open(
                                 context,
                                 NgoRequestDetailsScreen(
-                                  requestId: r.id,
+                                  requestId: replies.first.id,
                                   state: state,
                                 ),
                               ),
                             ),
                           ],
+                          if (needsAction.isNotEmpty) ...[
+                            const SizedBox(height: DonorSpace.xxl),
+                            DonorSectionHeader(
+                              title: 'Needs your action',
+                              subtitle:
+                                  'Approved pickups and deliveries waiting',
+                              actionLabel: 'Requests',
+                              onAction: openRequests,
+                            ),
+                            for (final request in needsAction.take(3))
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: DonorSpace.md,
+                                ),
+                                child: NgoRequestCard(
+                                  request: request,
+                                  stage: state.requestStage(request),
+                                  donation: state.donationRepository.getById(
+                                    request.donationId,
+                                  ),
+                                  actions: ngoRequestActionButtons(
+                                    context,
+                                    state,
+                                    request,
+                                    state.requestStage(request),
+                                  ),
+                                  onTap: () => _open(
+                                    context,
+                                    NgoRequestDetailsScreen(
+                                      requestId: request.id,
+                                      state: state,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                          const SizedBox(height: DonorSpace.xxl),
+                          DonorSectionHeader(
+                            title: 'Available donations',
+                            subtitle: 'Earliest safe-use deadline first',
+                            actionLabel: donations.isEmpty ? null : 'See all',
+                            onAction: () => _open(
+                              context,
+                              NgoBrowseDonationsScreen(state: state),
+                            ),
+                          ),
+                          if (preview.isEmpty)
+                            DonorCard(
+                              child: DonorEmptyState(
+                                icon: Icons.no_food_outlined,
+                                title: 'No available donations at the moment.',
+                                message: 'New donations appear here as soon as donors post them.',
+                              ),
+                            )
+                          else
+                            for (final donation in preview)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: DonorSpace.md,
+                                ),
+                                child: NgoDonationCard(
+                                  donation: donation,
+                                  available: state.remainingQuantity(donation),
+                                  alreadyRequested:
+                                      state.myOpenRequestFor(donation.id) !=
+                                      null,
+                                  onTap: () => _open(
+                                    context,
+                                    NgoDonationDetailsScreen(
+                                      donationId: donation.id,
+                                      state: state,
+                                    ),
+                                  ),
+                                  onRequest: blocked != null
+                                      ? null
+                                      : () => startPickupRequest(
+                                          context,
+                                          state,
+                                          donation,
+                                        ),
+                                ),
+                              ),
+                          const SizedBox(height: DonorSpace.xxl),
+                          DonorSectionHeader(
+                            title: NgoStrings.upcomingPickups,
+                            subtitle: 'Approved pickups, soonest first',
+                            badge: upcoming.isEmpty ? null : upcoming.length,
+                          ),
+                          if (upcoming.isEmpty)
+                            const DonorCard(
+                              shadow: false,
+                              child: DonorMetaLine(
+                                icon: Icons.event_available_outlined,
+                                text:
+                                    'No upcoming pickups. Approved requests appear '
+                                    'here.',
+                              ),
+                            )
+                          else
+                            DonorCard(
+                              padding: EdgeInsets.zero,
+                              shadow: false,
+                              child: Column(
+                                children: [
+                                  for (final (i, r)
+                                      in upcoming.take(4).indexed) ...[
+                                    if (i > 0) const Divider(height: 1),
+                                    _ActionTile(
+                                      icon: r.isPickupConfirmed
+                                          ? Icons.event_available_rounded
+                                          : Icons.pending_actions_rounded,
+                                      title: r.donationName,
+                                      subtitle: r.isPickupConfirmed
+                                          ? 'Scheduled ${DonorFormat.dateTime(r.confirmedPickupTime!)}'
+                                          : 'Waiting for the donor to confirm',
+                                      onTap: () => _open(
+                                        context,
+                                        NgoRequestDetailsScreen(
+                                          requestId: r.id,
+                                          state: state,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          const SizedBox(height: DonorSpace.xxl),
+                          const DonorSectionHeader(
+                            title: NgoStrings.impactTitle,
+                            subtitle:
+                                'Aggregate counts only — no personal data',
+                          ),
+                          _ImpactCard(impact: impact),
+                          const SizedBox(height: DonorSpace.xxl),
+                          const DonorSectionHeader(
+                            title: NgoStrings.recentActivity,
+                          ),
+                          DonorCard(
+                            shadow: false,
+                            child: activity.isEmpty
+                                ? const DonorMetaLine(
+                                    icon: Icons.history_rounded,
+                                    text:
+                                        'No activity yet. Request a donation to '
+                                        'get started.',
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      for (final h in activity)
+                                        DonorMetaLine(
+                                          icon: Icons.circle,
+                                          text:
+                                              '${h.eventLabel} · ${h.donationName} · '
+                                              '${DonorFormat.relative(h.timestamp)}',
+                                        ),
+                                    ],
+                                  ),
+                          ),
+                          const SizedBox(height: DonorSpace.xxl),
+                          DonorSectionHeader(
+                            title: NgoStrings.latestNotifications,
+                            actionLabel: latest.isEmpty ? null : 'See all',
+                            onAction: () => _open(
+                              context,
+                              NgoNotificationsScreen(state: state),
+                            ),
+                          ),
+                          DonorCard(
+                            shadow: false,
+                            child: latest.isEmpty
+                                ? const DonorMetaLine(
+                                    icon: Icons.notifications_none_rounded,
+                                    text: 'No notifications yet.',
+                                  )
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      for (final n in latest)
+                                        DonorMetaLine(
+                                          icon: n.isRead
+                                              ? Icons.notifications_none_rounded
+                                              : Icons
+                                                    .notifications_active_rounded,
+                                          text:
+                                              '${n.title} · ${DonorFormat.relative(n.createdAt)}',
+                                          bold: !n.isRead,
+                                        ),
+                                    ],
+                                  ),
+                          ),
+                          const SizedBox(height: DonorSpace.xxl),
+                          const DonorSectionHeader(title: 'Quick actions'),
+                          DonorCard(
+                            padding: EdgeInsets.zero,
+                            shadow: false,
+                            child: Column(
+                              children: [
+                                _ActionTile(
+                                  icon: Icons.search,
+                                  title: 'Explore Donations',
+                                  trailing: '${donations.length}',
+                                  onTap: () => _open(
+                                    context,
+                                    NgoBrowseDonationsScreen(state: state),
+                                  ),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.local_shipping_outlined,
+                                  title: 'Requests',
+                                  trailing: '$activeCount active',
+                                  onTap: openRequests,
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.event_available_outlined,
+                                  title: 'Upcoming Pickups',
+                                  trailing: '${upcoming.length}',
+                                  onTap: () =>
+                                      openRequests(NgoRequestStage.scheduled),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.inventory_outlined,
+                                  title: 'Record Collection',
+                                  trailing: '${upcoming.length}',
+                                  onTap: () => upcoming.length == 1
+                                      ? confirmMarkCollected(
+                                          context,
+                                          state,
+                                          upcoming.first,
+                                        )
+                                      : openRequests(NgoRequestStage.scheduled),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.volunteer_activism_outlined,
+                                  title: 'Record Distribution',
+                                  trailing: '${toDistribute.length}',
+                                  onTap: () => toDistribute.length == 1
+                                      ? confirmMarkDelivered(
+                                          context,
+                                          state,
+                                          toDistribute.first,
+                                        )
+                                      : openRequests(NgoRequestStage.collected),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.verified_user_outlined,
+                                  title: NgoStrings.verificationTitle,
+                                  onTap: () => _open(
+                                    context,
+                                    NgoVerificationScreen(state: state),
+                                  ),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.flag_outlined,
+                                  title: NgoStrings.reportIssue,
+                                  onTap: () => openReportIssue(context, state),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.history_rounded,
+                                  title: 'Collection History',
+                                  trailing: '$pastCount',
+                                  onTap: () => _open(
+                                    context,
+                                    NgoHistoryScreen(state: state),
+                                  ),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.person_outline,
+                                  title: 'NGO Profile',
+                                  onTap: () => _open(
+                                    context,
+                                    NgoProfileScreen(state: state),
+                                  ),
+                                ),
+                                const Divider(height: 1),
+                                _ActionTile(
+                                  icon: Icons.health_and_safety_outlined,
+                                  title: 'About & Food Safety',
+                                  onTap: () =>
+                                      _open(context, const NgoAboutScreen()),
+                                ),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
                     ),
-                  const SizedBox(height: DonorSpace.xxl),
-                  const DonorSectionHeader(
-                    title: NgoStrings.impactTitle,
-                    subtitle: 'Aggregate counts only — no personal data',
-                  ),
-                  _ImpactCard(impact: impact),
-                  const SizedBox(height: DonorSpace.xxl),
-                  const DonorSectionHeader(title: NgoStrings.recentActivity),
-                  DonorCard(
-                    shadow: false,
-                    child: activity.isEmpty
-                        ? const DonorMetaLine(
-                            icon: Icons.history_rounded,
-                            text:
-                                'No activity yet. Request a donation to '
-                                'get started.',
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (final h in activity)
-                                DonorMetaLine(
-                                  icon: Icons.circle,
-                                  text:
-                                      '${h.eventLabel} · ${h.donationName} · '
-                                      '${DonorFormat.relative(h.timestamp)}',
-                                ),
-                            ],
-                          ),
-                  ),
-                  const SizedBox(height: DonorSpace.xxl),
-                  DonorSectionHeader(
-                    title: NgoStrings.latestNotifications,
-                    actionLabel: latest.isEmpty ? null : 'See all',
-                    onAction: () =>
-                        _open(context, NgoNotificationsScreen(state: state)),
-                  ),
-                  DonorCard(
-                    shadow: false,
-                    child: latest.isEmpty
-                        ? const DonorMetaLine(
-                            icon: Icons.notifications_none_rounded,
-                            text: 'No notifications yet.',
-                          )
-                        : Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (final n in latest)
-                                DonorMetaLine(
-                                  icon: n.isRead
-                                      ? Icons.notifications_none_rounded
-                                      : Icons.notifications_active_rounded,
-                                  text:
-                                      '${n.title} · ${DonorFormat.relative(n.createdAt)}',
-                                  bold: !n.isRead,
-                                ),
-                            ],
-                          ),
-                  ),
-                  const SizedBox(height: DonorSpace.xxl),
-                  const DonorSectionHeader(title: 'Quick actions'),
-                  DonorCard(
-                    padding: EdgeInsets.zero,
-                    shadow: false,
-                    child: Column(
-                      children: [
-                        _ActionTile(
-                          icon: Icons.search,
-                          title: 'Explore Donations',
-                          trailing: '${donations.length}',
-                          onTap: () => _open(
-                            context,
-                            NgoBrowseDonationsScreen(state: state),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.local_shipping_outlined,
-                          title: 'My Requests',
-                          trailing: '${state.ngoActiveRequests.length} active',
-                          onTap: openRequests,
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.event_available_outlined,
-                          title: 'Upcoming Pickups',
-                          trailing: '${upcoming.length}',
-                          onTap: () => openRequests(NgoRequestStage.scheduled),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.inventory_outlined,
-                          title: 'Record Collection',
-                          trailing: '${upcoming.length}',
-                          onTap: () => upcoming.length == 1
-                              ? confirmMarkCollected(
-                                  context,
-                                  state,
-                                  upcoming.first,
-                                )
-                              : openRequests(NgoRequestStage.scheduled),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.volunteer_activism_outlined,
-                          title: 'Record Distribution',
-                          trailing: '${toDistribute.length}',
-                          onTap: () => toDistribute.length == 1
-                              ? confirmMarkDelivered(
-                                  context,
-                                  state,
-                                  toDistribute.first,
-                                )
-                              : openRequests(NgoRequestStage.collected),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.verified_user_outlined,
-                          title: NgoStrings.verificationTitle,
-                          onTap: () => _open(
-                            context,
-                            NgoVerificationScreen(state: state),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.flag_outlined,
-                          title: NgoStrings.reportIssue,
-                          onTap: () => openReportIssue(context, state),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.history_rounded,
-                          title: 'Collection History',
-                          trailing: '${state.ngoPastRequests.length}',
-                          onTap: () =>
-                              _open(context, NgoHistoryScreen(state: state)),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.person_outline,
-                          title: 'NGO Profile',
-                          onTap: () =>
-                              _open(context, NgoProfileScreen(state: state)),
-                        ),
-                        const Divider(height: 1),
-                        _ActionTile(
-                          icon: Icons.health_and_safety_outlined,
-                          title: 'About & Food Safety',
-                          onTap: () => _open(context, const NgoAboutScreen()),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: DonorSpace.lg),
-                  const Text(
-                    'Sample data only — in-memory prototype, not saved after restart.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: DonorColors.muted, fontSize: 12.5),
-                  ),
-                ],
-              ),
             ),
           );
         },

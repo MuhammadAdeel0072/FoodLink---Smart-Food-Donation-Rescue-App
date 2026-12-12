@@ -264,6 +264,17 @@ ruleset.
 - **Spark quotas.** Daily read/write/delete and storage quotas
   apply; heavy demo traffic can exhaust them until the next day.
   No backups/PITR on Spark — demo data is disposable by design.
+- **Email verification gates every role, Admin included.** An
+  unverified account (Donor, NGO or Admin) sees only the
+  verification screen — no dashboard — and `firestore.rules`
+  requires `email_verified == true` for protected operations
+  (`hasActiveRole()` / `isVerifiedNgo()`); only setup through
+  owner branches (registration, NGO profile create/submit, own
+  document reads) works unverified. An Admin provisioned in the
+  Console is therefore locked out until their email is verified
+  via the inbox link or marked verified in the Console — a manual
+  owner step with deliberately no silent exemption (see
+  `admin-provisioning.md` step 4).
 - **No server-side audit guarantee.** `auditLogs` is Admin
   append-only under rules, but entries are written by the Admin's
   client; a tampered client could omit an entry (it cannot forge

@@ -20,7 +20,7 @@ import 'ngo_profile_screen.dart';
 /// and — while the NGO may submit — the form for registration details
 /// and supporting documents. Documents are real files chosen with the
 /// device file picker and validated by content and size (DEC-19); they
-/// stay private on the device in this prototype (no upload). A typed
+/// are stored privately, visible only to the NGO and administrators. A typed
 /// file name never counts as a document. The NGO can never mark itself
 /// verified: that is an administrator decision.
 class NgoVerificationScreen extends StatefulWidget {
@@ -329,7 +329,7 @@ class _NgoVerificationScreenState extends State<NgoVerificationScreen> {
           const SizedBox(height: DonorSpace.sm),
           const DonorMetaLine(
             icon: Icons.lock_outline_rounded,
-            text: NgoStrings.documentsPrototypeNote,
+            text: NgoStrings.documentsNote,
           ),
           const SizedBox(height: DonorSpace.xl),
           FilledButton.icon(
@@ -524,7 +524,7 @@ class _SubmittedSummary extends StatelessWidget {
                 doc.fileName,
                 if (doc.file != null) doc.file!.sizeText,
                 doc.hasFile
-                    ? NgoStrings.documentNotUploaded
+                    ? NgoStrings.documentStoredPrivate
                     : NgoStrings.documentNoFile,
               ].join(' · '),
             ),
@@ -581,7 +581,7 @@ class _DocumentTile extends StatelessWidget {
                   file == null
                       ? NgoStrings.documentNoFile
                       : '${file.type.label} · ${file.sizeText} · '
-                            '${NgoStrings.documentNotUploaded}',
+                            '${NgoStrings.documentStoredPrivate}',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 DropdownButtonFormField<VerificationDocumentType>(

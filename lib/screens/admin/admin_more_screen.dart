@@ -6,6 +6,7 @@ import '../../state/donor_state.dart';
 import '../../widgets/admin/admin_widgets.dart';
 import '../../widgets/confirm_dialog.dart';
 import '../../widgets/donor/donor_components.dart';
+import 'admin_donor_types_screen.dart';
 import 'admin_insight_screens.dart';
 import 'admin_issue_screens.dart';
 import 'admin_profile_screen.dart';
@@ -178,6 +179,16 @@ class AdminMoreScreen extends StatelessWidget {
                     padding: EdgeInsets.zero,
                     child: Column(
                       children: [
+                        _MoreRow(
+                          icon: Icons.storefront_outlined,
+                          title: AdminStrings.donorTypes,
+                          subtitle: AdminStrings.donorTypesSub,
+                          onTap: () => _open(
+                            context,
+                            AdminDonorTypesScreen(state: state),
+                          ),
+                        ),
+                        const Divider(height: 1),
                         _MoreRow(
                           icon: Icons.person_outline,
                           title: 'Admin Profile',

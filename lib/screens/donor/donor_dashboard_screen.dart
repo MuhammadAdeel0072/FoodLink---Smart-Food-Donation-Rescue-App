@@ -7,6 +7,7 @@ import '../../models/donation_model.dart';
 import '../../models/pickup_request_model.dart';
 import '../../state/donor_state.dart';
 import '../../widgets/donor/donor_cards.dart';
+import '../../widgets/common/dashboard_data_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import 'donation_details_screen.dart';
 import 'donation_history_screen.dart';
@@ -53,11 +54,25 @@ class DonorDashboardScreen extends StatelessWidget {
         animation: state,
         builder: (context, _) {
           final donor = state.currentDonor;
-          final active = state.myDonationsByDeadline
+          // Phase 4: aggregates computed once per build from the
+          // two lists below, instead of each stat getter
+          // re-scanning (and re-sorting) donations/requests.
+          final donations = state.myDonationsByDeadline;
+          final active = donations
               .where((d) => _activeStatuses.contains(d.status))
               .toList();
           final priority = active.take(3).toList();
-          final pending = state.pendingRequestCount;
+          final availableCount = donations
+              .where((d) => d.status == DonationStatus.available)
+              .length;
+          final completedCount = donations
+              .where(
+                (d) =>
+                    d.status == DonationStatus.completed ||
+                    d.status == DonationStatus.collected,
+              )
+              .length;
+          final unreadCount = state.unreadNotificationCount;
           // Approved pickups that need the donor: details still to confirm
           // (FR-18) or a new time proposed by the NGO (FR-47).
           final attention = {
@@ -68,14 +83,18 @@ class DonorDashboardScreen extends StatelessWidget {
               r.id: r,
           }.values.toList();
           final requests = state.myRequests;
-
-          int pendingFor(String donationId) => requests
-              .where(
-                (r) =>
-                    r.donationId == donationId &&
-                    r.status == PickupRequestStatus.pending,
-              )
-              .length;
+          final dataState = dashboardDataState(state);
+          final pendingByDonation = <String, int>{};
+          var pending = 0;
+          for (final r in requests) {
+            if (r.status == PickupRequestStatus.pending) {
+              pending++;
+              pendingByDonation[r.donationId] =
+                  (pendingByDonation[r.donationId] ?? 0) + 1;
+            }
+          }
+          int pendingFor(String donationId) =>
+              pendingByDonation[donationId] ?? 0;
 
           return Scaffold(
             appBar: AppBar(
@@ -90,7 +109,7 @@ class DonorDashboardScreen extends StatelessWidget {
               ),
               actions: [
                 DonorNotificationBell(
-                  unread: state.unreadNotificationCount,
+                  unread: unreadCount,
                   onPressed: () =>
                       _open(context, DonorNotificationsScreen(state: state)),
                 ),
@@ -109,183 +128,220 @@ class DonorDashboardScreen extends StatelessWidget {
               ],
             ),
             body: DonorBody(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(
-                  DonorSpace.page,
-                  DonorSpace.sm,
-                  DonorSpace.page,
-                  DonorSpace.xxxl,
-                ),
-                children: [
-                  _HeroCard(
-                    name: donor?.name ?? 'Donor',
-                    activeCount: active.length,
-                    onAdd: () => openAddDonation(context, state),
-                  ),
-                  const SizedBox(height: DonorSpace.lg),
-                  _QuickActions(
-                    actions: [
-                      _QuickAction(
-                        icon: Icons.restaurant_menu_rounded,
-                        label: 'My Donations',
-                        onTap: () =>
-                            _open(context, MyDonationsScreen(state: state)),
-                      ),
-                      _QuickAction(
-                        icon: Icons.local_shipping_outlined,
-                        label: 'Pickup Requests',
-                        badge: pending,
-                        onTap: () =>
-                            _open(context, PickupRequestsScreen(state: state)),
-                      ),
-                      _QuickAction(
-                        icon: Icons.history_rounded,
-                        label: 'History',
-                        onTap: () =>
-                            _open(context, DonationHistoryScreen(state: state)),
-                      ),
-                      _QuickAction(
-                        icon: Icons.person_outline_rounded,
-                        label: 'Profile',
-                        onTap: () =>
-                            _open(context, DonorProfileScreen(state: state)),
-                      ),
-                    ],
-                  ),
-                  if (pending > 0) ...[
-                    const SizedBox(height: DonorSpace.lg),
-                    _RequestsPrompt(
-                      count: pending,
-                      onReview: () => _open(
-                        context,
-                        PickupRequestsScreen(
-                          state: state,
-                          initialFilter: 'Pending',
+              child: dataState.blocking
+                  ? RefreshIndicator(
+                      onRefresh: () => refreshDashboardData(state),
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(
+                          DonorSpace.page,
+                          DonorSpace.lg,
+                          DonorSpace.page,
+                          DonorSpace.xxxl,
                         ),
-                      ),
-                    ),
-                  ],
-                  if (attention.isNotEmpty) ...[
-                    const SizedBox(height: DonorSpace.md),
-                    _PickupsToConfirmPrompt(
-                      count: attention.length,
-                      onTap: () => attention.length == 1
-                          ? _open(
-                              context,
-                              DonationDetailsScreen(
-                                donationId: attention.first.donationId,
-                                state: state,
-                              ),
-                            )
-                          : _open(
-                              context,
-                              PickupRequestsScreen(
-                                state: state,
-                                initialFilter: 'Approved',
-                              ),
-                            ),
-                    ),
-                  ],
-                  const SizedBox(height: DonorSpace.xxl),
-                  const DonorSectionHeader(
-                    title: 'Your impact',
-                    subtitle: 'Updated with every donation and decision',
-                  ),
-                  _StatsGrid(
-                    tiles: [
-                      DonorStatCard(
-                        icon: Icons.inventory_2_outlined,
-                        value: state.totalDonations,
-                        label: 'Total donations',
-                        onTap: () =>
-                            _open(context, MyDonationsScreen(state: state)),
-                      ),
-                      DonorStatCard(
-                        icon: Icons.storefront_outlined,
-                        value: state.availableCount,
-                        label: 'Available',
-                        color: DonorColors.secondary,
-                        background: DonorColors.primarySoft,
-                        onTap: () => _open(
-                          context,
-                          MyDonationsScreen(
-                            state: state,
-                            initialFilter: 'Available',
-                          ),
-                        ),
-                      ),
-                      DonorStatCard(
-                        icon: Icons.mark_email_unread_outlined,
-                        value: pending,
-                        label: 'Pending requests',
-                        color: DonorColors.accentInk,
-                        background: DonorColors.accentSoft,
-                        onTap: () => _open(
-                          context,
-                          PickupRequestsScreen(
-                            state: state,
-                            initialFilter: 'Pending',
-                          ),
-                        ),
-                      ),
-                      DonorStatCard(
-                        icon: Icons.volunteer_activism_outlined,
-                        value: state.completedCount,
-                        label: 'Completed',
-                        color: DonorColors.teal,
-                        background: DonorColors.tealSoft,
-                        onTap: () =>
-                            _open(context, DonationHistoryScreen(state: state)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: DonorSpace.xxl),
-                  DonorSectionHeader(
-                    title: 'Pickup priority',
-                    subtitle: 'Active donations, earliest deadline first',
-                    actionLabel: active.isEmpty ? null : 'View all',
-                    onAction: () =>
-                        _open(context, MyDonationsScreen(state: state)),
-                  ),
-                  if (priority.isEmpty)
-                    DonorCard(
-                      child: DonorEmptyState(
-                        icon: Icons.eco_outlined,
-                        title: 'No active donations',
-                        message:
-                            'Share surplus food and nearby NGOs can request '
-                            'it. It takes about a minute.',
-                        actionLabel: 'Create a donation',
-                        onAction: () => openAddDonation(context, state),
+                        children: [
+                          if (dataState.hasError)
+                            DashboardSyncErrorNotice(state: state)
+                          else
+                            const DashboardLoadingState(),
+                        ],
                       ),
                     )
-                  else
-                    for (final donation in priority)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: DonorSpace.md),
-                        child: DonorDonationCard(
-                          donation: donation,
-                          compact: true,
-                          pendingRequests: pendingFor(donation.id),
-                          onTap: () => _open(
-                            context,
-                            DonationDetailsScreen(
-                              donationId: donation.id,
-                              state: state,
-                            ),
-                          ),
+                  : RefreshIndicator(
+                      onRefresh: () => refreshDashboardData(state),
+                      child: ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(
+                          DonorSpace.page,
+                          DonorSpace.sm,
+                          DonorSpace.page,
+                          DonorSpace.xxxl,
                         ),
+                        children: [
+                          if (dataState.hasError) ...[
+                            DashboardSyncErrorNotice(state: state),
+                            const SizedBox(height: DonorSpace.lg),
+                          ],
+                          _HeroCard(
+                            name: donor?.name ?? 'Donor',
+                            activeCount: active.length,
+                            onAdd: () => openAddDonation(context, state),
+                          ),
+                          const SizedBox(height: DonorSpace.lg),
+                          _QuickActions(
+                            actions: [
+                              _QuickAction(
+                                icon: Icons.restaurant_menu_rounded,
+                                label: 'My Donations',
+                                onTap: () => _open(
+                                  context,
+                                  MyDonationsScreen(state: state),
+                                ),
+                              ),
+                              _QuickAction(
+                                icon: Icons.local_shipping_outlined,
+                                label: 'Pickup Requests',
+                                badge: pending,
+                                onTap: () => _open(
+                                  context,
+                                  PickupRequestsScreen(state: state),
+                                ),
+                              ),
+                              _QuickAction(
+                                icon: Icons.history_rounded,
+                                label: 'History',
+                                onTap: () => _open(
+                                  context,
+                                  DonationHistoryScreen(state: state),
+                                ),
+                              ),
+                              _QuickAction(
+                                icon: Icons.person_outline_rounded,
+                                label: 'Profile',
+                                onTap: () => _open(
+                                  context,
+                                  DonorProfileScreen(state: state),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (pending > 0) ...[
+                            const SizedBox(height: DonorSpace.lg),
+                            _RequestsPrompt(
+                              count: pending,
+                              onReview: () => _open(
+                                context,
+                                PickupRequestsScreen(
+                                  state: state,
+                                  initialFilter: 'Pending',
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (attention.isNotEmpty) ...[
+                            const SizedBox(height: DonorSpace.md),
+                            _PickupsToConfirmPrompt(
+                              count: attention.length,
+                              onTap: () => attention.length == 1
+                                  ? _open(
+                                      context,
+                                      DonationDetailsScreen(
+                                        donationId: attention.first.donationId,
+                                        state: state,
+                                      ),
+                                    )
+                                  : _open(
+                                      context,
+                                      PickupRequestsScreen(
+                                        state: state,
+                                        initialFilter: 'Approved',
+                                      ),
+                                    ),
+                            ),
+                          ],
+                          const SizedBox(height: DonorSpace.xxl),
+                          const DonorSectionHeader(
+                            title: 'Your impact',
+                            subtitle:
+                                'Updated with every donation and decision',
+                          ),
+                          _StatsGrid(
+                            tiles: [
+                              DonorStatCard(
+                                icon: Icons.inventory_2_outlined,
+                                value: donations.length,
+                                label: 'Total donations',
+                                onTap: () => _open(
+                                  context,
+                                  MyDonationsScreen(state: state),
+                                ),
+                              ),
+                              DonorStatCard(
+                                icon: Icons.storefront_outlined,
+                                value: availableCount,
+                                label: 'Available',
+                                color: DonorColors.secondary,
+                                background: DonorColors.primarySoft,
+                                onTap: () => _open(
+                                  context,
+                                  MyDonationsScreen(
+                                    state: state,
+                                    initialFilter: 'Available',
+                                  ),
+                                ),
+                              ),
+                              DonorStatCard(
+                                icon: Icons.mark_email_unread_outlined,
+                                value: pending,
+                                label: 'Pending requests',
+                                color: DonorColors.accentInk,
+                                background: DonorColors.accentSoft,
+                                onTap: () => _open(
+                                  context,
+                                  PickupRequestsScreen(
+                                    state: state,
+                                    initialFilter: 'Pending',
+                                  ),
+                                ),
+                              ),
+                              DonorStatCard(
+                                icon: Icons.volunteer_activism_outlined,
+                                value: completedCount,
+                                label: 'Completed',
+                                color: DonorColors.teal,
+                                background: DonorColors.tealSoft,
+                                onTap: () => _open(
+                                  context,
+                                  DonationHistoryScreen(state: state),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: DonorSpace.xxl),
+                          DonorSectionHeader(
+                            title: 'Pickup priority',
+                            subtitle:
+                                'Active donations, earliest deadline first',
+                            actionLabel: active.isEmpty ? null : 'View all',
+                            onAction: () =>
+                                _open(context, MyDonationsScreen(state: state)),
+                          ),
+                          if (priority.isEmpty)
+                            DonorCard(
+                              child: DonorEmptyState(
+                                icon: Icons.eco_outlined,
+                                title: 'No active donations',
+                                message:
+                                    'Share surplus food and nearby NGOs can request '
+                                    'it. It takes about a minute.',
+                                actionLabel: 'Create a donation',
+                                onAction: () => openAddDonation(context, state),
+                              ),
+                            )
+                          else
+                            for (final donation in priority)
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  bottom: DonorSpace.md,
+                                ),
+                                child: DonorDonationCard(
+                                  donation: donation,
+                                  compact: true,
+                                  pendingRequests: pendingFor(donation.id),
+                                  onTap: () => _open(
+                                    context,
+                                    DonationDetailsScreen(
+                                      donationId: donation.id,
+                                      state: state,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          const SizedBox(height: DonorSpace.md),
+                          const FoodSafetyNote(),
+                        ],
                       ),
-                  const SizedBox(height: DonorSpace.md),
-                  const FoodSafetyNote(),
-                  const SizedBox(height: DonorSpace.lg),
-                  const Text(
-                    'Sample data only — in-memory prototype, not saved after restart.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: DonorColors.muted, fontSize: 12.5),
-                  ),
-                ],
-              ),
+                    ),
             ),
           );
         },

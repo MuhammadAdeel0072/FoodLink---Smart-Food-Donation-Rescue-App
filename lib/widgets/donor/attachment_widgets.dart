@@ -15,9 +15,16 @@ import 'donor_components.dart';
 /// photos upload as base64 slots in Firestore (Spark plan);
 /// verification documents stay device-local.
 
+/// Decode size for a square thumbnail of [size] logical pixels:
+/// the image is decoded at display resolution instead of full
+/// camera resolution (Phase 4 performance — a 1280px upload shown
+/// at 48–96px otherwise decodes and holds the full bitmap).
+int _thumbnailDecodeSize(BuildContext context, double size) =>
+    (size * MediaQuery.devicePixelRatioOf(context)).ceil();
+
 /// Shows one local image file. If the file is missing, moved or cannot
 /// be decoded, a "Photo unavailable" tile is shown instead of an error.
-class LocalPhoto extends StatelessWidget {
+class LocalPhoto extends StatefulWidget {
   const LocalPhoto({
     super.key,
     required this.attachment,
@@ -35,17 +42,48 @@ class LocalPhoto extends StatelessWidget {
       XFile(path).readAsBytes();
 
   @override
+  State<LocalPhoto> createState() => _LocalPhotoState();
+}
+
+class _LocalPhotoState extends State<LocalPhoto> {
+  // Held in state, not created in build: a rebuild must not
+  // re-read the file (Phase 4 performance).
+  late Future<Uint8List> _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _bytes = _load();
+  }
+
+  @override
+  void didUpdateWidget(LocalPhoto oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.attachment.path != widget.attachment.path) {
+      _bytes = _load();
+    }
+  }
+
+  Future<Uint8List> _load() async {
+    final bytes = await LocalPhoto.loader(widget.attachment.path);
+    if (bytes.isEmpty) throw StateError('Empty image.');
+    return bytes;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final size = widget.size;
+    final decodeSize = _thumbnailDecodeSize(context, size);
     return Semantics(
-      label: DonorStrings.photoSemantics(attachment.fileName),
+      label: DonorStrings.photoSemantics(widget.attachment.fileName),
       image: true,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(widget.radius),
         child: SizedBox(
           width: size,
           height: size,
           child: FutureBuilder<Uint8List>(
-            future: _load(),
+            future: _bytes,
             builder: (context, snapshot) {
               if (snapshot.hasError) return _unavailable();
               final bytes = snapshot.data;
@@ -56,6 +94,8 @@ class LocalPhoto extends StatelessWidget {
                 bytes,
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
+                cacheWidth: decodeSize,
+                cacheHeight: decodeSize,
                 errorBuilder: (_, _, _) => _unavailable(),
               );
             },
@@ -65,41 +105,14 @@ class LocalPhoto extends StatelessWidget {
     );
   }
 
-  Future<Uint8List> _load() async {
-    final bytes = await loader(attachment.path);
-    if (bytes.isEmpty) throw StateError('Empty image.');
-    return bytes;
-  }
-
-  Widget _unavailable() => ColoredBox(
-    color: DonorColors.neutralSoft,
-    child: Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(
-          Icons.image_not_supported_outlined,
-          color: DonorColors.neutral,
-          size: size * 0.3,
-        ),
-        if (size >= 72)
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text(
-              DonorStrings.photoUnavailable,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11, color: DonorColors.neutral),
-            ),
-          ),
-      ],
-    ),
-  );
+  Widget _unavailable() => _photoUnavailable(widget.size);
 }
 
 /// One uploaded donation photo, resolved from its slot reference
 /// through the image store under the viewer's own auth (Firestore
 /// rules apply at display time). A missing/forbidden photo shows
 /// the same "Photo unavailable" tile as a missing local file.
-class StoredPhoto extends StatelessWidget {
+class StoredPhoto extends StatefulWidget {
   const StoredPhoto({
     super.key,
     required this.imageRef,
@@ -117,31 +130,65 @@ class StoredPhoto extends StatelessWidget {
   final DonationImageStore? store;
 
   @override
+  State<StoredPhoto> createState() => _StoredPhotoState();
+}
+
+class _StoredPhotoState extends State<StoredPhoto> {
+  // Held in state, not created in build (Phase 4 performance):
+  // previously every rebuild started a fresh downloadBytes —
+  // a Firestore document read plus base64 decode per rebuild.
+  // The store also caches per reference, so remounts and other
+  // widgets showing the same ref share one fetch.
+  Future<Uint8List>? _bytes;
+
+  DonationImageStore? get _store =>
+      widget.store ?? DonorState.instance.imageStore;
+
+  @override
+  void initState() {
+    super.initState();
+    _bytes = _store?.downloadBytes(widget.imageRef);
+  }
+
+  @override
+  void didUpdateWidget(StoredPhoto oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageRef != widget.imageRef ||
+        !identical(oldWidget.store, widget.store)) {
+      _bytes = _store?.downloadBytes(widget.imageRef);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final imageStore = store ?? DonorState.instance.imageStore;
+    final size = widget.size;
+    final decodeSize = _thumbnailDecodeSize(context, size);
+    final bytes = _bytes;
     return Semantics(
-      label: DonorStrings.photoSemantics(imageRef.split('/').last),
+      label: DonorStrings.photoSemantics(widget.imageRef.split('/').last),
       image: true,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
+        borderRadius: BorderRadius.circular(widget.radius),
         child: SizedBox(
           width: size,
           height: size,
-          child: imageStore == null
-              ? _unavailable()
+          child: bytes == null
+              ? _photoUnavailable(size)
               : FutureBuilder<Uint8List>(
-                  future: imageStore.downloadBytes(imageRef),
+                  future: bytes,
                   builder: (context, snapshot) {
-                    if (snapshot.hasError) return _unavailable();
-                    final bytes = snapshot.data;
-                    if (bytes == null) {
+                    if (snapshot.hasError) return _photoUnavailable(size);
+                    final data = snapshot.data;
+                    if (data == null) {
                       return const ColoredBox(color: DonorColors.surfaceAlt);
                     }
                     return Image.memory(
-                      bytes,
+                      data,
                       fit: BoxFit.cover,
                       gaplessPlayback: true,
-                      errorBuilder: (_, _, _) => _unavailable(),
+                      cacheWidth: decodeSize,
+                      cacheHeight: decodeSize,
+                      errorBuilder: (_, _, _) => _photoUnavailable(size),
                     );
                   },
                 ),
@@ -149,30 +196,31 @@ class StoredPhoto extends StatelessWidget {
       ),
     );
   }
-
-  Widget _unavailable() => ColoredBox(
-    color: DonorColors.neutralSoft,
-    child: Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Icon(
-          Icons.image_not_supported_outlined,
-          color: DonorColors.neutral,
-          size: size * 0.3,
-        ),
-        if (size >= 72)
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Text(
-              DonorStrings.photoUnavailable,
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11, color: DonorColors.neutral),
-            ),
-          ),
-      ],
-    ),
-  );
 }
+
+/// The shared "Photo unavailable" tile for a [size] thumbnail.
+Widget _photoUnavailable(double size) => ColoredBox(
+  color: DonorColors.neutralSoft,
+  child: Column(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      Icon(
+        Icons.image_not_supported_outlined,
+        color: DonorColors.neutral,
+        size: size * 0.3,
+      ),
+      if (size >= 72)
+        const Padding(
+          padding: EdgeInsets.only(top: 4),
+          child: Text(
+            DonorStrings.photoUnavailable,
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 11, color: DonorColors.neutral),
+          ),
+        ),
+    ],
+  ),
+);
 
 /// Read-only horizontal strip of donation photos: uploaded photos
 /// ([imageRefs]) first, then any not-yet-uploaded local picks.

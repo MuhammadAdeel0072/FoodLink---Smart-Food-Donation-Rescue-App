@@ -7,15 +7,15 @@ class NgoStrings {
   // Navigation
   static const String navHome = 'Home';
   static const String navExplore = 'Explore';
-  static const String navRequests = 'My Requests';
+  static const String navRequests = 'Requests';
   static const String navNotifications = 'Notifications';
   static const String navProfile = 'Profile';
 
   // Verification (FR-21 – FR-25)
   static const String verificationTitle = 'Verification';
   static const String demoVerifiedNote =
-      'Demo data: this sample organisation is marked verified for the '
-      'prototype. It has not been reviewed by a real administrator.';
+      'Sample organisation: marked verified for demonstration. It has '
+      'not been reviewed by an administrator.';
   static String verificationExplain(String status) {
     switch (status) {
       case 'Draft':
@@ -37,11 +37,10 @@ class NgoStrings {
     return '';
   }
 
-  static const String documentsPrototypeNote =
-      'Prototype: documents stay private on this device and are shown only '
-      'to you and FoodLink administrators. They are not uploaded; secure '
-      'private upload arrives with Firebase Storage.';
-  static const String documentNotUploaded = 'Stored on this device';
+  static const String documentsNote =
+      'Documents are stored privately and shown only to you and '
+      'FoodLink administrators.';
+  static const String documentStoredPrivate = 'Stored privately';
   static const String addDocument = 'Add document';
   static String documentRules(String types, String size, int count) =>
       '$types · up to $size each · registration certificate required · up '
@@ -170,6 +169,5 @@ class NgoStrings {
   static const String issueSubmitted =
       'Issue reported. An administrator will review it.';
   static const String issueAdminNote =
-      'An administrator reviews each report and records the outcome here. '
-      'Prototype: reports are kept only for this app session.';
+      'An administrator reviews each report and records the outcome here.';
 }

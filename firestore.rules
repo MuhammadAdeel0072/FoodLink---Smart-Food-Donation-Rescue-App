@@ -26,8 +26,20 @@
 //     update/delete). ngoVerifications/{id} stays server-only:
 //     the app does not write it; decisions are audited in
 //     auditLogs instead.
-//   * Email verification is read from the caller's own Auth token
-//     (isEligibleNgoSelf); there is no emailVerified mirror field.
+//   * Email verification is read from the caller's own Auth token;
+//     there is no emailVerified mirror field. Protected operations
+//     require it: hasActiveRole() (hence isAdmin / isActiveDonor /
+//     isActiveNgoRole) and isVerifiedNgo() both demand
+//     email_verified == true, matching the app's verification gate
+//     (no dashboard until verified, every role alike). Setup stays
+//     possible unverified through the isOwner branches only:
+//     registration (users create, legacy shell completion), NGO
+//     profile create / content edit / submit-to-pending, reading
+//     your own users/ngoProfiles documents, and own deviceTokens.
+//     An Admin whose email is unverified is locked out of every
+//     admin branch until the address is verified (inbox link or
+//     Console) — there is no silent exemption; see
+//     docs/firebase/admin-provisioning.md.
 //
 // Phase 6 privacy split (docs/firebase/pickup-requests.md):
 //   * donations/{id} never carries exact address, pickup
@@ -54,6 +66,17 @@
 // = number of non-empty slots, slots filled contiguously from 1).
 // Donations reference slots as 'donationImages/{donationId}/imageN'
 // (N=1..5) in imageRefs. Image reads mirror donation reads.
+//
+// Dynamic donor types (Phase 3, docs/firebase/app-config.md):
+// appConfig/donorTypes holds the Admin-managed category list
+// {categories: [{name, active, sortOrder}], updatedAt, updatedBy}.
+// It is the ONLY publicly readable document (registration is
+// pre-auth; the list is not sensitive): get on that one docId,
+// list denied, writes Admin-only with full shape validation.
+// users/{uid}.donorType is a plain bounded string (Donor 1..50 —
+// a configured category or the donor's "Other" free text;
+// NGO/Admin ''), so deactivating/removing a category never
+// rewrites an account.
 //
 // Admin is monitoring/moderation only (DEC-06): moderate listings,
 // close disputes, read workflow documents, suspend accounts,
@@ -103,13 +126,20 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
     // Role + active status from users/{uid} (document-based
-    // authorisation; no custom claims). Missing/malformed
-    // documents fail closed.
+    // authorisation; no custom claims) AND a verified Auth email:
+    // every protected operation funnels through here (isAdmin /
+    // isActiveDonor / isActiveNgoRole), so an unverified account —
+    // Admin included — can do setup only (isOwner branches), never
+    // protected work. Missing/malformed documents and a missing
+    // email_verified claim fail closed.
     function hasActiveRole(role) {
       // Let-cached (expression budget): the user document is read
       // once; the ternary keeps the get behind the exists guard so
       // a missing document still fails closed without erroring.
+      // The token check is first: it is cheap and short-circuits
+      // the document read for unverified callers.
       let u = isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? userData(request.auth.uid) : {};
       return u.get('role', '') == role
@@ -202,11 +232,13 @@ service cloud.firestore {
         return boundedString(request.resource.data.get('displayName', null), 1, 100)
           && boundedString(request.resource.data.get('phone', null), 0, 32);
       }
-      // Donor: non-empty donorType enum; NGO: donorType ''.
+      // Donor: donorType is any bounded non-empty string (Phase 3:
+      // an Admin-configured category or the donor's "Other" free
+      // text, stored as entered); NGO: donorType ''.
       function validRoleDonorType() {
         return (request.resource.data.get('role', '') == 'Donor'
-            && request.resource.data.get('donorType', null)
-                 in ['Household', 'Restaurant', 'Bakery', 'Supermarket'])
+            && boundedString(
+                 request.resource.data.get('donorType', null), 1, 50))
           || (request.resource.data.get('role', '') == 'NGO'
             && request.resource.data.get('donorType', null) == '');
       }
@@ -246,8 +278,14 @@ service cloud.firestore {
           && affected().hasOnly(
             ['displayName', 'phone', 'donorType', 'updatedAt'])
           && validUserClientFields()
-          && request.resource.data.get('donorType', null)
-               in ['', 'Household', 'Restaurant', 'Bakery', 'Supermarket'])
+          && ((resource.data.get('role', '') == 'Donor'
+                && boundedString(
+                     request.resource.data.get('donorType', null), 1, 50))
+              || (resource.data.get('role', '') in ['NGO', 'Admin']
+                && request.resource.data.get('donorType', null) == '')
+              || (!('role' in resource.data)
+                && boundedString(
+                     request.resource.data.get('donorType', null), 0, 50))))
         || (isOwner(uid)
           && !('role' in resource.data)
           && !('accountStatus' in resource.data)
@@ -268,6 +306,84 @@ service cloud.firestore {
                in ['active', 'suspended'])
       );
       allow delete: if false;
+    }
+
+    // appConfig/donorTypes — Admin-managed donor-type categories
+    // (Phase 3, docs/firebase/app-config.md). The single publicly
+    // readable document: registration is pre-auth and the category
+    // list is not sensitive. Least privilege: get only on the
+    // donorTypes docId, list denied, every other appConfig
+    // document denied, writes Admin-only (isAdmin includes the
+    // email_verified requirement) with exact shape validation.
+    // Helpers live inside the match (database-scope function
+    // budget); the per-category check is unrolled because rules
+    // have no list iteration — size guards short-circuit, so a
+    // typical 4-category write evaluates only 4 entries.
+    match /appConfig/{docId} {
+      // Expression-budget note: a 30-category write must stay under
+      // the 1000-expression cap, so validation is kept minimal --
+      // keys().size()==3 + hasOnly implies hasAll, and missing keys
+      // fail the typed get() checks below (null name/active, -1
+      // sortOrder), so no separate presence checks are needed.
+      function validCategory(c) {
+        return c is map
+          && c.keys().size() == 3
+          && c.keys().hasOnly(['name', 'active', 'sortOrder'])
+          && boundedString(c.get('name', null), 1, 50)
+          && c.get('active', null) is bool
+          && c.get('sortOrder', -1) >= 0
+          && c.get('sortOrder', 1001) <= 1000;
+      }
+      function validCategories(cats) {
+        let n = cats is list ? cats.size() : 31;
+        return n <= 30
+          && (n < 1 || validCategory(cats[0]))
+          && (n < 2 || validCategory(cats[1]))
+          && (n < 3 || validCategory(cats[2]))
+          && (n < 4 || validCategory(cats[3]))
+          && (n < 5 || validCategory(cats[4]))
+          && (n < 6 || validCategory(cats[5]))
+          && (n < 7 || validCategory(cats[6]))
+          && (n < 8 || validCategory(cats[7]))
+          && (n < 9 || validCategory(cats[8]))
+          && (n < 10 || validCategory(cats[9]))
+          && (n < 11 || validCategory(cats[10]))
+          && (n < 12 || validCategory(cats[11]))
+          && (n < 13 || validCategory(cats[12]))
+          && (n < 14 || validCategory(cats[13]))
+          && (n < 15 || validCategory(cats[14]))
+          && (n < 16 || validCategory(cats[15]))
+          && (n < 17 || validCategory(cats[16]))
+          && (n < 18 || validCategory(cats[17]))
+          && (n < 19 || validCategory(cats[18]))
+          && (n < 20 || validCategory(cats[19]))
+          && (n < 21 || validCategory(cats[20]))
+          && (n < 22 || validCategory(cats[21]))
+          && (n < 23 || validCategory(cats[22]))
+          && (n < 24 || validCategory(cats[23]))
+          && (n < 25 || validCategory(cats[24]))
+          && (n < 26 || validCategory(cats[25]))
+          && (n < 27 || validCategory(cats[26]))
+          && (n < 28 || validCategory(cats[27]))
+          && (n < 29 || validCategory(cats[28]))
+          && (n < 30 || validCategory(cats[29]));
+      }
+      function validDonorTypesDoc() {
+        return request.resource.data.keys().size() == 3
+          && request.resource.data.keys().hasOnly(
+            ['categories', 'updatedAt', 'updatedBy'])
+          && validCategories(
+               request.resource.data.get('categories', null))
+          && serverUpdatedAt()
+          && request.resource.data.get('updatedBy', '')
+               == request.auth.uid;
+      }
+
+      allow get: if docId == 'donorTypes';
+      allow list: if false;
+      allow create, update: if docId == 'donorTypes'
+        && isAdmin() && validDonorTypesDoc();
+      allow delete: if docId == 'donorTypes' && isAdmin();
     }
 
     // ngoProfiles/{uid} — one document per NGO organisation.
@@ -404,10 +520,13 @@ service cloud.firestore {
 
     // ---- Phase 5/6 shared helpers --------------------------------
 
-    // Verified, active NGO from account documents only. Missing
-    // profile documents fail closed.
+    // Verified, active NGO from account documents, with a verified
+    // Auth email (browse/read branches use this directly, not via
+    // hasActiveRole). Missing profile documents and a missing
+    // email_verified claim fail closed.
     function isVerifiedNgo() {
       let u = isSignedIn()
+        && request.auth.token.get('email_verified', false) == true
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         ? userData(request.auth.uid) : {};
       let p = isSignedIn()

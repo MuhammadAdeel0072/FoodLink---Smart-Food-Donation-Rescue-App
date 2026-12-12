@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../core/strings/account_strings.dart';
 import '../models/user_model.dart';
 import '../models/user_role.dart';
 import 'auth_repository.dart';
@@ -45,9 +46,15 @@ class InMemoryLocalAuthRepository implements AuthRepository {
   /// Emails a password-reset email was "sent" to, in order (Phase 3).
   final List<String> passwordResetEmailsSent = <String>[];
 
-  /// Set by a test to force the next [sendEmailVerification] to fail
-  /// with a [StateError] carrying this message.
+  /// Set by a test to force the next verification send (registration's
+  /// or [sendEmailVerification]'s) to fail with a [StateError]
+  /// carrying this message.
   String? throwNextVerificationError;
+
+  String? _verificationSendFailure;
+
+  @override
+  String? get verificationSendFailure => _verificationSendFailure;
 
   /// Set by a test to force the next [sendPasswordResetEmail] to fail
   /// with an [ArgumentError] carrying this message.
@@ -114,6 +121,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
       phone: phone,
       password: password,
       role: role,
+      donorType: donorType,
     );
     if (_users.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw AccountFieldError(
@@ -131,16 +139,25 @@ class InMemoryLocalAuthRepository implements AuthRepository {
       email: cleanEmail,
       phone: phone.trim(),
       role: role.label,
-      donorType: donorType ?? 'Household',
+      donorType: role == UserRole.ngo ? '' : (donorType?.trim() ?? 'Household'),
     );
     _users.add(user);
     // The credential lives only in this fake's map, never on the model.
     _credentials[cleanEmail] = password;
     _setCurrentUser(user);
     // Phase 3 (FR-03): registration sends the verification email,
-    // mirroring the Firebase implementation (best effort there; the
-    // fake never fails a send except through throwNextVerificationError).
-    verificationEmailsSent.add(cleanEmail);
+    // mirroring the Firebase implementation. A forced failure is
+    // recorded in [verificationSendFailure] (registration still
+    // succeeds), exactly like the real repository.
+    final forced = throwNextVerificationError;
+    throwNextVerificationError = null;
+    if (forced != null) {
+      _verificationSendFailure =
+          '${AccountStrings.verificationSendFailedOnRegister} ($forced)';
+    } else {
+      _verificationSendFailure = null;
+      verificationEmailsSent.add(cleanEmail);
+    }
     return user;
   }
 
@@ -157,6 +174,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     if (user.first.status == AccountStatus.suspended) {
       throw ArgumentError('This account is suspended.');
     }
+    _verificationSendFailure = null;
     _setCurrentUser(user.first);
     return user.first;
   }
@@ -198,6 +216,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
 
   @override
   Future<void> logout() async {
+    _verificationSendFailure = null;
     _setCurrentUser(null);
   }
 
@@ -211,6 +230,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     final forced = throwNextVerificationError;
     throwNextVerificationError = null;
     if (forced != null) throw StateError(forced);
+    _verificationSendFailure = null;
     verificationEmailsSent.add(_currentUser!.email);
   }
 
@@ -239,7 +259,7 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     if (stored.isEmpty) return user;
     final updated = stored.first;
     if (identical(updated, user)) return user;
-    // Emit so the gate, the banner and the NGO request guard see the
+    // Emit so the gate, the verification screen and the NGO request guard see the
     // new flag without a re-login. This never signs the user out.
     _setCurrentUser(updated);
     return updated;

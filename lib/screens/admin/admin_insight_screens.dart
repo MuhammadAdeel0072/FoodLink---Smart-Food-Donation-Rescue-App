@@ -135,8 +135,7 @@ class _AdminReportsScreenState extends State<AdminReportsScreen> {
             icon: Icons.info_outline,
             text:
                 'Beneficiary figures are aggregate counts entered by NGOs; '
-                'no individual identities are stored (BR-18). Prototype data '
-                'lives only in this app session.',
+                'no individual identities are stored (BR-18).',
           ),
         ];
       },
@@ -267,11 +266,12 @@ class _AdminAuditLogScreenState extends State<AdminAuditLogScreen> {
         return [
           const DonorNotice(
             tone: DonorTone.info,
-            message: AdminStrings.prototypeAuditNote,
+            message: AdminStrings.auditNote,
           ),
           const SizedBox(height: DonorSpace.lg),
           TextField(
             decoration: const InputDecoration(
+              labelText: 'Search audit log',
               prefixIcon: Icon(Icons.search_rounded),
               hintText: 'Search actor, record, action or reason',
             ),

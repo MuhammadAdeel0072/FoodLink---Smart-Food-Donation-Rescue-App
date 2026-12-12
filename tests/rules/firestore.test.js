@@ -1668,3 +1668,361 @@ describe('deviceTokens: own-token only (Phase 9)', () => {
     await assertFails(deleteDoc(ref('admin1', 'pushDeliveries/n1')));
   });
 });
+
+describe('email verification gate: protected ops need email_verified', () => {
+  // hasActiveRole()/isVerifiedNgo() demand email_verified == true
+  // in the caller's token (matching the app's verification gate).
+  // The *NoEmail actors have valid active role documents, so only
+  // the email flag can be denying them. Setup through isOwner
+  // branches (registration, NGO profile create/submit, own reads)
+  // must keep working unverified.
+  const imgDoc = (over = {}) => ({
+    donorUid: 'donorNoEmail',
+    count: 1,
+    data1: 'aGVsbG8=',
+    data2: '', data3: '', data4: '', data5: '',
+    type1: 'image/jpeg',
+    type2: '', type3: '', type4: '', type5: '',
+    updatedAt: serverTimestamp(),
+    ...over,
+  });
+
+  it('unverified donor cannot create a donation', async () => {
+    await assertFails(
+      setDoc(
+        ref('donorNoEmail', 'donations/donNew'),
+        donationCreate('donNew', {
+          donorUid: 'donorNoEmail',
+          donorName: 'Donor No Email',
+        }),
+      ),
+    );
+  });
+
+  it('unverified donor cannot write donation images', async () => {
+    await seedDoc(
+      'donations/donNoEmail',
+      donationDoc({ donorUid: 'donorNoEmail', donorName: 'Donor No Email' }),
+    );
+    await assertFails(
+      setDoc(ref('donorNoEmail', 'donationImages/donNoEmail'), imgDoc()),
+    );
+  });
+
+  it('unverified admin cannot act as admin', async () => {
+    // Suspend another account, read another user, append audit:
+    // every isAdmin() branch is gated on the verified email.
+    await assertFails(
+      upd('adminNoEmail', 'users/donor1', { accountStatus: 'suspended' }),
+    );
+    await assertFails(getDoc(ref('adminNoEmail', 'users/donor1')));
+    await assertFails(
+      setDoc(ref('adminNoEmail', 'auditLogs/aNoEmail'), {
+        actorUid: 'adminNoEmail',
+        actorRole: 'Admin',
+        action: 'accountSuspended',
+        targetType: 'account',
+        targetId: 'donor1',
+        targetUid: 'donor1',
+        fromState: 'active',
+        toState: 'suspended',
+        reason: 'Policy',
+        createdAt: serverTimestamp(),
+      }),
+    );
+    // Reading its OWN user document still works (setup branch).
+    await assertSucceeds(getDoc(ref('adminNoEmail', 'users/adminNoEmail')));
+  });
+
+  it('verified NGO with unverified email cannot browse or read images',
+    async () => {
+      await seedDoc('donationImages/don1', imgDoc({
+        donorUid: 'donor1',
+        updatedAt: hours(-1),
+      }));
+      await seedDoc('donationPrivate/don1', donationPrivateDoc());
+      await assertFails(getDoc(ref('ngoNoEmail', 'donations/don1')));
+      await assertFails(getDoc(ref('ngoNoEmail', 'donationImages/don1')));
+      await assertFails(
+        getDoc(ref('ngoNoEmail', 'donationPrivate/don1')),
+      );
+    });
+
+  it('unverified donor registration and own-profile setup succeed',
+    async () => {
+      await assertSucceeds(
+        setDoc(ref('newDonorNoEmail', 'users/newDonorNoEmail'), {
+          displayName: 'New Donor',
+          phone: '',
+          email: 'newDonorNoEmail@example.com',
+          donorType: 'Household',
+          role: 'Donor',
+          accountStatus: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        getDoc(ref('newDonorNoEmail', 'users/newDonorNoEmail')),
+      );
+      await assertSucceeds(
+        upd('newDonorNoEmail', 'users/newDonorNoEmail', {
+          displayName: 'New Donor Renamed',
+        }),
+      );
+    });
+
+  it('unverified NGO registration, profile create and submit succeed',
+    async () => {
+      await assertSucceeds(
+        setDoc(ref('newNgoNoEmail', 'users/newNgoNoEmail'), {
+          displayName: 'New NGO',
+          phone: '',
+          email: 'newNgoNoEmail@example.com',
+          donorType: '',
+          role: 'NGO',
+          accountStatus: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        setDoc(ref('newNgoNoEmail', 'ngoProfiles/newNgoNoEmail'), {
+          organizationName: 'Org',
+          contactPerson: '',
+          officialEmail: '',
+          phone: '',
+          address: '',
+          serviceArea: '',
+          description: '',
+          workingArea: '',
+          communitiesServed: '',
+          verificationStatus: 'notSubmitted',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      // Content edit and submit-to-pending are setup, allowed.
+      await assertSucceeds(
+        upd('newNgoNoEmail', 'ngoProfiles/newNgoNoEmail', {
+          organizationName: 'Org Renamed',
+        }),
+      );
+      await assertSucceeds(
+        upd('newNgoNoEmail', 'ngoProfiles/newNgoNoEmail', {
+          verificationStatus: 'pending',
+        }),
+      );
+    });
+
+  it('unverified owner still reads own donation (owner branch)',
+    async () => {
+      await seedDoc(
+        'donations/donNoEmail',
+        donationDoc({
+          donorUid: 'donorNoEmail',
+          donorName: 'Donor No Email',
+        }),
+      );
+      await assertSucceeds(
+        getDoc(ref('donorNoEmail', 'donations/donNoEmail')),
+      );
+    });
+});
+
+// Phase 3: dynamic donor types (docs/firebase/app-config.md).
+describe('appConfig/donorTypes + bounded donorType', () => {
+  const categories = (overrides = []) => [
+    { name: 'Household', active: true, sortOrder: 0 },
+    { name: 'Cafe', active: false, sortOrder: 1 },
+    ...overrides,
+  ];
+  const configDoc = (overrides = {}) => ({
+    categories: categories(),
+    updatedAt: serverTimestamp(),
+    updatedBy: 'admin1',
+    ...overrides,
+  });
+  const seedConfig = () =>
+    seedDoc('appConfig/donorTypes', {
+      categories: categories(),
+      updatedAt: hours(-1),
+      updatedBy: 'admin1',
+    });
+
+  it('donorTypes is publicly readable (pre-auth registration)', async () => {
+    // Absent document: get succeeds (client falls back to defaults).
+    await assertSucceeds(getDoc(ref('guest', 'appConfig/donorTypes')));
+    await seedConfig();
+    await assertSucceeds(getDoc(ref('guest', 'appConfig/donorTypes')));
+    await assertSucceeds(getDoc(ref('donor1', 'appConfig/donorTypes')));
+    await assertSucceeds(getDoc(ref('admin1', 'appConfig/donorTypes')));
+  });
+
+  it('list and every other appConfig document are denied', async () => {
+    await seedConfig();
+    await seedDoc('appConfig/other', { secret: true });
+    await assertFails(getDocs(collection(db('guest'), 'appConfig')));
+    await assertFails(getDocs(collection(db('admin1'), 'appConfig')));
+    await assertFails(getDoc(ref('guest', 'appConfig/other')));
+    await assertFails(getDoc(ref('admin1', 'appConfig/other')));
+    await assertFails(
+      setDoc(ref('admin1', 'appConfig/other'), configDoc()),
+    );
+  });
+
+  it('admin creates/updates/deletes; save batches with auditLogs',
+    async () => {
+      await assertSucceeds(
+        setDoc(ref('admin1', 'appConfig/donorTypes'), configDoc()),
+      );
+      // The client save: config + append-only audit entry, one batch.
+      const batch = writeBatch(db('admin1'));
+      batch.set(
+        ref('admin1', 'appConfig/donorTypes'),
+        configDoc({
+          categories: [
+            { name: 'Cafe', active: true, sortOrder: 0 },
+          ],
+        }),
+      );
+      batch.set(doc(collection(db('admin1'), 'auditLogs')), {
+        actorUid: 'admin1',
+        action: 'donorTypeCategoryAdded',
+        targetId: 'donorTypes',
+        details: 'Added donor type "Cafe".',
+        createdAt: serverTimestamp(),
+      });
+      await assertSucceeds(batch.commit());
+      await assertFails(deleteDoc(ref('donor1', 'appConfig/donorTypes')));
+      await assertSucceeds(deleteDoc(ref('admin1', 'appConfig/donorTypes')));
+    });
+
+  it('non-admin writes are denied (incl. claim-only/suspended/'
+     + 'unverified admin)', async () => {
+    for (const actor of [
+      'guest',
+      'donor1',
+      'ngo1',
+      'adminClaimOnly',
+      'adminSuspended',
+      'adminNoEmail',
+    ]) {
+      await assertFails(
+        setDoc(
+          ref(actor, 'appConfig/donorTypes'),
+          configDoc({ updatedBy: actor }),
+        ),
+      );
+    }
+    await seedConfig();
+    await assertFails(
+      setDoc(ref('donor1', 'appConfig/donorTypes'), configDoc()),
+    );
+    await assertFails(deleteDoc(ref('ngo1', 'appConfig/donorTypes')));
+  });
+
+  it('malformed config documents are denied', async () => {
+    const bad = [
+      configDoc({ extra: true }),
+      configDoc({ updatedBy: 'someone-else' }),
+      configDoc({ updatedAt: hours(-1) }),
+      configDoc({ categories: 'Household' }),
+      configDoc({
+        categories: Array.from({ length: 31 }, (_, i) => ({
+          name: `Type ${i}`,
+          active: true,
+          sortOrder: i,
+        })),
+      }),
+      configDoc({
+        categories: [
+          { name: 'Cafe', active: true, sortOrder: 0, icon: 'x' },
+        ],
+      }),
+      configDoc({
+        categories: [{ name: '', active: true, sortOrder: 0 }],
+      }),
+      configDoc({
+        categories: [
+          { name: 'x'.repeat(51), active: true, sortOrder: 0 },
+        ],
+      }),
+      configDoc({
+        categories: [{ name: 'Cafe', active: 'yes', sortOrder: 0 }],
+      }),
+      configDoc({
+        categories: [{ name: 'Cafe', active: true, sortOrder: -1 }],
+      }),
+      configDoc({
+        categories: [{ name: 'Cafe', active: true, sortOrder: '0' }],
+      }),
+      configDoc({ categories: [{ name: 'Cafe', active: true }] }),
+    ];
+    for (const data of bad) {
+      await assertFails(setDoc(ref('admin1', 'appConfig/donorTypes'), data));
+    }
+    // Missing updatedBy entirely.
+    const { updatedBy, ...noUpdatedBy } = configDoc();
+    await assertFails(
+      setDoc(ref('admin1', 'appConfig/donorTypes'), noUpdatedBy),
+    );
+    // 30 categories exactly is allowed (expression-budget probe).
+    await assertSucceeds(
+      setDoc(
+        ref('admin1', 'appConfig/donorTypes'),
+        configDoc({
+          categories: Array.from({ length: 30 }, (_, i) => ({
+            name: `Type ${i}`,
+            active: i % 2 === 0,
+            sortOrder: i,
+          })),
+        }),
+      ),
+    );
+  });
+
+  it('registration accepts a custom donorType, rejects overlong',
+    async () => {
+      const shell = (overrides = {}) => ({
+        displayName: 'New User',
+        phone: '',
+        email: 'newUser@example.com',
+        donorType: 'Catering Service',
+        role: 'Donor',
+        accountStatus: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        ...overrides,
+      });
+      await assertSucceeds(setDoc(ref('newUser', 'users/newUser'), shell()));
+      await assertFails(
+        setDoc(
+          ref('unprovisioned', 'users/unprovisioned'),
+          shell({
+            email: 'unprovisioned@example.com',
+            donorType: 'x'.repeat(51),
+          }),
+        ),
+      );
+    });
+
+  it('profile update: donor custom ok, empty/overlong denied; '
+     + 'NGO/Admin must stay empty', async () => {
+    await assertSucceeds(
+      upd('donor1', 'users/donor1', { donorType: 'Catering Service' }),
+    );
+    await assertFails(upd('donor1', 'users/donor1', { donorType: '' }));
+    await assertFails(
+      upd('donor1', 'users/donor1', { donorType: 'x'.repeat(51) }),
+    );
+    await assertFails(
+      upd('ngo1', 'users/ngo1', { donorType: 'Catering Service' }),
+    );
+    await assertSucceeds(upd('ngo1', 'users/ngo1', { donorType: '' }));
+    await assertFails(
+      upd('admin1', 'users/admin1', { donorType: 'Household' }),
+    );
+    await assertSucceeds(upd('admin1', 'users/admin1', { donorType: '' }));
+  });
+});

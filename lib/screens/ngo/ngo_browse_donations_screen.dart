@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/donor_theme.dart';
 import '../../models/donation_model.dart';
 import '../../state/donor_state.dart';
+import '../../widgets/common/dashboard_data_state.dart';
 import '../../widgets/donor/donor_components.dart';
 import '../../widgets/ngo/ngo_widgets.dart';
 import 'ngo_actions.dart';
@@ -71,6 +72,13 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
 
   DonorState get _state => widget._state ?? DonorState.instance;
 
+  int get _activeFilterCount =>
+      (_category != null ? 1 : 0) +
+      (_area != null ? 1 : 0) +
+      (_deadline != DeadlineFilter.any ? 1 : 0) +
+      (_minQuantity != null ? 1 : 0) +
+      (_pickup != PickupAvailability.any ? 1 : 0);
+
   bool get _hasFilters =>
       _query.isNotEmpty ||
       _category != null ||
@@ -95,6 +103,16 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
       _minQuantity = null;
       _pickup = PickupAvailability.any;
     });
+  }
+
+  /// Real refresh (Phase 4): re-read donations + pickup data
+  /// from Firestore, then re-run expiry over the fresh cache.
+  /// This used to only process expiry over the stale cache and
+  /// repaint, so new donations never appeared on refresh.
+  Future<void> _refresh() async {
+    final state = _state;
+    await refreshDashboardData(state);
+    state.processExpiry();
   }
 
   @override
@@ -128,18 +146,12 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
                 IconButton(
                   tooltip: 'Refresh',
                   icon: const Icon(Icons.refresh_rounded),
-                  onPressed: () {
-                    state.processExpiry();
-                    state.refresh();
-                  },
+                  onPressed: _refresh,
                 ),
               ],
             ),
             body: NgoPage(
-              onRefresh: () async {
-                state.processExpiry();
-                state.refresh();
-              },
+              onRefresh: _refresh,
               children: [
                 if (blocked != null) ...[
                   DonorNotice(
@@ -168,133 +180,170 @@ class _NgoBrowseDonationsScreenState extends State<NgoBrowseDonationsScreen> {
                   onChanged: (value) => setState(() => _query = value),
                 ),
                 const SizedBox(height: DonorSpace.md),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 520;
-                    final width = wide
-                        ? (constraints.maxWidth - 24) / 3
-                        : constraints.maxWidth;
-                    return Wrap(
-                      spacing: DonorSpace.md,
-                      runSpacing: DonorSpace.md,
-                      children: [
-                        SizedBox(
-                          width: width,
-                          child: DropdownButtonFormField<String?>(
-                            key: ValueKey('category-$_category'),
-                            initialValue: _category,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Category',
-                            ),
-                            items: [
-                              const DropdownMenuItem<String?>(
-                                value: null,
-                                child: Text('All categories'),
-                              ),
-                              for (final c in foodCategories)
-                                DropdownMenuItem<String?>(
-                                  value: c,
-                                  child: Text(c),
+                // Filters collapse behind one row so the donation list
+                // is what fills the screen; the subtitle keeps the
+                // active-filter count visible while collapsed.
+                DonorCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: DonorSpace.lg,
+                  ),
+                  child: ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(
+                      bottom: DonorSpace.lg,
+                    ),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    leading: const Icon(
+                      Icons.tune_rounded,
+                      color: DonorColors.primary,
+                    ),
+                    title: const Text(
+                      'Filters',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      _activeFilterCount == 0
+                          ? 'Category, deadline, location and more'
+                          : '$_activeFilterCount active',
+                      style: const TextStyle(color: DonorColors.muted),
+                    ),
+                    children: [
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final wide = constraints.maxWidth >= 520;
+                          final width = wide
+                              ? (constraints.maxWidth - 24) / 3
+                              : constraints.maxWidth;
+                          return Wrap(
+                            spacing: DonorSpace.md,
+                            runSpacing: DonorSpace.md,
+                            children: [
+                              SizedBox(
+                                width: width,
+                                child: DropdownButtonFormField<String?>(
+                                  key: ValueKey('category-$_category'),
+                                  initialValue: _category,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Category',
+                                  ),
+                                  items: [
+                                    const DropdownMenuItem<String?>(
+                                      value: null,
+                                      child: Text('All categories'),
+                                    ),
+                                    for (final c in foodCategories)
+                                      DropdownMenuItem<String?>(
+                                        value: c,
+                                        child: Text(c),
+                                      ),
+                                  ],
+                                  onChanged: (v) =>
+                                      setState(() => _category = v),
                                 ),
-                            ],
-                            onChanged: (v) => setState(() => _category = v),
-                          ),
-                        ),
-                        SizedBox(
-                          width: width,
-                          child: DropdownButtonFormField<DeadlineFilter>(
-                            key: ValueKey('deadline-$_deadline'),
-                            initialValue: _deadline,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Safe-use deadline',
-                            ),
-                            items: [
-                              for (final f in DeadlineFilter.values)
-                                DropdownMenuItem(
-                                  value: f,
-                                  child: Text(f.label),
-                                ),
-                            ],
-                            onChanged: (v) => setState(
-                              () => _deadline = v ?? DeadlineFilter.any,
-                            ),
-                          ),
-                        ),
-                        SizedBox(
-                          width: width,
-                          child: DropdownButtonFormField<String?>(
-                            key: ValueKey('area-$area-${areas.length}'),
-                            initialValue: area,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Location',
-                            ),
-                            items: [
-                              const DropdownMenuItem<String?>(
-                                value: null,
-                                child: Text('All locations'),
                               ),
-                              for (final a in areas)
-                                DropdownMenuItem<String?>(
-                                  value: a,
-                                  child: Text(
-                                    a,
-                                    overflow: TextOverflow.ellipsis,
+                              SizedBox(
+                                width: width,
+                                child: DropdownButtonFormField<DeadlineFilter>(
+                                  key: ValueKey('deadline-$_deadline'),
+                                  initialValue: _deadline,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Safe-use deadline',
+                                  ),
+                                  items: [
+                                    for (final f in DeadlineFilter.values)
+                                      DropdownMenuItem(
+                                        value: f,
+                                        child: Text(f.label),
+                                      ),
+                                  ],
+                                  onChanged: (v) => setState(
+                                    () => _deadline = v ?? DeadlineFilter.any,
                                   ),
                                 ),
-                            ],
-                            onChanged: (v) => setState(() => _area = v),
-                          ),
-                        ),
-                        SizedBox(
-                          width: width,
-                          child: DropdownButtonFormField<double?>(
-                            key: ValueKey('qty-$_minQuantity'),
-                            initialValue: _minQuantity,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Available quantity',
-                            ),
-                            items: [
-                              for (final q in _quantityOptions)
-                                DropdownMenuItem<double?>(
-                                  value: q,
-                                  child: Text(
-                                    q == null
-                                        ? 'Any quantity'
-                                        : 'At least ${q.toInt()}',
+                              ),
+                              SizedBox(
+                                width: width,
+                                child: DropdownButtonFormField<String?>(
+                                  key: ValueKey('area-$area-${areas.length}'),
+                                  initialValue: area,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Location',
                                   ),
+                                  items: [
+                                    const DropdownMenuItem<String?>(
+                                      value: null,
+                                      child: Text('All locations'),
+                                    ),
+                                    for (final a in areas)
+                                      DropdownMenuItem<String?>(
+                                        value: a,
+                                        child: Text(
+                                          a,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (v) => setState(() => _area = v),
                                 ),
-                            ],
-                            onChanged: (v) => setState(() => _minQuantity = v),
-                          ),
-                        ),
-                        SizedBox(
-                          width: width,
-                          child: DropdownButtonFormField<PickupAvailability>(
-                            key: ValueKey('pickup-$_pickup'),
-                            initialValue: _pickup,
-                            isExpanded: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Pickup availability',
-                            ),
-                            items: [
-                              for (final p in PickupAvailability.values)
-                                DropdownMenuItem(
-                                  value: p,
-                                  child: Text(p.label),
+                              ),
+                              SizedBox(
+                                width: width,
+                                child: DropdownButtonFormField<double?>(
+                                  key: ValueKey('qty-$_minQuantity'),
+                                  initialValue: _minQuantity,
+                                  isExpanded: true,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Available quantity',
+                                  ),
+                                  items: [
+                                    for (final q in _quantityOptions)
+                                      DropdownMenuItem<double?>(
+                                        value: q,
+                                        child: Text(
+                                          q == null
+                                              ? 'Any quantity'
+                                              : 'At least ${q.toInt()}',
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (v) =>
+                                      setState(() => _minQuantity = v),
                                 ),
+                              ),
+                              SizedBox(
+                                width: width,
+                                child:
+                                    DropdownButtonFormField<PickupAvailability>(
+                                      key: ValueKey('pickup-$_pickup'),
+                                      initialValue: _pickup,
+                                      isExpanded: true,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Pickup availability',
+                                      ),
+                                      items: [
+                                        for (final p
+                                            in PickupAvailability.values)
+                                          DropdownMenuItem(
+                                            value: p,
+                                            child: Text(p.label),
+                                          ),
+                                      ],
+                                      onChanged: (v) => setState(
+                                        () => _pickup =
+                                            v ?? PickupAvailability.any,
+                                      ),
+                                    ),
+                              ),
                             ],
-                            onChanged: (v) => setState(
-                              () => _pickup = v ?? PickupAvailability.any,
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: DonorSpace.md),
                 Row(

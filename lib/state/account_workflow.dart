@@ -6,13 +6,12 @@ part of 'donor_state.dart';
 /// removed — sample accounts exist only in test fakes / the Auth
 /// emulator, never in production code paths.
 extension AccountWorkflow on DonorState {
-  /// Donor types offered at registration and on the profile.
-  static const List<String> donorTypes = <String>[
-    'Household',
-    'Restaurant',
-    'Bakery',
-    'Supermarket',
-  ];
+  /// Built-in donor-type defaults, offered when the Admin-managed
+  /// `appConfig/donorTypes` document is absent/unreadable (Phase 3;
+  /// see [DonorTypeConfig]). The live list comes from
+  /// [DonorState.donorTypeConfig]; this constant is only the
+  /// fallback/seed.
+  static const List<String> donorTypes = DonorTypeConfig.defaultNames;
 
   /// Saves the signed-in donor's own profile (SRS FR-06). Only the name,
   /// phone and donor type may change; the email, role, account status
@@ -30,16 +29,27 @@ extension AccountWorkflow on DonorState {
     if (user.role != 'Donor') {
       throw StateError('Only a donor can edit a donor profile.');
     }
-    final type = donorType ?? user.donorType;
-    if (!donorTypes.contains(type)) {
-      throw ArgumentError('Choose a donor type from the list.');
+    // Phase 3: any bounded non-empty value is valid — a configured
+    // category or the donor's own "Other" free text (stored as
+    // entered, trimmed). An existing custom/inactive value is
+    // preserved, never coerced back to a default.
+    final type = (donorType ?? user.donorType).trim();
+    final typeError = DonorTypeConfig.validateName(type, forCategory: false);
+    if (typeError != null) {
+      throw ArgumentError(typeError);
     }
-    // The repository validates and saves the name and phone of the
-    // signed-in account only, so one account can never edit another.
-    final saved = auth.updateProfile(name: name, phone: phone);
-    final updated = saved.donorType == type
-        ? saved
-        : auth.updateUser(saved.copyWith(donorType: type));
+    // One repository write for name + phone + donor type (Phase 4
+    // performance): this used to be updateProfile followed by
+    // updateUser when the type changed — two session emissions
+    // and two profile-document writes for one save. Validation is
+    // the same shared check updateProfile ran, and updateUser's
+    // guard still refuses any protected-field change; the record
+    // is built from the signed-in account only, so one account
+    // can never edit another.
+    AuthRepository.validateProfileUpdate(name: name, phone: phone);
+    final updated = auth.updateUser(
+      user.copyWith(name: name.trim(), phone: phone.trim(), donorType: type),
+    );
     final changes = <String>[
       if (user.name != updated.name) 'name "${user.name}" → "${updated.name}"',
       if (user.phone != updated.phone) 'phone number changed',

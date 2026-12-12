@@ -34,7 +34,7 @@ Blaze billing (DEC-05).
 | `displayName` | Client | The user's name. |
 | `phone` | Client | Contact phone. |
 | `email` | Client (create only) | Must match the Auth user's email (enforced by rules). |
-| `donorType` | Client | Household / Restaurant / Bakery / Supermarket. |
+| `donorType` | Client | Phase 3: any bounded string (Donor 1–50 chars — an Admin-configured category from `appConfig/donorTypes` or the donor's "Other" free text; NGO/Admin `''`). See `app-config.md`. |
 | `role` | **Trusted only** | `Donor`, `NGO` or `Admin`. The role source of truth (DEC-10 Option C). |
 | `accountStatus` | **Trusted only** | `active` / `suspended`. |
 | `emailVerified` | **Trusted only** | Mirrored from Firebase Auth by trusted logic; the app reads the flag from the Auth user, never the document. |

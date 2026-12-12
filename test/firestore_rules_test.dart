@@ -19,9 +19,7 @@ void main() {
 
   setUpAll(() {
     // Normalize CRLF (Windows checkout) so multi-line literals match.
-    rules = File('firestore.rules')
-        .readAsStringSync()
-        .replaceAll('\r\n', '\n');
+    rules = File('firestore.rules').readAsStringSync().replaceAll('\r\n', '\n');
   });
 
   test('the rules file exists and targets Firestore', () {
@@ -41,18 +39,14 @@ void main() {
     expect(rules.contains('allow read: if true'), isFalse);
   });
 
-  test('trusted fields are writable only in their guarded branches',
-      () {
+  test('trusted fields are writable only in their guarded branches', () {
     // Spark model: role/accountStatus/verificationStatus appear in
     // allowlists, but only inside value-guarded branches (owner
     // Donor/NGO registration or one-time shell completion, admin
     // suspend, owner submit-to-pending, admin verification). The
     // emulator suite proves enforcement; here we pin the guards.
     expect(rules.contains('hasAdminClaim'), isFalse);
-    expect(
-      rules.contains("request.auth.token.get('role'"),
-      isFalse,
-    );
+    expect(rules.contains("request.auth.token.get('role'"), isFalse);
     // No emailVerified mirror key is ever writable.
     final lists = RegExp(
       r'hasOnly\(\[(.*?)\]',
@@ -64,14 +58,8 @@ void main() {
     }
     // Role creation/completion is Donor/NGO only, never Admin.
     expect(rules, contains('function validRoleDonorType()'));
-    expect(
-      rules,
-      contains("request.resource.data.get('role', '') == 'Donor'"),
-    );
-    expect(
-      rules,
-      contains("request.resource.data.get('role', '') == 'NGO'"),
-    );
+    expect(rules, contains("request.resource.data.get('role', '') == 'Donor'"));
+    expect(rules, contains("request.resource.data.get('role', '') == 'NGO'"));
     // 'Admin' as a written role value never appears in a branch.
     expect(rules.contains("get('role', '') == 'Admin'"), isFalse);
     // Shell completion only while both keys are absent.
@@ -482,6 +470,124 @@ void main() {
     expect(rules, contains('hasDonationLockAfter(id)'));
   });
 
+  test('protected operations require a verified Auth email', () {
+    // hasActiveRole (hence isAdmin/isActiveDonor/isActiveNgoRole)
+    // and isVerifiedNgo both demand email_verified == true from
+    // the caller's own token; a missing claim fails closed via
+    // the false default. Setup branches (registration, NGO
+    // profile create/submit, own-document reads) stay isOwner-only
+    // and must NOT gain the check, or a new account could never
+    // finish registering before verifying.
+    final hasActiveRole = rules.substring(
+      rules.indexOf('function hasActiveRole(role)'),
+      rules.indexOf("function isAdmin()"),
+    );
+    expect(
+      hasActiveRole,
+      contains("request.auth.token.get('email_verified', false) == true"),
+    );
+    final isVerifiedNgo = rules.substring(
+      rules.indexOf('function isVerifiedNgo()'),
+      rules.indexOf('function isEligibleNgoUid(uid)'),
+    );
+    expect(
+      isVerifiedNgo,
+      contains("request.auth.token.get('email_verified', false) == true"),
+    );
+    // Exactly three token checks: hasActiveRole, isVerifiedNgo and
+    // the pre-existing isEligibleNgoSelf. A fourth would mean a
+    // setup branch was gated by accident (or a helper duplicated).
+    expect(
+      "request.auth.token.get('email_verified', false) == true"
+          .allMatches(rules)
+          .length,
+      3,
+    );
+    // Registration create stays owner-only (no role helper, hence
+    // no email gate): the create branch keys on isOwner(uid).
+    final users = rules.substring(
+      rules.indexOf('match /users/{uid}'),
+      rules.indexOf('match /ngoProfiles/{uid}'),
+    );
+    expect(users, contains('allow create: if isOwner(uid)'));
+    final ngoProfiles = rules.substring(
+      rules.indexOf('match /ngoProfiles/{uid}'),
+      rules.indexOf('match /ngoVerifications/{id}'),
+    );
+    expect(ngoProfiles, contains('allow create: if isOwner(uid)'));
+  });
+
+  test('Phase 3: appConfig/donorTypes public get, Admin-only write, '
+      'bounded donorType string', () {
+    // The category list is the only publicly readable document
+    // (registration is pre-auth): get on the donorTypes docId only,
+    // list denied, writes Admin-only with exact shape validation.
+    final appConfig = rules.substring(
+      rules.indexOf('match /appConfig/{docId}'),
+      rules.indexOf('match /ngoProfiles/{uid}'),
+    );
+    expect(appConfig, contains("allow get: if docId == 'donorTypes';"));
+    expect(appConfig, contains('allow list: if false;'));
+    expect(
+      appConfig,
+      contains(
+        "allow create, update: if docId == 'donorTypes'\n"
+        '        && isAdmin() && validDonorTypesDoc();',
+      ),
+    );
+    expect(
+      appConfig,
+      contains("allow delete: if docId == 'donorTypes' && isAdmin();"),
+    );
+    // Shape: exact keys, <=30 categories, each exactly
+    // {name 1..50, active bool, sortOrder 0..1000}, server
+    // updatedAt, updatedBy bound to the caller.
+    expect(appConfig, contains("'categories', 'updatedAt', 'updatedBy'"));
+    expect(appConfig, contains('let n = cats is list ? cats.size() : 31'));
+    expect(
+      appConfig,
+      contains("c.keys().hasOnly(['name', 'active', 'sortOrder'])"),
+    );
+    expect(appConfig, contains("boundedString(c.get('name', null), 1, 50)"));
+    expect(appConfig, contains("c.get('active', null) is bool"));
+    expect(appConfig, contains("c.get('sortOrder', -1) >= 0"));
+    expect(appConfig, contains('serverUpdatedAt()'));
+    expect(
+      appConfig,
+      contains(
+        "request.resource.data.get('updatedBy', '')\n"
+        '               == request.auth.uid',
+      ),
+    );
+    // Unrolled per-category checks cover every index 0..29.
+    for (var i = 0; i < 30; i++) {
+      expect(
+        appConfig,
+        contains('(n < ${i + 1} || validCategory(cats[$i]))'),
+        reason: 'category index $i must be shape-checked',
+      );
+    }
+    // donorType is a bounded string, not the old enum: Donor 1..50
+    // (configured category or "Other" free text), NGO/Admin ''.
+    expect(
+      rules.contains("in ['Household', 'Restaurant', 'Bakery', 'Supermarket']"),
+      isFalse,
+    );
+    final users = rules.substring(
+      rules.indexOf('match /users/{uid}'),
+      rules.indexOf('match /appConfig/{docId}'),
+    );
+    expect(users, contains('function validRoleDonorType()'));
+    expect(
+      users,
+      contains("request.resource.data.get('donorType', null), 1, 50"),
+    );
+    expect(
+      users,
+      contains("resource.data.get('role', '') in ['NGO', 'Admin']"),
+    );
+  });
+
   test('production compiler: helpers live in their match blocks', () {
     // The production rules compiler rejects the ruleset when too
     // many functions are declared at database scope ("Ruleset is
@@ -497,6 +603,9 @@ void main() {
     expect(databaseScope, lessThanOrEqualTo(30));
     for (final helper in [
       'validNgoProfileFields',
+      'validCategory',
+      'validCategories',
+      'validDonorTypesDoc',
       'isDonationOwner',
       'isOpenDonation',
       'hasDonationLock',

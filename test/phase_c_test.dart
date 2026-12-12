@@ -531,11 +531,21 @@ void main() {
         () => s.updateDonorProfile(name: 'A' * 81, phone: ''),
         throwsArgumentError,
       );
+      // Phase 3: a custom donor type is valid ("Other" free text);
+      // empty/overlong values are the invalid inputs now.
       expect(
         () => s.updateDonorProfile(
           name: 'Adeel',
           phone: '',
-          donorType: 'Administrator',
+          donorType: '   ',
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => s.updateDonorProfile(
+          name: 'Adeel',
+          phone: '',
+          donorType: 'A' * 51,
         ),
         throwsArgumentError,
       );
@@ -887,6 +897,10 @@ void main() {
         tester,
         AuthScreen(role: 'Donor', isSignup: true, state: s),
       );
+      // Reserved error space makes the form taller than the test
+      // viewport; scroll the button into view before tapping.
+      await tester.ensureVisible(find.text('Create Account'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Create Account'));
       await tester.pumpAndSettle();
       expect(find.text('Please enter your full name.'), findsOneWidget);
@@ -912,6 +926,10 @@ void main() {
         find.byKey(const ValueKey('signup-confirm-field')),
         'different',
       );
+      // Reserved error space makes the form taller than the test
+      // viewport; scroll the button into view before tapping.
+      await tester.ensureVisible(find.text('Create Account'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Create Account'));
       await tester.pumpAndSettle();
       expect(find.text('Enter a valid phone number.'), findsOneWidget);
@@ -937,6 +955,10 @@ void main() {
       );
       await tester.ensureVisible(find.byType(CheckboxListTile));
       await tester.tap(find.byType(CheckboxListTile));
+      // Reserved error space makes the form taller than the test
+      // viewport; scroll the button into view before tapping.
+      await tester.ensureVisible(find.text('Create Account'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Create Account'));
       await tester.pumpAndSettle();
       // The repository's duplicate check is shown beside the email.
@@ -949,7 +971,7 @@ void main() {
         find.byKey(const ValueKey('auth-email-field')),
         'copycat@example.com',
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text(AuthRepository.duplicateEmailMessage), findsNothing);
     });
 
@@ -1037,7 +1059,7 @@ void main() {
       expect(find.text('Demo accounts'), findsNothing);
       expect(find.textContaining('demo1234'), findsNothing);
       expect(find.textContaining('Admin@12345'), findsNothing);
-      expect(find.text(AccountStrings.prototypeAuthNote), findsOneWidget);
+      expect(find.text(AccountStrings.authNote), findsOneWidget);
     });
 
     testWidgets('admins see sample accounts labelled as such', (tester) async {

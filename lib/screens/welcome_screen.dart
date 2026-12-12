@@ -63,14 +63,6 @@ class WelcomeScreen extends StatelessWidget {
                       ),
                       child: const Text(GuestStrings.exploreAsGuest),
                     ),
-                    const Text(
-                      'Academic prototype',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: DonorColors.muted,
-                        fontSize: 12.5,
-                      ),
-                    ),
                   ],
                 ),
               ),
@@ -156,11 +148,11 @@ class _Hero extends StatelessWidget {
                 Row(
                   children: [
                     Container(
-                      width: 44,
-                      height: 44,
+                      width: 52,
+                      height: 52,
                       decoration: BoxDecoration(
                         color: Colors.white,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(16),
                       ),
                       child: const Icon(
                         Icons.volunteer_activism_rounded,

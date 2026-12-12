@@ -80,9 +80,28 @@ class PickupSyncBatch {
   final UserModel? requester;
 }
 
+/// Newest notifications [PickupRequestStore.loadForUser] loads
+/// (Phase 4 performance). Notifications are an inbox, not a
+/// ledger: the screens show the newest first and nothing counts
+/// or reconciles against older ones, so the load is capped
+/// instead of growing without bound. Mark-all-read still
+/// reaches every unread notification (it queries separately).
+const int maxLoadedNotifications = 100;
+
+/// Newest pickup events [PickupRequestStore.loadForUser] loads
+/// (Phase 4 performance). Events feed history/audit display
+/// only; request/donation state itself is never derived from
+/// them, so capping the display window cannot change workflow
+/// outcomes. Requests are deliberately NOT capped: counts,
+/// allocation accounting and duplicate-request checks read the
+/// full set.
+const int maxLoadedPickupEvents = 100;
+
 /// The actor-scoped data [PickupRequestStore.loadForUser] returns.
 /// Requests, events and notifications are newest first; donations
 /// are the ones referenced by those requests/events, newest first.
+/// Events/notifications are capped at [maxLoadedPickupEvents] /
+/// [maxLoadedNotifications] newest.
 class PickupDataSnapshot {
   const PickupDataSnapshot({
     this.requests = const <PickupRequestModel>[],
@@ -3053,24 +3072,42 @@ class PickupWorkflowPlanner {
     }
     requests.sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-    final events = <DonationHistoryModel>[
-      for (final record in state.events.values)
-        if (actor.role == 'Admin' ||
-            (actor.role == 'Donor' && record.donorUid == actor.id) ||
-            (actor.role == 'NGO' && record.ngoUid == actor.id))
-          record.event,
-    ]..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    // Newest first, capped (Phase 4): the Firestore store applies
+    // the same order + limit in its queries (orderBy eventAt /
+    // createdAt desc, limit), so the in-memory fake and the
+    // durable store return the same window. The ID tie-break
+    // keeps same-instant ordering deterministic.
+    final events =
+        <DonationHistoryModel>[
+          for (final record in state.events.values)
+            if (actor.role == 'Admin' ||
+                (actor.role == 'Donor' && record.donorUid == actor.id) ||
+                (actor.role == 'NGO' && record.ngoUid == actor.id))
+              record.event,
+        ]..sort((a, b) {
+          final byTime = b.timestamp.compareTo(a.timestamp);
+          return byTime != 0 ? byTime : b.id.compareTo(a.id);
+        });
 
-    final notifications = <NotificationModel>[
-      for (final notification in state.notifications.values)
-        if (notification.recipientId == actor.id ||
-            (actor.role == 'Admin' && notification.isRoleAddressed))
-          notification,
-    ]..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final notifications =
+        <NotificationModel>[
+          for (final notification in state.notifications.values)
+            if (notification.recipientId == actor.id ||
+                (actor.role == 'Admin' && notification.isRoleAddressed))
+              notification,
+        ]..sort((a, b) {
+          final byTime = b.createdAt.compareTo(a.createdAt);
+          return byTime != 0 ? byTime : b.id.compareTo(a.id);
+        });
+
+    final cappedEvents = events.take(maxLoadedPickupEvents).toList();
+    final cappedNotifications = notifications
+        .take(maxLoadedNotifications)
+        .toList();
 
     final donationIds = <String>{
       for (final r in requests) r.donationId,
-      for (final e in events) e.donationId,
+      for (final e in cappedEvents) e.donationId,
     };
     final donations = <DonationModel>[
       for (final id in donationIds)
@@ -3080,8 +3117,8 @@ class PickupWorkflowPlanner {
     return PickupDataSnapshot(
       requests: requests,
       donations: donations,
-      events: events,
-      notifications: notifications,
+      events: cappedEvents,
+      notifications: cappedNotifications,
     );
   }
 }

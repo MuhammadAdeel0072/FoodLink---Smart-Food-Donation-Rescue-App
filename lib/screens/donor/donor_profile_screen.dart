@@ -229,12 +229,6 @@ class DonorProfileScreen extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(height: DonorSpace.lg),
-                  const Text(
-                    'Sample donor account — prototype only.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: DonorColors.muted, fontSize: 12.5),
-                  ),
                 ],
               ),
             ),

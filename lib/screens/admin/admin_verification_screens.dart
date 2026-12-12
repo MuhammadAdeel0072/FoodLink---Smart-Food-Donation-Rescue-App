@@ -43,6 +43,7 @@ class _AdminVerificationQueueScreenState
         return [
           TextField(
             decoration: const InputDecoration(
+              labelText: 'Search NGOs',
               prefixIcon: Icon(Icons.search_rounded),
               hintText: AdminStrings.verificationSearchHint,
             ),
@@ -276,7 +277,7 @@ class AdminVerificationReviewScreen extends StatelessWidget {
                   const SizedBox(height: DonorSpace.sm),
                   const DonorMetaLine(
                     icon: Icons.lock_outline_rounded,
-                    text: AdminStrings.prototypeDocumentsNote,
+                    text: AdminStrings.documentsNote,
                   ),
                 ],
               ),

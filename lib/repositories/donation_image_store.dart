@@ -271,6 +271,69 @@ void validateDonationImagesTotal({
 /// One stored photo slot: sanitized bytes plus their type.
 typedef DonationImageSlot = ({Uint8List bytes, AttachmentType type});
 
+/// Bounded in-memory cache of downloaded photo bytes, keyed by
+/// slot reference (Phase 4 performance).
+///
+/// A slot reference names a position, not an identity: replacing
+/// a photo or compacting after a deletion changes what
+/// `imageN` holds. Stores therefore [invalidateDonation] on
+/// every mutation of that donation, so a cached entry can never
+/// outlive the write that changed its meaning. Within one
+/// unchanged donation, repeated displays (list rebuilds, the
+/// same photo on two screens, several widgets for one ref)
+/// share one fetch: the in-flight [Future] itself is cached, so
+/// concurrent first displays also coalesce.
+///
+/// Bounded to [capacity] entries with least-recently-used
+/// eviction; at the 180,000-byte per-slot cap the default holds
+/// at most ~5.4 MB. A failed fetch is evicted immediately, so a
+/// transient error never poisons later displays.
+class DonationImageBytesCache {
+  DonationImageBytesCache({this.capacity = 30});
+
+  final int capacity;
+
+  /// Insertion-ordered (Dart maps preserve it); a hit re-inserts
+  /// its entry so iteration order is least- to most-recently used.
+  final Map<String, Future<Uint8List>> _entries = {};
+
+  int get length => _entries.length;
+
+  /// Returns the cached fetch for [ref], or starts [fetch] once
+  /// and caches it for every later caller.
+  Future<Uint8List> fetch(String ref, Future<Uint8List> Function() fetch) {
+    final hit = _entries.remove(ref);
+    if (hit != null) {
+      _entries[ref] = hit;
+      return hit;
+    }
+    final future = fetch();
+    _entries[ref] = future;
+    while (_entries.length > capacity) {
+      _entries.remove(_entries.keys.first);
+    }
+    // Evict failures (only if this exact future is still the
+    // cached one — a mutation may have invalidated it already).
+    future.then<void>(
+      (_) {},
+      onError: (Object _) {
+        if (identical(_entries[ref], future)) _entries.remove(ref);
+      },
+    );
+    return future;
+  }
+
+  /// Drops every cached slot of [donationId]; called by stores
+  /// after any upload/replace/delete touching that donation.
+  void invalidateDonation(String donationId) {
+    _entries.removeWhere(
+      (ref, _) => parseDonationImageRef(ref)?.donationId == donationId,
+    );
+  }
+
+  void clear() => _entries.clear();
+}
+
 /// Total base64 chars of [slots].
 int donationImageSlotsBase64Chars(List<DonationImageSlot> slots) => slots.fold(
   0,
@@ -285,6 +348,11 @@ int donationImageSlotsBase64Chars(List<DonationImageSlot> slots) => slots.fold(
 class InMemoryDonationImageStore implements DonationImageStore {
   final Map<String, List<DonationImageSlot>> _slotsByDonation = {};
   final Map<String, String> _donorByDonation = {};
+
+  /// Same bounded download cache as the Firestore store, so
+  /// widget/state tests exercise the production caching
+  /// behaviour (one fetch per ref until a mutation).
+  final DonationImageBytesCache _bytesCache = DonationImageBytesCache();
 
   /// When set, the next upload throws this instead of storing.
   Object? failNextUpload;
@@ -316,6 +384,8 @@ class InMemoryDonationImageStore implements DonationImageStore {
     String donorUid,
     List<DonationImageSlot> slots,
   ) {
+    // Slot positions may have changed meaning (replace/compaction).
+    _bytesCache.invalidateDonation(donationId);
     if (slots.isEmpty) {
       _slotsByDonation.remove(donationId);
       _donorByDonation.remove(donationId);
@@ -461,14 +531,16 @@ class InMemoryDonationImageStore implements DonationImageStore {
   }
 
   @override
-  Future<Uint8List> downloadBytes(String ref) async {
-    final parsed = parseDonationImageRef(ref);
-    final slots = parsed == null
-        ? const <DonationImageSlot>[]
-        : _slots(parsed.donationId);
-    if (parsed == null || parsed.slot > slots.length) {
-      throw StateError('That photo could not be found.');
-    }
-    return slots[parsed.slot - 1].bytes;
+  Future<Uint8List> downloadBytes(String ref) {
+    return _bytesCache.fetch(ref, () async {
+      final parsed = parseDonationImageRef(ref);
+      final slots = parsed == null
+          ? const <DonationImageSlot>[]
+          : _slots(parsed.donationId);
+      if (parsed == null || parsed.slot > slots.length) {
+        throw StateError('That photo could not be found.');
+      }
+      return slots[parsed.slot - 1].bytes;
+    });
   }
 }

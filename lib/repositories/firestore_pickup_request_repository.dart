@@ -512,6 +512,21 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
     }
     final state = PickupWorkflowState();
 
+    // Phase 4 (performance): the independent collection queries
+    // run concurrently instead of as a serial chain, events and
+    // notifications are capped to the newest window (see
+    // maxLoadedPickupEvents / maxLoadedNotifications), and the
+    // per-document gets below are batched with Future.wait
+    // instead of one round trip per document.
+    //
+    // Index note: the donor/NGO event and notification queries
+    // combine an equality filter with orderBy on a second field,
+    // which needs the composite indexes declared in
+    // firestore.indexes.json (pickupEvents donorUid/ngoUid +
+    // eventAt desc; notifications recipientUid/recipientRole +
+    // createdAt desc). The admin event query is orderBy-only
+    // (single-field, no composite). Requests stay uncapped:
+    // counts and allocation accounting read the full set.
     final requestQuery = switch (actor.role) {
       'Donor' => _collection(
         requestsCollection,
@@ -521,56 +536,93 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
       ).where('ngoUid', isEqualTo: actor.id),
       _ => _collection(requestsCollection),
     };
-    final requestSnapshot = await requestQuery.get();
-    for (final doc in requestSnapshot.docs) {
+    final eventQuery = switch (actor.role) {
+      'Donor' =>
+        _collection(eventsCollection)
+            .where('donorUid', isEqualTo: actor.id)
+            .orderBy('eventAt', descending: true)
+            .limit(maxLoadedPickupEvents),
+      'NGO' =>
+        _collection(eventsCollection)
+            .where('ngoUid', isEqualTo: actor.id)
+            .orderBy('eventAt', descending: true)
+            .limit(maxLoadedPickupEvents),
+      _ => _collection(
+        eventsCollection,
+      ).orderBy('eventAt', descending: true).limit(maxLoadedPickupEvents),
+    };
+    // Failed attempts derive from the attempt records (the
+    // NGO-writable count), not the donor-written private field.
+    // Donor/admin only; an NGO never reads them.
+    final attemptQuery = switch (actor.role) {
+      'Admin' => _collection(codeAttemptsCollection),
+      'Donor' => _collection(
+        codeAttemptsCollection,
+      ).where('donorUid', isEqualTo: actor.id),
+      _ => null,
+    };
+
+    final results = await Future.wait([
+      requestQuery.get(),
+      eventQuery.get(),
+      _collection(notificationsCollection)
+          .where('recipientUid', isEqualTo: actor.id)
+          .orderBy('createdAt', descending: true)
+          .limit(maxLoadedNotifications)
+          .get(),
+      if (actor.role == 'Admin')
+        _collection(notificationsCollection)
+            .where('recipientRole', isEqualTo: 'Admin')
+            .orderBy('createdAt', descending: true)
+            .limit(maxLoadedNotifications)
+            .get(),
+      if (attemptQuery != null) attemptQuery.get(),
+    ]);
+    var resultIndex = 0;
+    for (final doc in results[resultIndex++].docs) {
       state.requests[doc.id] = _requestFromDocument(doc.id, doc.data());
     }
-
-    final eventQuery = switch (actor.role) {
-      'Donor' => _collection(
-        eventsCollection,
-      ).where('donorUid', isEqualTo: actor.id),
-      'NGO' => _collection(
-        eventsCollection,
-      ).where('ngoUid', isEqualTo: actor.id),
-      _ => _collection(eventsCollection),
-    };
-    final eventSnapshot = await eventQuery.get();
-    for (final doc in eventSnapshot.docs) {
+    for (final doc in results[resultIndex++].docs) {
       state.events[doc.id] = _eventFromDocument(doc.id, doc.data());
     }
-
-    final notificationSnapshot = await _collection(notificationsCollection)
-        .where('recipientUid', isEqualTo: actor.id)
-        .get();
-    for (final doc in notificationSnapshot.docs) {
-      state.notifications[doc.id] = _notificationFromDocument(
-        doc.id,
-        doc.data(),
-      );
-    }
-    if (actor.role == 'Admin') {
-      final roleSnapshot = await _collection(notificationsCollection)
-          .where('recipientRole', isEqualTo: 'Admin')
-          .get();
-      for (final doc in roleSnapshot.docs) {
+    // Own notifications, plus role-addressed ones for an admin.
+    // Each query is capped; the planner snapshot caps the merged
+    // set to the same newest window.
+    final notificationSnapshots = actor.role == 'Admin' ? 2 : 1;
+    for (var i = 0; i < notificationSnapshots; i++) {
+      for (final doc in results[resultIndex++].docs) {
         state.notifications[doc.id] = _notificationFromDocument(
           doc.id,
           doc.data(),
         );
       }
     }
+    if (attemptQuery != null) {
+      for (final doc in results[resultIndex++].docs) {
+        state.attempts[doc.id] = _attemptFromDocument(doc.id, doc.data());
+      }
+    }
 
-    // Referenced donations (requests + events).
+    // Referenced donations (requests + events), fetched in one
+    // batch. These duplicate donations loadDonations may already
+    // have cached, but the pickup snapshot must carry the
+    // current workflow counters/status (a referenced donation
+    // may no longer be in the browse/own list loadDonations
+    // reads), so they are re-read rather than served stale.
     final donationIds = <String>{
       for (final r in state.requests.values) r.donationId,
       for (final e in state.events.values) e.event.donationId,
-    };
-    for (final id in donationIds) {
-      final snapshot = await _donationRef(id).get();
-      final data = snapshot.data();
+    }.toList();
+    final donationSnapshots = await Future.wait([
+      for (final id in donationIds) _donationRef(id).get(),
+    ]);
+    for (var i = 0; i < donationIds.length; i++) {
+      final data = donationSnapshots[i].data();
       if (data != null) {
-        state.donations[id] = donationModelFromFirestoreDocument(id, data);
+        state.donations[donationIds[i]] = donationModelFromFirestoreDocument(
+          donationIds[i],
+          data,
+        );
       }
     }
     // Event donation names come from the donation document (the
@@ -596,54 +648,63 @@ class FirestorePickupRequestRepository implements PickupRequestStore {
       final eligibleDonationIds = <String>{
         for (final r in state.requests.values)
           if (r.status.holdsAllocation) r.donationId,
-      };
-      for (final id in eligibleDonationIds) {
-        try {
-          final snapshot = await _collection(donationPrivateCollection)
+      }.toList();
+      final privateSnapshots = await Future.wait([
+        for (final id in eligibleDonationIds)
+          _collection(donationPrivateCollection)
               .doc(id)
-              .get();
-          final data = snapshot.data();
-          if (data != null) {
-            state.donationPrivate[id] = _donationPrivateFromDocument(id, data);
-          }
-        } on FirebaseException {
-          // No active marker (or not yet confirmed): instructions
-          // simply stay empty for this donation.
+              .get()
+              .then<DocumentSnapshot<Map<String, dynamic>>?>(
+                (snapshot) => snapshot,
+                onError: (Object e) {
+                  // No active marker (or not yet confirmed):
+                  // instructions simply stay empty for this
+                  // donation. Non-Firebase errors still surface.
+                  if (e is FirebaseException) return null;
+                  throw e;
+                },
+              ),
+      ]);
+      for (var i = 0; i < eligibleDonationIds.length; i++) {
+        final data = privateSnapshots[i]?.data();
+        if (data != null) {
+          state.donationPrivate[eligibleDonationIds[i]] =
+              _donationPrivateFromDocument(eligibleDonationIds[i], data);
         }
       }
     } else {
-      for (final request in state.requests.values) {
-        final snapshot = await _collection(requestPrivateCollection)
-            .doc(request.id)
-            .get();
-        final data = snapshot.data();
+      final requestIds = state.requests.keys.toList();
+      final privateDonationIds = <String>{
+        for (final r in state.requests.values) r.donationId,
+      }.toList();
+      // Request-private (code/instructions) and donation-private
+      // gets are independent: one batch for both sets.
+      final privateResults = await Future.wait([
+        Future.wait([
+          for (final id in requestIds)
+            _collection(requestPrivateCollection).doc(id).get(),
+        ]),
+        Future.wait([
+          for (final id in privateDonationIds)
+            _collection(donationPrivateCollection).doc(id).get(),
+        ]),
+      ]);
+      final requestPrivateSnapshots = privateResults[0];
+      for (var i = 0; i < requestIds.length; i++) {
+        final data = requestPrivateSnapshots[i].data();
         if (data != null) {
-          state.requestPrivate[request.id] = _requestPrivateFromDocument(
-            request.id,
+          state.requestPrivate[requestIds[i]] = _requestPrivateFromDocument(
+            requestIds[i],
             data,
           );
         }
       }
-      // Failed attempts derive from the attempt records (the
-      // NGO-writable count), not the donor-written private field.
-      final attemptQuery = actor.role == 'Admin'
-          ? _collection(codeAttemptsCollection)
-          : _collection(codeAttemptsCollection)
-                .where('donorUid', isEqualTo: actor.id);
-      final attemptSnapshot = await attemptQuery.get();
-      for (final doc in attemptSnapshot.docs) {
-        state.attempts[doc.id] = _attemptFromDocument(doc.id, doc.data());
-      }
-      final privateDonationIds = <String>{
-        for (final r in state.requests.values) r.donationId,
-      };
-      for (final id in privateDonationIds) {
-        final snapshot = await _collection(donationPrivateCollection)
-            .doc(id)
-            .get();
-        final data = snapshot.data();
+      final donationPrivateSnapshots = privateResults[1];
+      for (var i = 0; i < privateDonationIds.length; i++) {
+        final data = donationPrivateSnapshots[i].data();
         if (data != null) {
-          state.donationPrivate[id] = _donationPrivateFromDocument(id, data);
+          state.donationPrivate[privateDonationIds[i]] =
+              _donationPrivateFromDocument(privateDonationIds[i], data);
         }
       }
     }

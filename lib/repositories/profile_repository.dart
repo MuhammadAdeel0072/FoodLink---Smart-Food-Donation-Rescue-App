@@ -232,16 +232,15 @@ class FirestoreProfileRepository implements ProfileRepository {
   @override
   Future<ProvisioningShell?> fetchProvisioningShell(String uid) async {
     try {
-      final userDoc = await _firestore
-          .collection(usersCollection)
-          .doc(uid)
-          .get();
-      final userData = userDoc.data();
+      // Both documents are keyed by uid: read them concurrently
+      // instead of serially (Phase 4 performance).
+      final docs = await Future.wait([
+        _firestore.collection(usersCollection).doc(uid).get(),
+        _firestore.collection(ngoProfilesCollection).doc(uid).get(),
+      ]);
+      final userData = docs[0].data();
       if (userData == null) return null;
-      final ngoDoc = await _firestore
-          .collection(ngoProfilesCollection)
-          .doc(uid)
-          .get();
+      final ngoDoc = docs[1];
       final role = userData['role'];
       return ProvisioningShell(
         uid: uid,
@@ -465,8 +464,18 @@ class FirestoreProfileRepository implements ProfileRepository {
 
   @override
   Future<List<UserModel>> fetchAllProfiles() async {
-    final usersSnap = await _firestore.collection(usersCollection).get();
-    final ngoSnap = await _firestore.collection(ngoProfilesCollection).get();
+    // Deliberately uncapped (Phase 4 review): the admin
+    // directory, verification queue and dashboard counts all
+    // read this as the complete account set — a limit would
+    // silently drop accounts from moderation. The two
+    // collection reads are independent, so they run
+    // concurrently instead of serially.
+    final snaps = await Future.wait([
+      _firestore.collection(usersCollection).get(),
+      _firestore.collection(ngoProfilesCollection).get(),
+    ]);
+    final usersSnap = snaps[0];
+    final ngoSnap = snaps[1];
     final ngoByUid = <String, Map<String, dynamic>>{
       for (final doc in ngoSnap.docs) doc.id: doc.data(),
     };

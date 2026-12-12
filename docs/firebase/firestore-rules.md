@@ -33,6 +33,16 @@ deployment checklist and blockers.
   must match the authenticated user's email. Update: the owner
   only, client-owned fields only. No client can write `role`,
   `accountStatus` or `emailVerified`. Delete: never.
+- **`appConfig/donorTypes`** (Phase 3, `app-config.md`): the only
+  publicly readable document — `get` on that docId only (Donor
+  registration is pre-auth; the category list is not sensitive),
+  `list` and every other `appConfig` document denied. Create/
+  update/delete: active, email-verified Admin only, with exact
+  shape validation (`categories` ≤30 entries of
+  `{name 1–50, active bool, sortOrder 0–1000}`, server
+  `updatedAt`, `updatedBy == auth.uid`). `users/{uid}.donorType`
+  is a bounded string (Donor 1–50 — configured category or "Other"
+  free text; NGO/Admin `''`), no longer an enum.
 - **`ngoProfiles/{uid}`**: the owner NGO and admins read; the
   owning NGO creates/updates client-owned organisation fields
   only. No client can write `verificationStatus`. Delete: never.

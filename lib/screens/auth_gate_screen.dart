@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/user_model.dart';
 import '../state/donor_state.dart';
 import 'dashboard_screen.dart';
-import 'verify_email_banner.dart';
+import 'verify_email_screen.dart';
 import 'welcome_screen.dart';
 
 /// The authentication gate (Phase 2): the only place that decides which
@@ -15,7 +15,11 @@ import 'welcome_screen.dart';
 ///   restored session never flashes the welcome screen first;
 /// * **signed-out** — [WelcomeScreen] (role selection, login, guest,
 ///   demo preview);
-/// * **signed-in** — [DashboardScreen] for the signed-in user's role.
+/// * **signed-in, email unverified** — [VerifyEmailScreen] instead
+///   of any dashboard (every role alike), until the email is
+///   verified or the user signs out;
+/// * **signed-in, email verified** — [DashboardScreen] for the
+///   signed-in user's role.
 ///
 /// The gate listens to the repository's [authStateChanges], so sign-in,
 /// registration, demo preview and sign-out all route through it — no
@@ -208,20 +212,20 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
       // yet; no dashboard until provisioning lands.
       return _ProvisioningPendingScreen(state: _state);
     }
-    // Phase 3 (FR-03): an unverified user still reaches their
-    // dashboard — only NGO pickup requests are gated on verification,
-    // never the dashboard itself. The banner above the dashboard is
-    // the persistent surface for the resend / check-again actions; it
-    // is dismissible and disappears on its own once the email is
-    // verified (the refresh emits a new user on the stream).
+    // FR-03 verification gate: an unverified account — Donor, NGO
+    // or Admin — gets the full verification screen INSTEAD of a
+    // dashboard. There is no dismiss and no dashboard underneath
+    // to reveal with Back; reopening the app re-resolves the same
+    // session here. Once "check again" reloads a verified flag,
+    // the stream emits the verified user and this routes to the
+    // dashboard. Registration's send failure (if any) is surfaced
+    // as the screen's initial notice, never claimed as sent.
     if (!user.emailVerified) {
-      return Column(
-        children: [
-          VerifyEmailBanner(key: ValueKey(user.id), state: _state),
-          Expanded(
-            child: DashboardScreen(role: user.role, state: _state),
-          ),
-        ],
+      return VerifyEmailScreen(
+        key: ValueKey(user.id),
+        state: _state,
+        email: user.email,
+        initialNotice: _state.auth.verificationSendFailure,
       );
     }
     return DashboardScreen(role: user.role, state: _state);

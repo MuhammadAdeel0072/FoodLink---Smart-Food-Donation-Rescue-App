@@ -46,12 +46,14 @@ class _AdminIssuesScreenState extends State<AdminIssuesScreen> {
         return [
           TextField(
             decoration: const InputDecoration(
+              labelText: 'Search reports',
               prefixIcon: Icon(Icons.search_rounded),
               hintText: 'Search reporter, food or description',
             ),
             onChanged: (v) => setState(() => _query = v),
           ),
-          const SizedBox(height: DonorSpace.md),
+          const SizedBox(height: DonorSpace.lg),
+          const _FilterCaption('Status'),
           AdminFilterChips<String>(
             options: const ['open', 'all', 'resolved', 'dismissed'],
             selected: _openOnly
@@ -74,7 +76,8 @@ class _AdminIssuesScreenState extends State<AdminIssuesScreen> {
               };
             }),
           ),
-          const SizedBox(height: DonorSpace.sm),
+          const SizedBox(height: DonorSpace.md),
+          const _FilterCaption('Category'),
           AdminFilterChips<IssueCategory?>(
             options: const [null, ...IssueCategory.values],
             selected: _category,
@@ -429,6 +432,29 @@ class AdminIssueDetailsScreen extends StatelessWidget {
           : resolve
           ? 'Report resolved.'
           : 'Report dismissed.',
+    );
+  }
+}
+
+/// Small caption above a filter chip row, so stacked groups read as
+/// labelled groups instead of one undifferentiated chip cloud.
+class _FilterCaption extends StatelessWidget {
+  const _FilterCaption(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: DonorSpace.sm, left: 2),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: DonorColors.muted,
+        ),
+      ),
     );
   }
 }

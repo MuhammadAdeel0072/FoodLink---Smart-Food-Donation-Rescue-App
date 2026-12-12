@@ -38,8 +38,7 @@ class IssueStrings {
       'administrator resolves the report.';
   static const String adminNote =
       'An administrator reviews each report and records the outcome here. '
-      'Only you and administrators can see your reports. Prototype: '
-      'reports are kept only for this app session.';
+      'Only you and administrators can see your reports.';
   static const String noReportsTitle = 'No reports yet';
   static const String noReportsMessage =
       'Issues you report about a donation, your account or a pickup '

@@ -54,8 +54,25 @@ differ per project).
    No other fields. In particular there is no `emailVerified` or
    `verificationStatus` field on `users` — email verification comes
    from the Auth token, and Admins have no NGO profile.
-4. **Sign in** in the app with that account. The Admin dashboard
-   opens. If sign-in fails closed ("couldn't find your account
+4. **Verify the Admin's email address — mandatory, no exemption.**
+   The verification gate applies to Admin exactly as to Donor/NGO:
+   an unverified Admin sees only the "Verify your email address"
+   screen in the app, and `firestore.rules` denies every admin
+   branch (`isAdmin()` requires `email_verified == true` in the
+   Auth token) until the address is verified. There is deliberately
+   no silent Admin exemption. Either:
+   - the Admin opens the verification link sent to their inbox
+     (registering in the app as a Donor in step 1 sends one; the
+     verification screen's "Resend verification email" sends
+     another), then taps "I've verified — check again"; or
+   - the owner marks the address verified in the Console:
+     Authentication → Users → the Admin account → mark email as
+     verified (Console action; the app cannot do this).
+   Until one of these is done the Admin is locked out of the
+   dashboard and of all admin operations — that lockout is the
+   intended behaviour, not a provisioning error.
+5. **Sign in** in the app with that account. The Admin dashboard
+   opens (once step 4 is done). If sign-in fails closed ("couldn't find your account
    profile" / suspended), re-check: document ID is the UID, `role`
    is exactly `Admin` (case-sensitive), `accountStatus` is exactly
    `active`, `email` matches the Auth email, timestamps are

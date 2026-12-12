@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
+import '../core/strings/account_strings.dart';
 import '../firebase_options.dart';
 import '../models/user_model.dart';
 import '../models/user_role.dart';
@@ -105,6 +106,24 @@ class FirebaseAuthRepository implements AuthRepository {
   @override
   List<UserModel> get users => List<UserModel>.unmodifiable(_profiles.values);
 
+  /// The one shared [authStateChanges] stream (Phase 4
+  /// performance), built on first access and reused for the
+  /// repository's lifetime.
+  Stream<UserModel?>? _authStateChanges;
+
+  /// Broadcast hub every listener of [_authStateChanges] is fed
+  /// from, plus the last event it carried. The upstream merged
+  /// stream (Firebase leg + local leg) is subscribed exactly
+  /// once, on the first listen, so the auth gate and DonorState
+  /// no longer each start their own Firebase leg — on a cold
+  /// start that meant the restored profile (and, for an admin,
+  /// the user directory) was resolved twice, once per listener.
+  final StreamController<UserModel?> _sharedAuthChanges =
+      StreamController<UserModel?>.broadcast();
+  bool _sharedAuthStarted = false;
+  UserModel? _lastAuthEvent;
+  bool _hasAuthEvent = false;
+
   @override
   Stream<UserModel?> get authStateChanges {
     // The auth gate (Phase 2) resolves its loading state on the first
@@ -122,13 +141,44 @@ class FirebaseAuthRepository implements AuthRepository {
     // app without main()), there is no Firebase session to follow, so
     // the stream emits the cached session first and then local changes
     // only.
-    if (Firebase.apps.isEmpty) {
-      return _mergeStreams(
-        Stream<UserModel?>.value(_currentUser),
-        _localChanges.stream,
-      ).distinct();
-    }
-    return _mergeStreams(_firebaseLeg(), _localChanges.stream).distinct();
+    //
+    // The merged stream is built and subscribed once (see
+    // [_sharedAuthChanges]); every listener shares that single
+    // resolution. A listener that arrives after the first event
+    // (the gate subscribing after DonorState, or a gate rebuild)
+    // is replayed the latest session immediately, then follows
+    // live changes — the same first event the Firebase leg would
+    // have produced for a fresh subscription.
+    return _authStateChanges ??= Stream<UserModel?>.multi((listener) {
+      _startSharedAuthChanges();
+      if (_hasAuthEvent) listener.add(_lastAuthEvent);
+      final sub = _sharedAuthChanges.stream.listen(
+        listener.add,
+        onError: listener.addError,
+      );
+      listener.onCancel = () => sub.cancel();
+    });
+  }
+
+  /// Subscribes the single upstream merged stream feeding
+  /// [_sharedAuthChanges]. Runs on the first listen only; the
+  /// subscription lives for the repository's lifetime (the app
+  /// session), so a listener leaving and returning never
+  /// re-resolves the profile.
+  void _startSharedAuthChanges() {
+    if (_sharedAuthStarted) return;
+    _sharedAuthStarted = true;
+    final upstream = Firebase.apps.isEmpty
+        ? _mergeStreams(
+            Stream<UserModel?>.value(_currentUser),
+            _localChanges.stream,
+          ).distinct()
+        : _mergeStreams(_firebaseLeg(), _localChanges.stream).distinct();
+    upstream.listen((user) {
+      _lastAuthEvent = user;
+      _hasAuthEvent = true;
+      _sharedAuthChanges.add(user);
+    }, onError: _sharedAuthChanges.addError);
   }
 
   /// Sign-ins in flight ([login]/[register]). While one runs, the
@@ -439,6 +489,7 @@ class FirebaseAuthRepository implements AuthRepository {
       phone: phone,
       password: password,
       role: role,
+      donorType: donorType,
     );
     if (_profiles.values.any((u) => u.email.toLowerCase() == cleanEmail)) {
       throw AccountFieldError(
@@ -465,7 +516,7 @@ class FirebaseAuthRepository implements AuthRepository {
       // An NGO document carries an empty donor type; that is also
       // how a later sign-in tells a legacy NGO shell from a donor
       // shell when completing it (see ProvisioningShell).
-      donorType: role == UserRole.ngo ? '' : (donorType ?? 'Household'),
+      donorType: role == UserRole.ngo ? '' : (donorType?.trim() ?? 'Household'),
       emailVerified: fbUser.emailVerified,
       provisioningPending: true,
     );
@@ -502,14 +553,21 @@ class FirebaseAuthRepository implements AuthRepository {
       // already succeeded.
     }
     // Phase 3 (FR-03): a new account starts unverified, so the
-    // verification email goes out with the registration. Best effort
-    // only — the account already exists at this point, so a send
-    // failure must not fail the registration; the verification banner
-    // offers a resend.
+    // verification email goes out with the registration. The
+    // account already exists at this point, so a send failure must
+    // not fail the registration — but it is recorded and surfaced
+    // on the verification screen (never claimed as sent), where
+    // the resend action can retry it.
     try {
       await fbUser.sendEmailVerification();
+      _verificationSendFailure = null;
+    } on FirebaseAuthException catch (e) {
+      _verificationSendFailure =
+          '${AccountStrings.verificationSendFailedOnRegister} '
+          '(${_mapVerificationError(e).message})';
     } catch (_) {
-      // Covered by the resend action; see sendEmailVerification.
+      _verificationSendFailure =
+          AccountStrings.verificationSendFailedOnRegister;
     }
     return provisioned;
   }
@@ -601,6 +659,8 @@ class FirebaseAuthRepository implements AuthRepository {
       throw ArgumentError('This account is suspended.');
     }
     _profiles[fbUser.uid] = profile;
+    // A fresh sign-in is not a registration: no stale send failure.
+    _verificationSendFailure = null;
     _setCurrentUser(profile);
     // An admin session loads the full user directory so the
     // admin screens list real accounts (best effort).
@@ -678,8 +738,14 @@ class FirebaseAuthRepository implements AuthRepository {
     }
     _profiles.clear();
     _preTrustedChange.clear();
+    _verificationSendFailure = null;
     _setCurrentUser(null);
   }
+
+  String? _verificationSendFailure;
+
+  @override
+  String? get verificationSendFailure => _verificationSendFailure;
 
   @override
   Future<void> sendEmailVerification() async {
@@ -693,6 +759,7 @@ class FirebaseAuthRepository implements AuthRepository {
     }
     try {
       await fbUser.sendEmailVerification();
+      _verificationSendFailure = null;
     } on FirebaseAuthException catch (e) {
       throw _mapVerificationError(e);
     }
@@ -723,7 +790,14 @@ class FirebaseAuthRepository implements AuthRepository {
   Future<UserModel?> refreshCurrentUser() async {
     final fbUser = _auth.currentUser;
     if (fbUser == null) return null;
-    await fbUser.reload();
+    try {
+      await fbUser.reload();
+    } on FirebaseAuthException catch (e) {
+      // Mapped (throttling / network / disabled) so the
+      // verification screen can show why the check failed instead
+      // of a raw platform error.
+      throw _mapVerificationError(e);
+    }
     // `reload()` refreshes the user in place; re-read it for the
     // current verification flag.
     final fresh = _auth.currentUser;
@@ -779,7 +853,7 @@ class FirebaseAuthRepository implements AuthRepository {
           _currentUser?.id == fresh.uid &&
           (_currentUser == null || !_sameProfile(_currentUser!, provisioned))) {
         // Still pending, but the synced verification flag must
-        // reach the session (the banner/guard read it).
+        // reach the session (the gate/guard read it).
         _setCurrentUser(provisioned);
       }
       return provisioned;
@@ -799,7 +873,7 @@ class FirebaseAuthRepository implements AuthRepository {
     }
     if (profile != null && _sameProfile(profile, updated)) return profile;
     _profiles[fresh.uid] = updated;
-    // Emit so the gate, the verification banner and the NGO request
+    // Emit so the gate, the verification screen and the NGO request
     // guard see the new state without a re-login.
     _setCurrentUser(updated);
     return updated;
@@ -1219,6 +1293,19 @@ class FirebaseAuthRepository implements AuthRepository {
       case 'network-request-failed':
         return ArgumentError(
           'No connection. Please check your network and try again.',
+        );
+      case 'invalid-email':
+        return ArgumentError(
+          'The email address on this account is not valid, so a '
+          'verification email cannot be sent to it. Please sign out '
+          'and register with a valid email address.',
+        );
+      case 'user-disabled':
+        return ArgumentError('This account is suspended.');
+      case 'requires-recent-login':
+        return ArgumentError(
+          'Please sign out and sign in again, then resend the '
+          'verification email.',
         );
       default:
         return ArgumentError(

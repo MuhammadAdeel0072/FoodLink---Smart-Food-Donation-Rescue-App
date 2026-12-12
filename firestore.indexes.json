@@ -1,8 +1,8 @@
 {
+  "fieldOverrides": [],
   "indexes": [
     {
       "collectionGroup": "donations",
-      "queryScope": "COLLECTION",
       "fields": [
         {
           "fieldPath": "status",
@@ -12,8 +12,64 @@
           "fieldPath": "safeUseDeadline",
           "order": "ASCENDING"
         }
-      ]
+      ],
+      "queryScope": "COLLECTION"
+    },
+    {
+      "collectionGroup": "pickupEvents",
+      "fields": [
+        {
+          "fieldPath": "donorUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "eventAt",
+          "order": "DESCENDING"
+        }
+      ],
+      "queryScope": "COLLECTION"
+    },
+    {
+      "collectionGroup": "pickupEvents",
+      "fields": [
+        {
+          "fieldPath": "ngoUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "eventAt",
+          "order": "DESCENDING"
+        }
+      ],
+      "queryScope": "COLLECTION"
+    },
+    {
+      "collectionGroup": "notifications",
+      "fields": [
+        {
+          "fieldPath": "recipientUid",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ],
+      "queryScope": "COLLECTION"
+    },
+    {
+      "collectionGroup": "notifications",
+      "fields": [
+        {
+          "fieldPath": "recipientRole",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "DESCENDING"
+        }
+      ],
+      "queryScope": "COLLECTION"
     }
-  ],
-  "fieldOverrides": []
+  ]
 }

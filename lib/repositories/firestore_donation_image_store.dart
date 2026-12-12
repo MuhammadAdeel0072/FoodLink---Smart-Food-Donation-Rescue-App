@@ -43,6 +43,12 @@ class FirestoreDonationImageStore implements DonationImageStore {
   FirebaseFirestore get _firestore =>
       _firestoreOverride ?? FirebaseFirestore.instance;
 
+  /// Bounded download cache (Phase 4 performance): one document
+  /// read per slot reference until that donation's photos are
+  /// mutated through this store, which invalidates its entries
+  /// (slot positions change meaning on replace/compaction).
+  final DonationImageBytesCache _bytesCache = DonationImageBytesCache();
+
   static const String imagesCollection = 'donationImages';
 
   DocumentReference<Map<String, dynamic>> _doc(String donationId) =>
@@ -110,6 +116,7 @@ class FirestoreDonationImageStore implements DonationImageStore {
     List<DonationImageSlot>? Function(List<DonationImageSlot> slots) mutate,
   ) async {
     final ref = _doc(donationId);
+    var wrote = false;
     try {
       await _firestore.runTransaction((transaction) async {
         final snapshot = await transaction.get(ref);
@@ -117,6 +124,7 @@ class FirestoreDonationImageStore implements DonationImageStore {
         _checkDocumentOwner(data, donorUid);
         final next = mutate(_slotsFrom(data));
         if (next == null) return;
+        wrote = true;
         if (next.isEmpty) {
           if (snapshot.exists) transaction.delete(ref);
         } else {
@@ -126,6 +134,7 @@ class FirestoreDonationImageStore implements DonationImageStore {
     } on FirebaseException catch (e) {
       throw StateError(_friendlyMessage(e));
     }
+    if (wrote) _bytesCache.invalidateDonation(donationId);
   }
 
   @override
@@ -262,26 +271,56 @@ class FirestoreDonationImageStore implements DonationImageStore {
   }
 
   @override
-  Future<Uint8List> downloadBytes(String ref) async {
-    final parsed = parseDonationImageRef(ref);
-    if (parsed == null) {
-      throw StateError('That photo could not be found.');
-    }
-    try {
-      final snapshot = await _doc(parsed.donationId).get();
-      final slots = _slotsFrom(snapshot.data());
-      if (parsed.slot > slots.length) {
+  Future<Uint8List> downloadBytes(String ref) {
+    // Cached per reference (see [_bytesCache]): rebuilds and
+    // repeat displays share one document read. The fetch itself
+    // decodes only the requested slot — the whole document
+    // still arrives (one document per donation), but the other
+    // slots' base64 is no longer decoded just to show one photo.
+    return _bytesCache.fetch(ref, () async {
+      final parsed = parseDonationImageRef(ref);
+      if (parsed == null) {
         throw StateError('That photo could not be found.');
       }
-      return slots[parsed.slot - 1].bytes;
-    } on FirebaseException catch (e) {
-      // Collapse not-found/permission into one message so the
-      // error is not an existence oracle.
-      if (e.code == 'permission-denied' || e.code == 'not-found') {
-        throw StateError('That photo could not be found.');
+      try {
+        final snapshot = await _doc(parsed.donationId).get();
+        final bytes = _slotBytesFrom(snapshot.data(), parsed.slot);
+        if (bytes == null) {
+          throw StateError('That photo could not be found.');
+        }
+        return bytes;
+      } on FirebaseException catch (e) {
+        // Collapse not-found/permission into one message so the
+        // error is not an existence oracle.
+        if (e.code == 'permission-denied' || e.code == 'not-found') {
+          throw StateError('That photo could not be found.');
+        }
+        throw StateError(_friendlyMessage(e));
       }
-      throw StateError(_friendlyMessage(e));
+    });
+  }
+
+  /// Bytes of slot [slot] only, or null when it is absent or
+  /// malformed. Slots are contiguous from slot 1, so every slot
+  /// up to the requested one must be present with a known type;
+  /// earlier slots are checked for presence/type without being
+  /// base64-decoded.
+  Uint8List? _slotBytesFrom(Map<String, dynamic>? data, int slot) {
+    if (data == null) return null;
+    for (var i = 1; i <= slot; i++) {
+      final encoded = data['data$i'];
+      final mime = data['type$i'];
+      if (encoded is! String || encoded.isEmpty) return null;
+      if (mime != 'image/jpeg' && mime != 'image/png') return null;
+      if (i == slot) {
+        try {
+          return base64Decode(encoded);
+        } on FormatException {
+          return null;
+        }
+      }
     }
+    return null;
   }
 
   static String _friendlyMessage(FirebaseException e) {

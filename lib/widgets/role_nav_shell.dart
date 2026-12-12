@@ -110,9 +110,9 @@ class _RoleNavShellState extends State<RoleNavShell> {
         return [
           _NavTab(
             screen: AdminDashboard(state: state),
-            label: 'Dashboard',
-            icon: Icons.dashboard_outlined,
-            selectedIcon: Icons.dashboard,
+            label: 'Home',
+            icon: Icons.home_outlined,
+            selectedIcon: Icons.home,
           ),
           _NavTab(
             screen: AdminUsersScreen(state: state),
@@ -211,6 +211,8 @@ class _RoleNavShellState extends State<RoleNavShell> {
                 // 80px bar height. No labelBehavior override is needed.
                 labelTextStyle: WidgetStateProperty.resolveWith((states) {
                   return TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
                     color: states.contains(WidgetState.selected)
                         ? DonorColors.primaryDark
                         : DonorColors.muted,
@@ -450,22 +452,30 @@ class _DonorNavItemState extends State<_DonorNavItem> {
                         ),
                       ),
                       const SizedBox(height: 3),
-                      AnimatedDefaultTextStyle(
-                        duration: duration,
-                        curve: _curve,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          height: 1.15,
-                          fontWeight: selected
-                              ? FontWeight.w700
-                              : FontWeight.w600,
-                          color: color,
-                        ),
-                        child: Text(
-                          widget.label,
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                      // Fixed two-line slot: 'Pickup Requests' wraps to
+                      // two lines in its narrow slot while 'Home' is
+                      // one, and the labels must still line up.
+                      SizedBox(
+                        height: 26,
+                        child: Center(
+                          child: AnimatedDefaultTextStyle(
+                            duration: duration,
+                            curve: _curve,
+                            style: TextStyle(
+                              fontSize: 11,
+                              height: 1.15,
+                              fontWeight: selected
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                              color: color,
+                            ),
+                            child: Text(
+                              widget.label,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         ),
                       ),
                     ],

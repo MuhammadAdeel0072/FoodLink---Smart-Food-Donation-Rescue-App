@@ -9,6 +9,7 @@ import '../core/utils/validators.dart';
 import '../models/audit_log_model.dart';
 import '../models/donation_history_model.dart';
 import '../models/donation_model.dart';
+import '../models/donor_type_config.dart';
 import '../models/food_info.dart';
 import '../models/issue_report_model.dart';
 import '../models/local_attachment.dart';
@@ -20,6 +21,7 @@ import '../models/user_model.dart';
 import '../repositories/auth_repository.dart';
 import '../repositories/donation_image_store.dart';
 import '../repositories/donation_repository.dart';
+import '../repositories/donor_type_config_repository.dart';
 import '../repositories/firebase_auth_repository.dart';
 import '../repositories/firestore_donation_image_store.dart';
 import '../repositories/firestore_donation_repository.dart';
@@ -45,6 +47,7 @@ class DonorState extends ChangeNotifier {
     PickupRequestRepository? requests,
     DonationStore? donationStore,
     PickupRequestStore? requestStore,
+    DonorTypeConfigRepository? donorTypeConfigRepository,
     this.imageStore,
     Future<Uint8List> Function(LocalAttachment photo)? photoBytesReader,
     bool seed = false,
@@ -53,6 +56,8 @@ class DonorState extends ChangeNotifier {
        requestRepository = requests ?? InMemoryPickupRequestRepository(),
        donationStore = donationStore,
        requestStore = requestStore,
+       donorTypeConfigRepository =
+           donorTypeConfigRepository ?? FirestoreDonorTypeConfigRepository(),
        _photoBytesReader = photoBytesReader ?? _readPhotoBytes {
     if (seed) {
       // Sample data is debug/test only (Phase 8, DEC-18).
@@ -73,7 +78,33 @@ class DonorState extends ChangeNotifier {
           if (_loadedPickupUid != null && _loadedPickupUid != user.id) {
             _clearPickupCache();
           }
-          unawaited(_loadPersistedData());
+          // Phase 4 (performance): an auth emission is not by
+          // itself a reason to re-read Firestore. Profile edits
+          // (name/phone/donor type/organisation fields) emit a new
+          // session record for the same account, and the merged
+          // auth stream can repeat a session; reloading donations
+          // + pickups for each one was a full query set per
+          // emission. Skip when this exact session scope (uid,
+          // role, email/NGO verification, account status,
+          // provisioning) already loaded successfully, or while
+          // that load is still in flight. A change to any scoped
+          // field — verification granted, email verified, role
+          // provisioned, account suspended/reactivated — changes
+          // the key and reloads, as does any emission after a
+          // failed load (the key is only recorded on success).
+          // Explicit refreshes (pull-to-refresh, dashboard retry)
+          // call [loadDonations]/[loadPickupData] directly and
+          // are never skipped by this guard.
+          final key = _sessionLoadKey(user);
+          if (_loadingSessionKey == key) return;
+          if (_loadedSessionKey == key &&
+              (donationStore == null || donationsLoaded) &&
+              (requestStore == null || pickupsLoaded) &&
+              donationSyncError == null &&
+              pickupSyncError == null) {
+            return;
+          }
+          unawaited(_loadPersistedData(key));
         }
       });
     }
@@ -115,6 +146,60 @@ class DonorState extends ChangeNotifier {
   /// `notifications` records below are the delivery.
   final DonationImageStore? imageStore;
 
+  /// Dynamic donor-type categories (`appConfig/donorTypes`,
+  /// Phase 3). Production reads/writes Firestore; tests inject the
+  /// in-memory fake.
+  final DonorTypeConfigRepository donorTypeConfigRepository;
+
+  DonorTypeConfig _donorTypeConfig = DonorTypeConfig.defaults();
+  bool _donorTypeConfigLoaded = false;
+
+  /// The cached donor-type config: built-in defaults until
+  /// [loadDonorTypeConfig] completes, so registration chips render
+  /// immediately and keep working when the document is absent or
+  /// unreadable.
+  DonorTypeConfig get donorTypeConfig => _donorTypeConfig;
+
+  /// Loads (once, unless [force]) the donor-type config into the
+  /// cache. A failed read keeps the defaults flagged as fallback —
+  /// registration is never blocked by config. Returns the cache.
+  Future<DonorTypeConfig> loadDonorTypeConfig({bool force = false}) async {
+    if (_donorTypeConfigLoaded && !force) return _donorTypeConfig;
+    try {
+      _donorTypeConfig = await donorTypeConfigRepository.load();
+      _donorTypeConfigLoaded = true;
+    } catch (_) {
+      _donorTypeConfig = DonorTypeConfig.fallback();
+      // Not marked loaded: a later screen retries the real read.
+    }
+    notifyListeners();
+    return _donorTypeConfig;
+  }
+
+  /// Admin save of the donor-type categories (batched with an
+  /// `auditLogs` entry by the repository; rules require an active,
+  /// email-verified Admin). Updates the cache on success.
+  Future<DonorTypeConfig> saveDonorTypeConfig(
+    List<DonorTypeCategory> categories, {
+    required String action,
+    required String details,
+  }) async {
+    final actor = currentDonor;
+    if (actor == null || actor.role != 'Admin') {
+      throw StateError('Only an administrator can manage donor types.');
+    }
+    final saved = await donorTypeConfigRepository.save(
+      categories,
+      actorUid: actor.id,
+      action: action,
+      details: details,
+    );
+    _donorTypeConfig = saved;
+    _donorTypeConfigLoaded = true;
+    notifyListeners();
+    return saved;
+  }
+
   final Future<Uint8List> Function(LocalAttachment photo) _photoBytesReader;
 
   static Future<Uint8List> _readPhotoBytes(LocalAttachment photo) =>
@@ -152,6 +237,23 @@ class DonorState extends ChangeNotifier {
 
   String? _loadedPickupUid;
   int _pickupCaptureDepth = 0;
+
+  /// Session scope whose persisted load last completed without a
+  /// sync error (see [_sessionLoadKey]), and the scope currently
+  /// loading. Together they stop duplicate auth emissions from
+  /// re-running the full donation + pickup query set.
+  String? _loadedSessionKey;
+  String? _loadingSessionKey;
+
+  /// The fields that decide what persisted data a session may
+  /// read: identity, role and both verification flags, plus
+  /// account status and provisioning. Profile fields (name,
+  /// phone, donor type, organisation details) are deliberately
+  /// absent — editing them must not reload Firestore.
+  static String _sessionLoadKey(UserModel user) =>
+      '${user.id}|${user.role}|${user.emailVerified}|'
+      '${user.verificationStatus.name}|${user.status.name}|'
+      '${user.provisioningPending}';
 
   void _persistDonation(Future<void> Function(DonationStore store) op) {
     final store = donationStore;
@@ -329,9 +431,27 @@ class DonorState extends ChangeNotifier {
     });
   }
 
-  Future<void> _loadPersistedData() async {
-    await loadDonations();
-    await loadPickupData();
+  Future<void> _loadPersistedData(String key) async {
+    _loadingSessionKey = key;
+    try {
+      // Donations and pickup data are independent reads into the
+      // same cache; running them concurrently removes one full
+      // round-trip chain from cold start / sign-in. Each load
+      // records its own failure in its sync-error field, so one
+      // failing does not discard the other's result.
+      await Future.wait([loadDonations(), loadPickupData()]);
+      final user = currentDonor;
+      if (user != null &&
+          _sessionLoadKey(user) == key &&
+          (donationStore == null || donationsLoaded) &&
+          (requestStore == null || pickupsLoaded) &&
+          donationSyncError == null &&
+          pickupSyncError == null) {
+        _loadedSessionKey = key;
+      }
+    } finally {
+      if (_loadingSessionKey == key) _loadingSessionKey = null;
+    }
   }
 
   /// Loads persisted donations into the synchronous cache, scoped
@@ -394,7 +514,11 @@ class DonorState extends ChangeNotifier {
         failure ??= e;
       }
     }
-    donationsLoaded = true;
+    // A failed first load is not loaded: dashboards keep showing the
+    // error/retry state instead of empty counts until a load lands.
+    // A failed reload keeps the earlier successful load (and its
+    // cached donations); the error surfaces above the content.
+    donationsLoaded = donationsLoaded || failure == null;
     donationSyncError = failure;
     notifyListeners();
   }
@@ -504,6 +628,7 @@ class DonorState extends ChangeNotifier {
     pickupsLoaded = false;
     donationsLoaded = false;
     _loadedPickupUid = null;
+    _loadedSessionKey = null;
   }
 
   // ------------------------------------------------------------------
@@ -4046,24 +4171,36 @@ class DonorState extends ChangeNotifier {
         throw StateError(error);
       }
     }
-    auth.updateNgoProfile(
+    // One repository write for the organisation fields + phone
+    // (Phase 4 performance): updateNgoProfile followed by
+    // updateUser emitted the session twice and wrote the profile
+    // documents twice for one save. Same shared validation and
+    // the same NGO-only refusal updateNgoProfile made.
+    final current = currentDonor;
+    if (current == null || current.role != 'NGO') {
+      throw StateError('Please sign in with an NGO account.');
+    }
+    AuthRepository.validateNgoProfileUpdate(
       fullName: fullName,
       description: description,
       workingArea: workingArea,
       communitiesServed: communitiesServed,
     );
-    final ngo = currentDonor;
-    if (ngo != null && phone != null) {
-      auth.updateUser(ngo.copyWith(phone: phone.trim()));
-    }
-    if (ngo != null) {
-      _addHistory(
-        donationId: '',
-        donationName: ngo.name,
-        eventType: 'profileUpdated',
-        description: 'NGO profile updated.',
-      );
-    }
+    final ngo = auth.updateUser(
+      current.copyWith(
+        name: fullName.trim(),
+        ngoDescription: description.trim(),
+        workingArea: workingArea.trim(),
+        communitiesServed: communitiesServed.trim(),
+        phone: phone?.trim(),
+      ),
+    );
+    _addHistory(
+      donationId: '',
+      donationName: ngo.name,
+      eventType: 'profileUpdated',
+      description: 'NGO profile updated.',
+    );
     notifyListeners();
   }
 

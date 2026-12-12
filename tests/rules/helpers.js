@@ -64,7 +64,9 @@ export async function cleanupEnv() {
   contexts.clear();
 }
 
-// uid -> auth token claims. email_verified defaults true.
+// uid -> auth token claims. email_verified defaults true; the
+// *NoEmail actors override it false (protected operations must
+// deny them, setup branches must still allow them).
 // Provisioned actors carry the full mirrored claims triple
 // matching their seeded documents (see header). Mismatch actors:
 // adminNoClaim (Admin document, no claims), adminClaimOnly
@@ -94,6 +96,17 @@ const ACTORS = {
     email_verified: false,
     role: 'NGO', accountStatus: 'active', verificationStatus: 'verified',
   },
+  donorNoEmail: {
+    email_verified: false,
+    role: 'Donor', accountStatus: 'active', verificationStatus: null,
+  },
+  adminNoEmail: {
+    email_verified: false,
+    role: 'Admin', accountStatus: 'active', verificationStatus: null,
+  },
+  // Unregistered + unverified: registration/setup must still work.
+  newDonorNoEmail: { email_verified: false },
+  newNgoNoEmail: { email_verified: false },
   admin1: { role: 'Admin', accountStatus: 'active', verificationStatus: null },
   adminNoClaim: {},
   adminClaimOnly: {
@@ -383,6 +396,8 @@ async function seedBase(d) {
     ngoUnverified: userDoc('NGO Unverified', 'NGO', 'active'),
     ngoSuspended: userDoc('NGO Suspended', 'NGO', 'suspended'),
     ngoNoEmail: userDoc('NGO No Email', 'NGO', 'active'),
+    donorNoEmail: userDoc('Donor No Email', 'Donor', 'active'),
+    adminNoEmail: userDoc('Admin No Email', 'Admin', 'active'),
     admin1: userDoc('Admin One', 'Admin', 'active'),
     adminNoClaim: userDoc('Admin No Claim', 'Admin', 'active'),
     // Claim says Admin, document says Donor: Firestore must fail.

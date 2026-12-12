@@ -145,7 +145,7 @@ extension NgoWorkflow on DonorState {
     // never changes the verification status, and a verified NGO still
     // needs a verified email to request. Checked before the NGO
     // verification states so the NGO gets the one thing it can fix
-    // immediately (resend from the dashboard banner).
+    // immediately (resend from the verification screen).
     if (!ngo.emailVerified) {
       return 'Please verify your email address before requesting '
           'donations. Use "Resend verification email" on your '

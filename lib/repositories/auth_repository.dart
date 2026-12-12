@@ -1,4 +1,5 @@
 import '../core/utils/validators.dart';
+import '../models/donor_type_config.dart';
 import '../models/user_model.dart';
 import '../models/user_role.dart';
 
@@ -52,8 +53,10 @@ class AccountFieldError extends ArgumentError {
 /// ([UserModel.emailVerified], mirrored from the Firebase user) and is
 /// refreshed with [refreshCurrentUser] — never set by client code
 /// ([checkUpdateAllowed] refuses changes to it through [updateUser]).
-/// Only NGO pickup requests are gated on it; it is separate from NGO
-/// verification and never implies it.
+/// The auth gate holds every unverified account on the verification
+/// screen (no dashboard) and the rules require the verified flag
+/// for protected operations; it is separate from NGO verification
+/// and never implies it.
 ///
 /// Deliberately NOT in this phase (later phases own them):
 ///
@@ -124,8 +127,19 @@ abstract class AuthRepository {
 
   /// Sends a verification email to the signed-in user (FR-03, Phase 3).
   /// Called after registration and again from the resend action.
-  /// Throws [StateError] when nobody is signed in.
+  /// Throws [StateError] when nobody is signed in. A successful send
+  /// clears [verificationSendFailure].
   Future<void> sendEmailVerification();
+
+  /// Why registration's verification-email send failed, or null when
+  /// it succeeded (or no registration send is outstanding).
+  ///
+  /// Registration itself still succeeds when the send fails — the
+  /// Auth account already exists — but the failure must be surfaced
+  /// on the verification screen, never silently presented as sent.
+  /// Cleared by a successful [sendEmailVerification], by sign-in and
+  /// by sign-out, so a stale failure never greets a later session.
+  String? get verificationSendFailure => null;
 
   /// Sends a password-reset email to [email] (FR-03, Phase 3). Never
   /// reveals whether the email is registered: an unknown email
@@ -136,7 +150,7 @@ abstract class AuthRepository {
   /// Re-reads the signed-in user's verification state from the server
   /// and returns the updated user (FR-03, Phase 3). The refreshed
   /// [UserModel.emailVerified] is emitted on [authStateChanges], so
-  /// the verification banner and the NGO request guard see it without
+  /// the verification gate and the NGO request guard see it without
   /// a re-login. Returns null when nobody is signed in. Never signs
   /// the user out.
   Future<UserModel?> refreshCurrentUser();
@@ -234,6 +248,7 @@ abstract class AuthRepository {
     required String phone,
     required String password,
     required UserRole role,
+    String? donorType,
   }) {
     if (role == UserRole.admin) {
       throw ArgumentError('Only Donor and NGO accounts can register publicly.');
@@ -260,6 +275,16 @@ abstract class AuthRepository {
           ? Validators.validatePhoneNumber(phone)
           : Validators.validateOptionalPhone(phone),
     );
+    // Phase 3: a Donor's type is a configured category or their own
+    // "Other" free text — any bounded non-empty value (rules bound
+    // `users/{uid}.donorType` to 1..50 for Donor, '' for NGO/Admin).
+    if (!ngo) {
+      final typeError = DonorTypeConfig.validateName(
+        donorType ?? DonorTypeConfig.defaultNames.first,
+        forCategory: false,
+      );
+      if (typeError != null) throw ArgumentError(typeError);
+    }
     check(
       AccountField.password,
       Validators.validateNewPassword(

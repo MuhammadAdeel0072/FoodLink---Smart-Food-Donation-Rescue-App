@@ -114,6 +114,7 @@ class _MyDonationsScreenState extends State<MyDonationsScreen> {
                       controller: _searchController,
                       textInputAction: TextInputAction.search,
                       decoration: InputDecoration(
+                        labelText: 'Search donations',
                         hintText: 'Search by food or category',
                         prefixIcon: const Icon(Icons.search_rounded),
                         suffixIcon: _query.isEmpty

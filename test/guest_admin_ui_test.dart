@@ -356,7 +356,7 @@ void main() {
       }
       await tester.tap(find.text('Audit Log'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('not tamper-proof'), findsOneWidget);
+      expect(find.text(AdminStrings.auditNote), findsOneWidget);
     });
 
     for (final size in const [Size(320, 640), Size(360, 740)]) {

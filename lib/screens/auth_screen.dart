@@ -6,6 +6,8 @@ import '../core/utils/validators.dart';
 import '../models/user_role.dart';
 import '../repositories/auth_repository.dart';
 import '../state/donor_state.dart';
+import '../widgets/common/auth_header.dart';
+import '../widgets/donor_type_selector.dart';
 import 'forgot_password_screen.dart';
 import 'role_selection_screen.dart';
 
@@ -17,9 +19,10 @@ import 'role_selection_screen.dart';
 /// field errors are shown beside the same field (FR-09). Credentials
 /// live only in Firebase Auth — no password is stored in the app.
 /// Email verification and password reset are Phase 3 (FR-03):
-/// registration sends a verification email (the banner above the
-/// dashboard offers a resend), and "Forgot password?" on the login
-/// form opens the reset flow.
+/// registration sends a verification email and the auth gate holds
+/// the account on the verification screen (with resend) until the
+/// email is verified; "Forgot password?" on the login form opens
+/// the reset flow.
 ///
 /// There is no demo shortcut anywhere in the app (DEC-18, Phase 5):
 /// every session comes from a real account.
@@ -50,8 +53,42 @@ class _AuthScreenState extends State<AuthScreen> {
   late final TextEditingController _passwordController;
   late final TextEditingController _confirmPasswordController;
 
-  static const List<String> donorTypes = AccountWorkflow.donorTypes;
-  String _donorType = 'Household';
+  // One focus node per field: a failed submit refocuses the field
+  // that carries the error instead of dropping focus entirely
+  // (the old blanket unfocus left the keyboard closed with no way
+  // to keep editing). Fields are never disabled; only the submit
+  // button is, while a submit is in flight.
+  final _nameFocus = FocusNode();
+  final _phoneFocus = FocusNode();
+  final _emailFocus = FocusNode();
+  final _passwordFocus = FocusNode();
+  final _confirmFocus = FocusNode();
+
+  /// True once the confirm field has been edited (or a submit was
+  /// attempted): from then on its match state is shown live, so a
+  /// mismatch error appears/clears as either password field is
+  /// edited instead of going stale until the next submit.
+  bool _confirmTouched = false;
+
+  /// True after the first submit attempt: from then on every edit
+  /// revalidates the form, so a shown error clears as soon as the
+  /// field is fixed instead of lingering until the next submit.
+  bool _submitAttempted = false;
+
+  void _revalidateIfAttempted() {
+    if (_submitAttempted) _formKey.currentState?.validate();
+  }
+
+  /// Phase 3 dynamic donor types: the selected configured category,
+  /// or null for "Other" (free text in [_otherTypeController], stored
+  /// as entered). Starts on the first built-in default; when the
+  /// Admin-managed config loads, an untouched selection follows it.
+  String? _donorType = AccountWorkflow.donorTypes.first;
+  bool _donorTypeTouched = false;
+  final TextEditingController _otherTypeController = TextEditingController();
+
+  String get _effectiveDonorType =>
+      _donorType ?? _otherTypeController.text.trim();
 
   /// A registration error from the repository, shown beside its field.
   AccountFieldError? _serverError;
@@ -74,6 +111,20 @@ class _AuthScreenState extends State<AuthScreen> {
     _emailController = TextEditingController();
     _passwordController = TextEditingController();
     _confirmPasswordController = TextEditingController();
+    if (widget.isSignup && widget.role == 'Donor') {
+      // Public read (pre-auth); absent/unreadable config falls back
+      // to the built-in defaults inside the state, so registration
+      // never waits on or fails because of config.
+      _state.loadDonorTypeConfig().then((config) {
+        if (!mounted || _donorTypeTouched) return;
+        final options = config.activeNames;
+        if (_donorType != null && !options.contains(_donorType)) {
+          setState(() => _donorType = options.isEmpty ? null : options.first);
+        } else {
+          setState(() {});
+        }
+      });
+    }
   }
 
   @override
@@ -83,6 +134,12 @@ class _AuthScreenState extends State<AuthScreen> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
+    _otherTypeController.dispose();
+    _nameFocus.dispose();
+    _phoneFocus.dispose();
+    _emailFocus.dispose();
+    _passwordFocus.dispose();
+    _confirmFocus.dispose();
     super.dispose();
   }
 
@@ -103,8 +160,9 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   void _showError(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+    );
   }
 
   String? _serverErrorFor(AccountField field) =>
@@ -125,15 +183,67 @@ class _AuthScreenState extends State<AuthScreen> {
   /// and shows the dashboard. This screen never pushes a dashboard
   /// itself — pushing one would stack a second dashboard above the
   /// gate's and leave Welcome underneath it (the old back-button leak).
+  FocusNode _focusFor(AccountField field) {
+    switch (field) {
+      case AccountField.name:
+        return _nameFocus;
+      case AccountField.phone:
+        return _phoneFocus;
+      case AccountField.email:
+        return _emailFocus;
+      case AccountField.password:
+        return _passwordFocus;
+    }
+  }
+
+  /// Focuses the first field whose validator currently fails, so a
+  /// rejected submit lands the user on the field to fix. Confirm is
+  /// checked last (it depends on the password field's value).
+  void _focusFirstInvalid() {
+    final signup = widget.isSignup;
+    bool invalid(String? error) => error != null;
+    if (signup &&
+        invalid(
+          Validators.validateAccountName(
+            _nameController.text,
+            label: _isNgoSignup ? 'organisation name' : 'full name',
+          ),
+        )) {
+      _nameFocus.requestFocus();
+    } else if (signup &&
+        invalid(
+          _isNgoSignup
+              ? Validators.validatePhoneNumber(_phoneController.text)
+              : Validators.validateOptionalPhone(_phoneController.text),
+        )) {
+      _phoneFocus.requestFocus();
+    } else if (invalid(Validators.validateEmail(_emailController.text))) {
+      _emailFocus.requestFocus();
+    } else if (_passwordController.text.isEmpty ||
+        (signup &&
+            invalid(
+              Validators.validateNewPassword(
+                _passwordController.text,
+                _minPassword,
+              ),
+            ))) {
+      _passwordFocus.requestFocus();
+    } else if (signup) {
+      _confirmFocus.requestFocus();
+    }
+  }
+
   Future<void> _submit() async {
-    FocusScope.of(context).unfocus();
     if (_submitting) return;
     setState(() {
       _serverError = null;
       _submitting = true;
     });
+    if (widget.isSignup) _confirmTouched = true;
+    _submitAttempted = true;
     if (!_formKey.currentState!.validate()) {
       setState(() => _submitting = false);
+      _focusFirstInvalid();
       return;
     }
     if (widget.isSignup && !_agreed) {
@@ -151,7 +261,7 @@ class _AuthScreenState extends State<AuthScreen> {
           phone: _phoneController.text,
           password: _passwordController.text,
           role: _formUserRole,
-          donorType: _donorType,
+          donorType: _effectiveDonorType,
         );
       } else {
         await _state.auth.login(
@@ -160,20 +270,27 @@ class _AuthScreenState extends State<AuthScreen> {
         );
       }
       if (!mounted) return;
+      // Success only: drop focus as the gate swaps this screen for
+      // the dashboard (or the verification screen).
+      FocusScope.of(context).unfocus();
     } on AccountFieldError catch (e) {
-      // Shown beside the field; every entered value is kept.
+      // Shown beside the field; every entered value is kept and
+      // focus returns to that field so editing can continue.
       if (!mounted) return;
       setState(() => _serverError = e);
+      _focusFor(e.field).requestFocus();
     } on ArgumentError catch (e) {
-      _showError('${e.message}');
+      if (mounted) _showError('${e.message}');
     } on StateError catch (e) {
-      _showError(e.message);
+      if (mounted) _showError(e.message);
     } catch (_) {
-      _showError(
-        widget.isSignup
-            ? AccountStrings.registrationFailed
-            : AccountStrings.loginFailed,
-      );
+      if (mounted) {
+        _showError(
+          widget.isSignup
+              ? AccountStrings.registrationFailed
+              : AccountStrings.loginFailed,
+        );
+      }
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
@@ -197,7 +314,6 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = DonorTheme.data.textTheme;
     final signup = widget.isSignup;
     return DonorTheme(
       child: Scaffold(
@@ -218,42 +334,12 @@ class _AuthScreenState extends State<AuthScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [
-                                DonorColors.primary,
-                                DonorColors.secondary,
-                              ],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: const Icon(
-                            Icons.volunteer_activism_rounded,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: DonorSpace.xl),
-                      Text(
-                        signup ? 'Create your account' : 'Welcome back',
-                        style: theme.headlineMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        signup
+                      AuthHeader(
+                        title: signup ? 'Create your account' : 'Welcome back',
+                        subtitle: signup
                             ? 'Join FoodLink as a ${widget.role}.'
                             : 'Log in with the email you registered. You will '
                                   'go to the dashboard for your account type.',
-                        style: theme.bodyLarge?.copyWith(
-                          color: DonorColors.muted,
-                        ),
                       ),
                       const SizedBox(height: DonorSpace.xxl),
                       Form(
@@ -297,12 +383,13 @@ class _AuthScreenState extends State<AuthScreen> {
                                   ],
                                 ),
                               ),
+                              const SizedBox(height: DonorSpace.lg),
                             ],
-                            const SizedBox(height: DonorSpace.lg),
                             if (signup) ...[
                               TextFormField(
                                 key: const ValueKey('signup-name-field'),
                                 controller: _nameController,
+                                focusNode: _nameFocus,
                                 textCapitalization: TextCapitalization.words,
                                 textInputAction: TextInputAction.next,
                                 autofillHints: const [AutofillHints.name],
@@ -310,14 +397,21 @@ class _AuthScreenState extends State<AuthScreen> {
                                 forceErrorText: _serverErrorFor(
                                   AccountField.name,
                                 ),
-                                onChanged: (_) =>
-                                    _clearServerError(AccountField.name),
+                                onChanged: (_) {
+                                  _clearServerError(AccountField.name);
+                                  _revalidateIfAttempted();
+                                },
                                 decoration: InputDecoration(
                                   labelText: _isNgoSignup
                                       ? 'Organisation name'
                                       : 'Full name or organisation',
                                   prefixIcon: const Icon(Icons.person_outline),
                                   counterText: '',
+                                  // Reserved helper line: an error
+                                  // appearing/clearing never shifts
+                                  // the fields below it.
+                                  helperText: ' ',
+                                  errorMaxLines: 2,
                                 ),
                                 validator: (value) =>
                                     Validators.validateAccountName(
@@ -331,6 +425,7 @@ class _AuthScreenState extends State<AuthScreen> {
                               TextFormField(
                                 key: const ValueKey('signup-phone-field'),
                                 controller: _phoneController,
+                                focusNode: _phoneFocus,
                                 keyboardType: TextInputType.phone,
                                 textInputAction: TextInputAction.next,
                                 autofillHints: const [
@@ -339,8 +434,10 @@ class _AuthScreenState extends State<AuthScreen> {
                                 forceErrorText: _serverErrorFor(
                                   AccountField.phone,
                                 ),
-                                onChanged: (_) =>
-                                    _clearServerError(AccountField.phone),
+                                onChanged: (_) {
+                                  _clearServerError(AccountField.phone);
+                                  _revalidateIfAttempted();
+                                },
                                 decoration: InputDecoration(
                                   // An NGO needs a contact phone for
                                   // pickup coordination (FR-01, FR-20).
@@ -349,6 +446,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                       : 'Phone (optional)',
                                   hintText: 'e.g. 0300-1234567',
                                   prefixIcon: const Icon(Icons.phone_outlined),
+                                  helperText: ' ',
+                                  errorMaxLines: 2,
                                 ),
                                 validator: _isNgoSignup
                                     ? Validators.validatePhoneNumber
@@ -356,30 +455,17 @@ class _AuthScreenState extends State<AuthScreen> {
                               ),
                               const SizedBox(height: DonorSpace.lg),
                               if (widget.role == 'Donor') ...[
-                                const _Label('Donor type'),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    for (final type in donorTypes)
-                                      ChoiceChip(
-                                        selected: type == _donorType,
-                                        onSelected: (_) =>
-                                            setState(() => _donorType = type),
-                                        label: Text(type),
-                                        side: BorderSide(
-                                          color: type == _donorType
-                                              ? DonorColors.primary
-                                              : DonorColors.line,
-                                        ),
-                                        labelStyle: theme.labelLarge?.copyWith(
-                                          fontSize: 14,
-                                          color: type == _donorType
-                                              ? DonorColors.primaryDark
-                                              : DonorColors.ink,
-                                        ),
-                                      ),
-                                  ],
+                                const _Label(AccountStrings.donorTypeLabel),
+                                DonorTypeSelector(
+                                  options: _state.donorTypeConfig.activeNames,
+                                  selected: _donorType,
+                                  otherController: _otherTypeController,
+                                  onSelected: (type) => setState(() {
+                                    _donorType = type;
+                                    _donorTypeTouched = true;
+                                  }),
+                                  onOtherChanged: () =>
+                                      _donorTypeTouched = true,
                                 ),
                                 const SizedBox(height: DonorSpace.lg),
                               ],
@@ -387,17 +473,22 @@ class _AuthScreenState extends State<AuthScreen> {
                             TextFormField(
                               key: const ValueKey('auth-email-field'),
                               controller: _emailController,
+                              focusNode: _emailFocus,
                               keyboardType: TextInputType.emailAddress,
                               textInputAction: TextInputAction.next,
                               autofillHints: const [AutofillHints.email],
                               forceErrorText: _serverErrorFor(
                                 AccountField.email,
                               ),
-                              onChanged: (_) =>
-                                  _clearServerError(AccountField.email),
+                              onChanged: (_) {
+                                _clearServerError(AccountField.email);
+                                _revalidateIfAttempted();
+                              },
                               decoration: const InputDecoration(
                                 labelText: 'Email',
                                 prefixIcon: Icon(Icons.email_outlined),
+                                helperText: ' ',
+                                errorMaxLines: 2,
                               ),
                               validator: Validators.validateEmail,
                             ),
@@ -405,12 +496,24 @@ class _AuthScreenState extends State<AuthScreen> {
                             TextFormField(
                               key: const ValueKey('auth-password-field'),
                               controller: _passwordController,
+                              focusNode: _passwordFocus,
                               obscureText: !_showPassword,
+                              autovalidateMode: signup
+                                  ? AutovalidateMode.onUserInteraction
+                                  : AutovalidateMode.disabled,
                               forceErrorText: _serverErrorFor(
                                 AccountField.password,
                               ),
-                              onChanged: (_) =>
-                                  _clearServerError(AccountField.password),
+                              onChanged: (_) {
+                                _clearServerError(AccountField.password);
+                                // Keep the confirm field's match
+                                // state current as the password is
+                                // edited (once confirm is touched).
+                                if (signup && _confirmTouched) {
+                                  setState(() {});
+                                }
+                                _revalidateIfAttempted();
+                              },
                               textInputAction: signup
                                   ? TextInputAction.next
                                   : TextInputAction.done,
@@ -427,7 +530,8 @@ class _AuthScreenState extends State<AuthScreen> {
                                 helperText: signup
                                     ? 'At least $_minPassword characters, '
                                           'with a letter and a number.'
-                                    : null,
+                                    : ' ',
+                                errorMaxLines: 2,
                                 prefixIcon: const Icon(Icons.lock_outline),
                                 suffixIcon: _passwordToggle(
                                   _showPassword,
@@ -454,11 +558,39 @@ class _AuthScreenState extends State<AuthScreen> {
                               TextFormField(
                                 key: const ValueKey('signup-confirm-field'),
                                 controller: _confirmPasswordController,
+                                focusNode: _confirmFocus,
                                 obscureText: !_showConfirm,
                                 textInputAction: TextInputAction.done,
+                                autofillHints: const [
+                                  AutofillHints.newPassword,
+                                ],
+                                autovalidateMode:
+                                    AutovalidateMode.onUserInteraction,
+                                // Live match state once touched: a
+                                // password edit that breaks (or
+                                // restores) the match updates this
+                                // error immediately.
+                                forceErrorText:
+                                    _confirmTouched &&
+                                        _confirmPasswordController
+                                            .text
+                                            .isNotEmpty &&
+                                        _confirmPasswordController.text !=
+                                            _passwordController.text
+                                    ? 'Passwords do not match. '
+                                          'Please re-enter them.'
+                                    : null,
+                                onChanged: (_) {
+                                  if (!_confirmTouched) {
+                                    setState(() => _confirmTouched = true);
+                                  }
+                                  _revalidateIfAttempted();
+                                },
                                 decoration: InputDecoration(
                                   labelText: 'Confirm password',
                                   prefixIcon: const Icon(Icons.lock_outline),
+                                  helperText: ' ',
+                                  errorMaxLines: 2,
                                   suffixIcon: _passwordToggle(
                                     _showConfirm,
                                     () => setState(
@@ -503,8 +635,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                             if (!signup) ...[
                               const SizedBox(height: DonorSpace.sm),
-                              Align(
-                                alignment: Alignment.centerRight,
+                              Center(
                                 child: TextButton(
                                   onPressed: () => Navigator.push(
                                     context,
@@ -524,29 +655,37 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ),
                       const SizedBox(height: DonorSpace.lg),
-                      if (!signup)
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            const Text(
-                              'New to FoodLink?',
-                              style: TextStyle(color: DonorColors.muted),
-                            ),
-                            TextButton(
-                              onPressed: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => const RoleSelectionScreen(),
-                                ),
+                      if (signup)
+                        AuthBottomLink(
+                          prompt: 'Already have an account?',
+                          linkLabel: 'Sign in',
+                          // Replace, never push: bouncing between log in
+                          // and sign up must not grow the stack.
+                          onPressed: () => Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AuthScreen(
+                                role: widget.role,
+                                state: widget.state,
                               ),
-                              child: const Text('Create an account'),
                             ),
-                          ],
+                          ),
+                        )
+                      else
+                        AuthBottomLink(
+                          prompt: 'New to FoodLink?',
+                          linkLabel: 'Create an account',
+                          onPressed: () => Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  RoleSelectionScreen(state: widget.state),
+                            ),
+                          ),
                         ),
                       const SizedBox(height: DonorSpace.lg),
                       const Text(
-                        AccountStrings.prototypeAuthNote,
+                        AccountStrings.authNote,
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: DonorColors.muted,

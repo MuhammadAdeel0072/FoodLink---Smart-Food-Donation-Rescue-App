@@ -23,19 +23,56 @@ class AdminStrings {
   static const String notificationsSub =
       'Verification, issue and pickup alerts';
 
-  // Prototype honesty notes
-  static const String prototypeAuditNote =
-      'Prototype: this log is kept in app memory on this device. It is not '
-      'tamper-proof and is cleared on restart. In the Firebase release it is '
-      'written only by trusted server code.';
-  static const String prototypeDocumentsNote =
-      'Prototype: the files were chosen and checked (type and size) on the '
-      'NGO\'s device and are kept there, private to the NGO and '
-      'administrators (DEC-19). Image documents can be inspected here. '
-      'Private upload arrives with Firebase Storage.';
+  // Donor types manager (Phase 3, Admin More > Management)
+  static const String donorTypes = 'Donor Types';
+  static const String donorTypesSub =
+      'Categories donors choose at registration';
+  static const String donorTypesIntro =
+      'Active categories appear at donor registration and on donor '
+      'profiles. Donors can always choose "Other" and type their own. '
+      'Deactivating a category hides it without changing accounts '
+      'that already use it.';
+  static const String donorTypesNotSeededTitle =
+      'Default categories are in use';
+  static const String donorTypesNotSeededBody =
+      'No category list has been saved yet, so donors see the '
+      'built-in defaults. Create the list to start managing it.';
+  static const String donorTypesSeed = 'Create default categories';
+  static const String donorTypesLoadFailed =
+      'The donor type list could not be loaded. Check your '
+      'connection and try again.';
+  static const String donorTypesRetry = 'Try again';
+  static const String donorTypesAdd = 'Add category';
+  static const String donorTypesAddTitle = 'Add donor type';
+  static const String donorTypesEditTitle = 'Rename donor type';
+  static const String donorTypesNameLabel = 'Category name';
+  static const String donorTypesActive = 'Active';
+  static const String donorTypesInactive = 'Inactive';
+  static const String donorTypesRemoveTitle = 'Remove category?';
+  static String donorTypesRemoveBody(String name) =>
+      '"$name" will be removed from the list. No account uses it, '
+      'so no profile changes.';
+  static const String donorTypesRemove = 'Remove';
+  static String donorTypesInUse(String name) =>
+      '"$name" is used by existing donor accounts, so it cannot be '
+      'removed. Deactivate it instead — it will disappear from '
+      'registration while those accounts keep their type.';
+  static const String donorTypesSaved = 'Donor types updated.';
+  static const String donorTypesSaveFailed =
+      'The change could not be saved. Please try again.';
+  static const String donorTypesAdminOnly =
+      'Only an administrator can manage donor types.';
+
+  // Document and audit notes
+  static const String auditNote =
+      'Entries are recorded with each donation, pickup and '
+      'administrator action, newest first.';
+  static const String documentsNote =
+      'Documents are stored privately and shown only to the NGO and '
+      'FoodLink administrators. Image documents can be inspected here.';
   static const String pdfNoPreview =
-      'PDF — there is no in-app PDF viewer in this prototype. Check the '
-      'original with the organisation before approving.';
+      'PDF — there is no in-app PDF viewer. Check the original with '
+      'the organisation before approving.';
   static const String documentMissingFile =
       'No file attached. Ask the NGO to choose the file again.';
   static String viewDocument(String name) => 'View $name';
@@ -54,8 +91,8 @@ class AdminStrings {
   static const String resolveCancelConfirm = 'Cancel pickup';
   static const String resolveCancelDone = 'Report resolved; pickup cancelled.';
   static const String provisioningNote =
-      'Admin provisioning policy is pending (DEC-06). In this prototype any '
-      'administrator account may review NGOs.';
+      'Administrator accounts are provisioned by the project owner. '
+      'Any administrator account may review NGOs.';
 
   // Reasons
   static const String reasonMissing = 'Please give a reason.';
