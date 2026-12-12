@@ -24,7 +24,7 @@ The only document in `appConfig` today:
 
 | Field | Notes |
 |---|---|
-| `categories` | List, at most 30 entries. Each entry has exactly `name` (string, 1–50 chars), `active` (bool), `sortOrder` (number, 0–1000; the manager rewrites it to list position on save). |
+| `categories` | List, at most 12 entries (Firestore 1000-expression rules cap). Each entry has exactly `name` (string, 1–50 chars), `active` (bool), `sortOrder` (number, 0–1000; the manager rewrites it to list position on save). |
 | `updatedAt` | Server timestamp (`FieldValue.serverTimestamp()`), rule-checked `== request.time`. |
 | `updatedBy` | The writing Admin's uid, rule-checked `== request.auth.uid`. |
 

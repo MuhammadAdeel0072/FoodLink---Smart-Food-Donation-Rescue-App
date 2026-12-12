@@ -116,7 +116,7 @@ class DonorTypeConfig {
 
   /// Bounds mirrored in `firestore.rules` (`appConfig/donorTypes`)
   /// and in the `users/{uid}.donorType` string bound.
-  static const int maxCategories = 30;
+  static const int maxCategories = 12;
   static const int maxNameLength = 50;
 
   /// The label of the always-available free-text choice. It is a UI

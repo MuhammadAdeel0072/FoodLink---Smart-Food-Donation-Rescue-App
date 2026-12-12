@@ -320,7 +320,7 @@ service cloud.firestore {
     // have no list iteration — size guards short-circuit, so a
     // typical 4-category write evaluates only 4 entries.
     match /appConfig/{docId} {
-      // Expression-budget note: a 30-category write must stay under
+      // Expression-budget note: a 12-category write (cap is 12 for this reason) must stay under
       // the 1000-expression cap, so validation is kept minimal --
       // keys().size()==3 + hasOnly implies hasAll, and missing keys
       // fail the typed get() checks below (null name/active, -1
@@ -340,8 +340,8 @@ service cloud.firestore {
           && c.sortOrder <= 1000;
       }
       function validCategories(cats) {
-        let n = cats is list ? cats.size() : 31;
-        return n <= 30
+        let n = cats is list ? cats.size() : 13;
+        return n <= 12
           && (n < 1 || validCategory(cats[0]))
           && (n < 2 || validCategory(cats[1]))
           && (n < 3 || validCategory(cats[2]))
@@ -353,25 +353,7 @@ service cloud.firestore {
           && (n < 9 || validCategory(cats[8]))
           && (n < 10 || validCategory(cats[9]))
           && (n < 11 || validCategory(cats[10]))
-          && (n < 12 || validCategory(cats[11]))
-          && (n < 13 || validCategory(cats[12]))
-          && (n < 14 || validCategory(cats[13]))
-          && (n < 15 || validCategory(cats[14]))
-          && (n < 16 || validCategory(cats[15]))
-          && (n < 17 || validCategory(cats[16]))
-          && (n < 18 || validCategory(cats[17]))
-          && (n < 19 || validCategory(cats[18]))
-          && (n < 20 || validCategory(cats[19]))
-          && (n < 21 || validCategory(cats[20]))
-          && (n < 22 || validCategory(cats[21]))
-          && (n < 23 || validCategory(cats[22]))
-          && (n < 24 || validCategory(cats[23]))
-          && (n < 25 || validCategory(cats[24]))
-          && (n < 26 || validCategory(cats[25]))
-          && (n < 27 || validCategory(cats[26]))
-          && (n < 28 || validCategory(cats[27]))
-          && (n < 29 || validCategory(cats[28]))
-          && (n < 30 || validCategory(cats[29]));
+          && (n < 12 || validCategory(cats[11]));
       }
       function validDonorTypesDoc() {
         return request.resource.data.keys().size() == 3

@@ -539,12 +539,12 @@ void main() {
       appConfig,
       contains("allow delete: if docId == 'donorTypes' && isAdmin();"),
     );
-    // Shape: exact keys, <=30 categories, each exactly
+    // Shape: exact keys, <=12 categories, each exactly
     // {name 1..50, active bool, sortOrder 0..1000}, server
     // updatedAt, updatedBy bound to the caller.
     // Exact-key shape via size==3 + typed field checks (expression
     // budget; see firestore.rules comment).
-    expect(appConfig, contains('let n = cats is list ? cats.size() : 31'));
+    expect(appConfig, contains('let n = cats is list ? cats.size() : 13'));
     expect(
       appConfig,
       contains('c.keys().size() == 3'),
@@ -561,7 +561,7 @@ void main() {
       ),
     );
     // Unrolled per-category checks cover every index 0..29.
-    for (var i = 0; i < 30; i++) {
+    for (var i = 0; i < 12; i++) {
       expect(
         appConfig,
         contains('(n < ${i + 1} || validCategory(cats[$i]))'),

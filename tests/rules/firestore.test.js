@@ -1929,7 +1929,7 @@ describe('appConfig/donorTypes + bounded donorType', () => {
       configDoc({ updatedAt: hours(-1) }),
       configDoc({ categories: 'Household' }),
       configDoc({
-        categories: Array.from({ length: 31 }, (_, i) => ({
+        categories: Array.from({ length: 13 }, (_, i) => ({
           name: `Type ${i}`,
           active: true,
           sortOrder: i,
@@ -1967,12 +1967,12 @@ describe('appConfig/donorTypes + bounded donorType', () => {
     await assertFails(
       setDoc(ref('admin1', 'appConfig/donorTypes'), noUpdatedBy),
     );
-    // 30 categories exactly is allowed (expression-budget probe).
+    // 12 categories exactly is allowed (expression-budget probe).
     await assertSucceeds(
       setDoc(
         ref('admin1', 'appConfig/donorTypes'),
         configDoc({
-          categories: Array.from({ length: 30 }, (_, i) => ({
+          categories: Array.from({ length: 12 }, (_, i) => ({
             name: `Type ${i}`,
             active: i % 2 === 0,
             sortOrder: i,
