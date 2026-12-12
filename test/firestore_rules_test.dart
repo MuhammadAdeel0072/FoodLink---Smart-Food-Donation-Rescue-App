@@ -542,15 +542,16 @@ void main() {
     // Shape: exact keys, <=30 categories, each exactly
     // {name 1..50, active bool, sortOrder 0..1000}, server
     // updatedAt, updatedBy bound to the caller.
-    expect(appConfig, contains("'categories', 'updatedAt', 'updatedBy'"));
+    // Exact-key shape via size==3 + typed field checks (expression
+    // budget; see firestore.rules comment).
     expect(appConfig, contains('let n = cats is list ? cats.size() : 31'));
     expect(
       appConfig,
-      contains("c.keys().hasOnly(['name', 'active', 'sortOrder'])"),
+      contains('c.keys().size() == 3'),
     );
-    expect(appConfig, contains("boundedString(c.get('name', null), 1, 50)"));
-    expect(appConfig, contains("c.get('active', null) is bool"));
-    expect(appConfig, contains("c.get('sortOrder', -1) >= 0"));
+    expect(appConfig, contains('c.name is string'));
+    expect(appConfig, contains('c.active is bool'));
+    expect(appConfig, contains('c.sortOrder >= 0'));
     expect(appConfig, contains('serverUpdatedAt()'));
     expect(
       appConfig,

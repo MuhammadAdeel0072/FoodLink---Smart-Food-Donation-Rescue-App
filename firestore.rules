@@ -325,14 +325,19 @@ service cloud.firestore {
       // keys().size()==3 + hasOnly implies hasAll, and missing keys
       // fail the typed get() checks below (null name/active, -1
       // sortOrder), so no separate presence checks are needed.
+      // keys().size()==3 plus the three typed field checks imply
+      // the exact key set: an extra key either pushes the size to
+      // 4 or replaces a required key, whose direct access then
+      // errors (deny). Direct access is far cheaper than get().
       function validCategory(c) {
         return c is map
           && c.keys().size() == 3
-          && c.keys().hasOnly(['name', 'active', 'sortOrder'])
-          && boundedString(c.get('name', null), 1, 50)
-          && c.get('active', null) is bool
-          && c.get('sortOrder', -1) >= 0
-          && c.get('sortOrder', 1001) <= 1000;
+          && c.name is string
+          && c.name.size() >= 1
+          && c.name.size() <= 50
+          && c.active is bool
+          && c.sortOrder >= 0
+          && c.sortOrder <= 1000;
       }
       function validCategories(cats) {
         let n = cats is list ? cats.size() : 31;
@@ -370,8 +375,6 @@ service cloud.firestore {
       }
       function validDonorTypesDoc() {
         return request.resource.data.keys().size() == 3
-          && request.resource.data.keys().hasOnly(
-            ['categories', 'updatedAt', 'updatedBy'])
           && validCategories(
                request.resource.data.get('categories', null))
           && serverUpdatedAt()
