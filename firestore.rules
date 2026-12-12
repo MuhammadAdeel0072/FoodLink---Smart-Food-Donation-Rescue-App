@@ -321,7 +321,11 @@ service cloud.firestore {
         && validNgoProfileFields()
         && serverCreatedAt() && serverUpdatedAt();
       // Branches: (1) owner content edit (verificationStatus not
-      // affected; legacy role check unchanged); (2) owner
+      // affected and at least one content field actually changes,
+      // so a timestamp-only write — e.g. re-submitting
+      // verificationStatus 'pending' unchanged, whose diff is
+      // only updatedAt — cannot slip through this branch; legacy
+      // role check unchanged); (2) owner
       // submit/resubmit: notSubmitted/rejected -> pending, only
       // verificationStatus + updatedAt; (3) admin decision:
       // verificationStatus only (verified/rejected/suspended/
@@ -332,6 +336,11 @@ service cloud.firestore {
             'organizationName', 'contactPerson', 'officialEmail',
             'phone', 'address', 'serviceArea', 'description',
             'workingArea', 'communitiesServed', 'updatedAt',
+          ])
+          && affected().hasAny([
+            'organizationName', 'contactPerson', 'officialEmail',
+            'phone', 'address', 'serviceArea', 'description',
+            'workingArea', 'communitiesServed',
           ])
           && validNgoProfileFields()
           && (!exists(/databases/$(database)/documents/users/$(uid))
