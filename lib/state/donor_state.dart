@@ -21,13 +21,10 @@ import '../repositories/auth_repository.dart';
 import '../repositories/donation_image_store.dart';
 import '../repositories/donation_repository.dart';
 import '../repositories/firebase_auth_repository.dart';
-import '../repositories/firebase_donation_image_store.dart';
-import '../repositories/firebase_push_messaging_client.dart';
-import '../repositories/firestore_device_token_store.dart';
+import '../repositories/firestore_donation_image_store.dart';
 import '../repositories/firestore_donation_repository.dart';
 import '../repositories/firestore_pickup_request_repository.dart';
 import '../repositories/pickup_request_repository.dart';
-import '../repositories/push_notification_service.dart';
 
 part 'account_workflow.dart';
 part 'admin_workflow.dart';
@@ -49,7 +46,6 @@ class DonorState extends ChangeNotifier {
     DonationStore? donationStore,
     PickupRequestStore? requestStore,
     this.imageStore,
-    this.pushService,
     Future<Uint8List> Function(LocalAttachment photo)? photoBytesReader,
     bool seed = false,
   }) : auth = auth ?? FirebaseAuthRepository(),
@@ -69,28 +65,6 @@ class DonorState extends ChangeNotifier {
     // reflects persisted data. Signing out clears the private
     // pickup cache (requests carry pickup instructions for the
     // approved NGO and the code for the donor).
-    // Phase 9: register this device for push while signed in.
-    // Permission denial is a normal state (in-app notifications
-    // are unaffected); every push failure is contained in the
-    // service and never breaks sign-in or a workflow.
-    if (pushService != null) {
-      _pushSubscription = this.auth.authStateChanges.listen((user) {
-        if (user == null) {
-          unawaited(pushService!.onSignedOut());
-        } else {
-          unawaited(pushService!.onSignedIn(uid: user.id, role: user.role));
-        }
-      });
-      // A session that already exists at construction (restored
-      // session) registers immediately; the stream's first event
-      // then re-registers idempotently.
-      final existing = this.auth.currentUser;
-      if (existing != null) {
-        unawaited(
-          pushService!.onSignedIn(uid: existing.id, role: existing.role),
-        );
-      }
-    }
     if (donationStore != null || requestStore != null) {
       _donationLoadSubscription = this.auth.authStateChanges.listen((user) {
         if (user == null) {
@@ -111,14 +85,7 @@ class DonorState extends ChangeNotifier {
   static final DonorState instance = DonorState(
     donationStore: FirestoreDonationRepository(),
     requestStore: FirestorePickupRequestRepository(),
-    imageStore: FirebaseDonationImageStore(),
-    pushService: PushNotificationService(
-      client: FirebasePushMessagingClient(),
-      tokenStore: FirestoreDeviceTokenStore(),
-      // Rules allow lowercase only ('ios', 'macos', …);
-      // TargetPlatform names are 'iOS'/'macOS'.
-      platform: defaultTargetPlatform.name.toLowerCase(),
-    ),
+    imageStore: FirestoreDonationImageStore(),
   );
 
   final AuthRepository auth;
@@ -140,20 +107,13 @@ class DonorState extends ChangeNotifier {
   /// store.
   final PickupRequestStore? requestStore;
 
-  /// Donation photo storage (Phase 7), or null in tests that run
-  /// purely in memory (photos then stay device-local, as before).
-  /// Production is Firebase Storage; tests use
-  /// [InMemoryDonationImageStore].
+  /// Donation photo storage, or null in tests that run purely in
+  /// memory (photos then stay device-local, as before).
+  /// Production is base64 slots in Firestore (Spark plan, no
+  /// Storage bucket); tests use [InMemoryDonationImageStore].
+  /// Notifications are in-app only on Spark (no FCM): the
+  /// `notifications` records below are the delivery.
   final DonationImageStore? imageStore;
-
-  /// Push notifications (Phase 9), or null in tests that run
-  /// purely in memory. Production registers the device token in
-  /// `deviceTokens/{id}` while signed in; delivery is trusted
-  /// logic only (Functions source, not deployed) and the client
-  /// has no send path.
-  final PushNotificationService? pushService;
-
-  StreamSubscription<dynamic>? _pushSubscription;
 
   final Future<Uint8List> Function(LocalAttachment photo) _photoBytesReader;
 
@@ -215,13 +175,19 @@ class DonorState extends ChangeNotifier {
   /// failed into [pickupSyncError]).
   Future<void> flushPickupWrites() => _persistenceWrites;
 
-  /// Queues donation photo changes (Phase 7) on the persistence
-  /// chain, after the donation write that precedes them: uploads
-  /// [newPhotos], deletes [removedRefs] objects, then stores the
-  /// final references ([keptRefs] + uploaded) on the donation.
-  /// A failed upload leaves no dangling reference — the donation
-  /// keeps [keptRefs] and the failure lands in [donationSyncError].
-  /// No-op without an [imageStore] (photos stay device-local).
+  /// Queues donation photo changes on the persistence chain,
+  /// after the donation write that precedes them. Photos are
+  /// base64 slots in `donationImages/{donationId}` (Spark), so
+  /// references name positions: this sync deletes [removedRefs]
+  /// first (batch compaction — uploading first could exceed the
+  /// 5 slots when a full donation swaps photos), truncates any
+  /// orphan tail slots past the kept photos, persists the
+  /// compacted kept references (`image1..imageK`), then appends
+  /// [newPhotos] and persists the final contiguous references.
+  /// A failed upload rolls its appended slots back, so the
+  /// donation keeps exactly the kept photos and the failure
+  /// lands in [donationSyncError]. No-op without an [imageStore]
+  /// (photos stay device-local).
   void _queueImageSync({
     required DonationModel donation,
     required List<String> keptRefs,
@@ -232,12 +198,61 @@ class DonorState extends ChangeNotifier {
     if (store == null) return;
     if (newPhotos.isEmpty && removedRefs.isEmpty) return;
     _persistenceWrites = _persistenceWrites.then((_) async {
+      final uploaded = <String>[];
+      Future<void> deleteSlots(List<String> refs) => store.deleteDonationImages(
+        actorUid: donation.donorId,
+        donorUid: donation.donorId,
+        donationId: donation.id,
+        refs: refs,
+      );
+      List<String> refsUpTo(int count) =>
+          donationImageRefs(donationId: donation.id, count: count);
+      Future<void> persistRefs(List<String> refs) async {
+        final current = donationRepository.getById(donation.id);
+        if (current == null) return;
+        final updated = current.copyWith(
+          imageRefs: refs,
+          updatedAt: DateTime.now(),
+        );
+        donationRepository.update(updated);
+        final donations = donationStore;
+        if (donations != null) {
+          await donations.updateDonation(updated, actorUid: updated.donorId);
+        }
+      }
+
       try {
-        // Phase 8 ordering: upload first and persist the new
-        // references before deleting removed objects, so a failed
-        // upload never destroys the photos the listing still
-        // references.
-        final uploaded = <String>[];
+        final current = donationRepository.getById(donation.id);
+        if (current == null || current.status == DonationStatus.cancelled) {
+          // Cancelled (or gone) before the sync ran: the whole
+          // image document goes, nothing references it.
+          await deleteSlots(refsUpTo(maxDonationImages));
+          return;
+        }
+        if (removedRefs.isNotEmpty) {
+          await deleteSlots(removedRefs);
+        }
+        // Orphan tail slots (a crash between an earlier upload
+        // and its reference write) must not shift where the new
+        // photos land or what the final references name.
+        if (keptRefs.length < maxDonationImages) {
+          await deleteSlots([
+            for (
+              var slot = keptRefs.length + 1;
+              slot <= maxDonationImages;
+              slot++
+            )
+              donationImageRef(donationId: donation.id, slot: slot),
+          ]);
+        }
+        // Persist the compacted kept references before uploading,
+        // so a failed upload still leaves coherent references.
+        final keptFinalRefs = refsUpTo(keptRefs.length);
+        final before = donationRepository.getById(donation.id);
+        if (before != null &&
+            before.imageRefs.join(',') != keptFinalRefs.join(',')) {
+          await persistRefs(keptFinalRefs);
+        }
         for (var i = 0; i < newPhotos.length; i++) {
           final photo = newPhotos[i];
           final bytes = await _photoBytesReader(photo);
@@ -249,42 +264,35 @@ class DonorState extends ChangeNotifier {
               bytes: bytes,
               type: photo.type,
               existingCount: keptRefs.length + uploaded.length,
-              onProgress: (p) {
-                imageUploadProgress = (i + p) / newPhotos.length;
+              onProgress: (progress) {
+                imageUploadProgress = (i + progress) / newPhotos.length;
                 notifyListeners();
               },
             ),
           );
         }
-        final current = donationRepository.getById(donation.id);
-        if (current == null || current.status == DonationStatus.cancelled) {
-          // Cancelled (or gone) while uploading: remove the new
-          // objects instead of referencing them from a dead listing.
-          await store.deleteDonationImages(
-            actorUid: donation.donorId,
-            donorUid: donation.donorId,
-            donationId: donation.id,
-            refs: uploaded,
-          );
+        final after = donationRepository.getById(donation.id);
+        if (after == null || after.status == DonationStatus.cancelled) {
+          await deleteSlots(refsUpTo(maxDonationImages));
           return;
         }
-        final updated = current.copyWith(
-          imageRefs: [...keptRefs, ...uploaded],
-          updatedAt: DateTime.now(),
-        );
-        donationRepository.update(updated);
-        final donations = donationStore;
-        if (donations != null) {
-          await donations.updateDonation(updated, actorUid: updated.donorId);
-        }
-        await store.deleteDonationImages(
-          actorUid: donation.donorId,
-          donorUid: donation.donorId,
-          donationId: donation.id,
-          refs: removedRefs,
-        );
+        await persistRefs(refsUpTo(keptRefs.length + uploaded.length));
         donationSyncError = null;
       } catch (e) {
+        // Roll back appended slots so no orphan tail shifts the
+        // next sync; the kept references already persisted stay
+        // coherent. Rollback failure is secondary to [e].
+        if (uploaded.isNotEmpty) {
+          try {
+            await deleteSlots(uploaded);
+          } catch (_) {}
+          final current = donationRepository.getById(donation.id);
+          if (current != null && current.status != DonationStatus.cancelled) {
+            donationRepository.update(
+              current.copyWith(imageRefs: refsUpTo(keptRefs.length)),
+            );
+          }
+        }
         donationSyncError = e;
       } finally {
         imageUploadProgress = null;
@@ -293,21 +301,26 @@ class DonorState extends ChangeNotifier {
     });
   }
 
-  /// Queues deletion of a cancelled donation's photo objects
-  /// (Phase 7 orphan cleanup). The references are cleared from the
-  /// donation in the same action that cancels it, so nothing points
-  /// at the deleted objects.
+  /// Queues deletion of a cancelled donation's image document
+  /// (orphan cleanup). The references are cleared from the
+  /// donation in the same action that cancels it, so nothing
+  /// points at the deleted slots. All five slot refs are named
+  /// so the document is deleted even if the cancelled snapshot's
+  /// references were already cleared or compacted; a missing
+  /// document is a no-op in the store.
   void _queueImageCleanup(DonationModel donation) {
     final store = imageStore;
-    if (store == null || donation.imageRefs.isEmpty) return;
-    final refs = List<String>.of(donation.imageRefs);
+    if (store == null) return;
     _persistenceWrites = _persistenceWrites.then((_) async {
       try {
         await store.deleteDonationImages(
           actorUid: donation.donorId,
           donorUid: donation.donorId,
           donationId: donation.id,
-          refs: refs,
+          refs: donationImageRefs(
+            donationId: donation.id,
+            count: maxDonationImages,
+          ),
         );
       } catch (e) {
         donationSyncError = e;
@@ -693,10 +706,38 @@ class DonorState extends ChangeNotifier {
         before.cancellationReason != after.cancellationReason;
   }
 
+  bool _disposed = false;
+
+  /// The last durable account-status / NGO-verification persist
+  /// failure, if any. The session record is rolled back by the
+  /// auth repository when this is set, so the UI never keeps
+  /// showing a decision that did not land in Firestore.
+  Object? trustedPersistError;
+
+  /// Runs a durable trusted-field persist (account status / NGO
+  /// verification) without blocking the synchronous workflow the
+  /// screens call. Success clears [trustedPersistError]; failure
+  /// records it and notifies, after the repository has rolled the
+  /// session record back.
+  void _persistTrusted(Future<void> Function() write) {
+    unawaited(
+      write().then<void>(
+        (_) {
+          trustedPersistError = null;
+          if (!_disposed) notifyListeners();
+        },
+        onError: (Object e) {
+          trustedPersistError = e;
+          if (!_disposed) notifyListeners();
+        },
+      ),
+    );
+  }
+
   @override
   void dispose() {
+    _disposed = true;
     unawaited(_donationLoadSubscription?.cancel());
-    unawaited(_pushSubscription?.cancel());
     super.dispose();
   }
 
@@ -720,14 +761,9 @@ class DonorState extends ChangeNotifier {
 
   UserModel? get currentDonor => auth.currentUser;
 
-  /// Signs out, removing this device's push token first while the
-  /// session can still delete it under the owner's rules
-  /// (Phase 9). Token cleanup is best-effort and never blocks
-  /// logout; trusted stale-token cleanup is the backstop.
-  Future<void> signOut() async {
-    await pushService?.prepareForLogout();
-    await auth.logout();
-  }
+  /// Signs out. Notifications are in-app only (Spark plan, no
+  /// FCM), so there is no device token to clean up first.
+  Future<void> signOut() => auth.logout();
 
   /// Re-notify listeners after a change made through a repository
   /// directly (for example a profile update in [LocalAuthRepository]).
@@ -2112,7 +2148,8 @@ class DonorState extends ChangeNotifier {
     return donation;
   }
 
-  /// DEC-19: at most 5 validated JPEG/PNG photos of at most 5 MB each.
+  /// DEC-19 (Spark): at most 5 validated JPEG/PNG photos, each
+  /// at most 180 KB after picker compression.
   static void _validatePhotos(List<LocalAttachment> photos) {
     validateAttachmentCount(AttachmentPurpose.donationPhoto, photos.length);
     for (final p in photos) {
@@ -4141,11 +4178,13 @@ class DonorState extends ChangeNotifier {
       throw StateError('Only an active account can be suspended.');
     }
     final why = _requireReason(reason);
-    // Phase 4: a status change is a trusted-field change — it goes
-    // through updateTrustedFields, never updateUser (which refuses
-    // it), and the durable write belongs to the `setAccountStatus`
-    // Function (not deployed until Blaze is approved, DEC-05).
-    auth.updateTrustedFields(target.copyWith(status: AccountStatus.suspended));
+    // A status change goes through updateTrustedFields, never
+    // updateUser (which refuses it), and is then persisted
+    // durably to Firestore with its audit entry (rules: active
+    // Admin only, never self).
+    final updated = target.copyWith(status: AccountStatus.suspended);
+    auth.updateTrustedFields(updated);
+    _persistTrusted(() => auth.persistAccountStatus(updated, reason: why));
     _recordAccountStatusChange(
       target,
       action: 'accountSuspended',
@@ -4179,9 +4218,11 @@ class DonorState extends ChangeNotifier {
       throw StateError('Only a suspended account can be activated.');
     }
     final why = _requireReason(reason);
-    // Phase 4: see suspendUser — status changes go through
-    // updateTrustedFields.
-    auth.updateTrustedFields(target.copyWith(status: AccountStatus.active));
+    // See suspendUser: session record first, then the durable
+    // Firestore write with its audit entry.
+    final updated = target.copyWith(status: AccountStatus.active);
+    auth.updateTrustedFields(updated);
+    _persistTrusted(() => auth.persistAccountStatus(updated, reason: why));
     _recordAccountStatusChange(
       target,
       action: 'accountReactivated',

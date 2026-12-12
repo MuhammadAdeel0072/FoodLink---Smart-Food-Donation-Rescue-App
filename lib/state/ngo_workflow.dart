@@ -6,10 +6,9 @@ part of 'donor_state.dart';
 /// repositories, history, notifications and private guards; there is
 /// still exactly one state object for Donor, NGO and Admin.
 ///
-/// Phase 1 only: every rule here is enforced in memory. In the Firebase
-/// phase the same checks move into Cloud Functions
-/// (`submitNGOVerification`, `reviewNGOVerification`, `confirmCollection`,
-/// `recordDistribution`) and security rules.
+/// The workflow rules are enforced here and mirrored in
+/// `firestore.rules`; verification submission/decision writes are
+/// durable Firestore writes (see [AuthRepository.persistNgoVerification]).
 extension NgoWorkflow on DonorState {
   // ------------------------------------------------------------------
   // Organisation profile — SRS FR-20
@@ -311,16 +310,20 @@ extension NgoWorkflow on DonorState {
     );
     _verifications[ngo.id] = record;
     final from = ngo.verificationStatus;
-    // Phase 4: submitting verification moves the trusted
-    // verification status — it goes through updateTrustedFields,
-    // never updateUser (which refuses it). The durable write
-    // belongs to the `submitNGOVerification` Function (not deployed
-    // until Blaze is approved, DEC-05); until then the submission
-    // lives in this session's record.
-    auth.updateTrustedFields(
-      ngo.copyWith(
-        verificationStatus: NgoVerificationStatus.pending,
-        verificationIsDemo: false,
+    // Submitting verification moves the verification status — it
+    // goes through updateTrustedFields, never updateUser (which
+    // refuses it), and persists durably: the NGO owner may move
+    // its own `verificationStatus` to pending (rules-enforced).
+    final updated = ngo.copyWith(
+      verificationStatus: NgoVerificationStatus.pending,
+      verificationIsDemo: false,
+    );
+    auth.updateTrustedFields(updated);
+    _persistTrusted(
+      () => auth.persistNgoVerification(
+        updated,
+        reason: '',
+        adminDecision: false,
       ),
     );
     _addHistory(
@@ -393,11 +396,20 @@ extension NgoWorkflow on DonorState {
           reviewerName: admin.name,
           decisionReason: why,
         );
-    // Phase 4: an admin verification decision is a trusted-field
-    // change — see submitVerification above. The durable write
-    // belongs to the `reviewNGOVerification` Function.
-    auth.updateTrustedFields(
-      ngo.copyWith(verificationStatus: decision, verificationIsDemo: false),
+    // An admin verification decision: session record first, then
+    // the durable Firestore write with its audit entry (rules:
+    // active Admin only). See submitVerification above.
+    final updated = ngo.copyWith(
+      verificationStatus: decision,
+      verificationIsDemo: false,
+    );
+    auth.updateTrustedFields(updated);
+    _persistTrusted(
+      () => auth.persistNgoVerification(
+        updated,
+        reason: why,
+        adminDecision: true,
+      ),
     );
     _addHistory(
       donationId: '',

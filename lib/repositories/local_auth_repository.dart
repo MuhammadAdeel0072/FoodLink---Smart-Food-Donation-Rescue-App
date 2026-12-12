@@ -297,6 +297,21 @@ class InMemoryLocalAuthRepository implements AuthRepository {
     return user;
   }
 
+  // The fake is the whole store: updateTrustedFields already
+  // stored the change, so there is nothing further to persist.
+  @override
+  Future<void> persistAccountStatus(
+    UserModel user, {
+    required String reason,
+  }) async {}
+
+  @override
+  Future<void> persistNgoVerification(
+    UserModel user, {
+    required String reason,
+    required bool adminDecision,
+  }) async {}
+
   @override
   UserModel? getUserById(String id) {
     final matches = _users.where((u) => u.id == id);

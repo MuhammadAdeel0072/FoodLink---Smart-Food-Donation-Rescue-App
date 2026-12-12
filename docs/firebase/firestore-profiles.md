@@ -1,6 +1,24 @@
 # FoodLink — Firestore Profiles and Trusted Roles (Phase 4)
 
-Status: **implemented in code, not deployed.** The client reads and
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
+**Current status (Spark demo): registration writes `users/{uid}`
+client-side under rules (role Donor/NGO only, never Admin, role
+immutable, `accountStatus: 'active'`); Admin is a Console-written
+document; NGO verification/suspension are Admin client writes
+under rules with append-only `auditLogs`; email verification comes
+from the Auth token (no mirror field). See `final-report.md` §1
+and `admin-provisioning.md`. The trusted-Functions design below is
+superseded history.**
+
+Historical status: **implemented in code, not deployed.** The client reads and
 writes the profile documents below; the security rules
 (`firestore.rules`) and the Cloud Functions (`functions/`) exist as
 source only. Deploying either needs the owner's explicit approval —

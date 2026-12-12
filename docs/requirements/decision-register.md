@@ -16,12 +16,12 @@ user records a decision here (with date and who decided).
 | DEC-02 | Food categories for the pilot and the category-specific required fields | SRS App. B; FR-12, §4.1 | Donation model/form (FR-10, FR-12), filters | **PENDING USER DECISION** |
 | DEC-03 | Implement one-time pickup-code confirmation in the academic release, or leave it as a Should | SRS App. B; FR-44 | `confirmCollection` design | **DECIDED 2026-12-10** (see Decision log) |
 | DEC-04 | Reservation policy for pending requests (MVP default per BR-09 is *no hold*), and exact expiry/cancellation cutoffs | SRS App. B; BR-09, BR-14, FR-45, FR-48, §6.4 | Allocation functions, `expireDonations` | **DECIDED 2026-12-10** (see Decision log) |
-| DEC-05 | Firebase environment separation (dev/prod), billing plan (Cloud Functions and scheduled jobs need Blaze), backup approach, deployment owner | SRS App. B; §8.3, NFR-13 | Any real Firebase project, Functions, deployment | **DECIDED 2026-12-11** (see Decision log) |
+| DEC-05 | Firebase environments and billing plan | SRS App. B; §8.3, NFR-13 | Any real Firebase project, deployment | **DECIDED 2026-12-11; UPDATED 2026-12-12** — demo `foodlink-donor-app-2026` + dev `foodlink-donor-app-dev-2026`, both Spark, **no Blaze** (see Decision log) |
 | DEC-06 | Administrator account provisioning process and who may approve NGOs | SRS App. B; §13.1 | Admin claims, `reviewNGOVerification` | **DECIDED 2026-12-11** (see Decision log) |
 | DEC-07 | Local food-handling guidance and legal obligations for the pilot | SRS App. B; §2.3 | Safety copy (FR-71), declaration text (FR-12) | **PENDING USER DECISION** |
 | DEC-08 | Flutter state management going forward: keep `ChangeNotifier`/`DonorState`, split into per-feature notifiers, or adopt a package (Provider, Riverpod, Bloc…) | Audit; NFR-08 | Async/Firebase migration | **DECIDED 2026-12-11** (see Decision log) |
-| DEC-09 | Cloud Functions language (TypeScript or JavaScript), Node runtime version and region | Audit; §8.1 | `functions/` scaffold | **DECIDED 2026-12-12** — TypeScript + Node 22 + region asia-south1 (co-located with Firestore; see Decision log) |
-| DEC-10 | Role source of truth: Auth custom claims, server-written `users/{uid}.role`, or both (claims mirrored) | Audit; FR-04, §13.1 | Security rules, Functions auth checks | **DECIDED 2026-12-11** (see Decision log) |
+| DEC-09 | Cloud Functions language, Node runtime version and region | Audit; §8.1 | `functions/` scaffold | **DECIDED 2026-12-12** — TypeScript + Node 22 + asia-south1; **UPDATED 2026-12-12: Functions optional, not deployed, not required for the Spark demo** (see Decision log) |
+| DEC-10 | Role source of truth | Audit; FR-04, §13.1 | Security rules | **DECIDED 2026-12-11; UPDATED 2026-12-12** — document-based roles only (`users/{uid}.role`), **no custom claims for the demo** (see Decision log) |
 | DEC-11 | What to do with the untracked `legacy/` folder (keep untracked, exclude from analyzer, move outside the repo, delete, or commit). It currently causes 61 `flutter analyze` errors | Audit | Clean analyzer baseline | **PENDING USER DECISION** |
 | DEC-12 | Migration of status enums to SRS §6.2/§6.3 (handling of `requested`, `delivered`, `removed`; whether Draft is used; stored vs computed Expired) | Audit; FR-38 | Data model, all workflow code and tests | **DECIDED 2026-12-10** (see Decision log) |
 | DEC-13 | Commit policy for Firebase client config (`android/app/google-services.json`, `lib/firebase_options.dart`) | Audit; §18 "without committing secrets" | `flutterfire configure` | **DECIDED 2026-12-11** (see Decision log) |
@@ -305,8 +305,8 @@ Record each decision when it is made:
 - Note: the owner has named the environments — production
   `foodlink-donor-app-2026`, development
   `foodlink-donor-app-dev-2026` (emulator `demo-foodlink`).
-  `.firebaserc` records aliases `prod`/`dev` with `default` =
-  dev, so a bare deploy never targets production; deploys should
+  `.firebaserc` records aliases `demo`/`dev` with `default` =
+  dev, so a bare deploy never targets the demo; deploys should
   still name `--project` explicitly, dev first.
 - Recorded / date: 2026-12-12, per the owner's production-release
   brief. This note does not change the DEC-05 decision above:
@@ -316,3 +316,85 @@ Record each decision when it is made:
 - Affected requirements / docs updated: `.firebaserc`,
   `docs/firebase/final-report.md`, `docs/firebase/storage.md`,
   `functions/README.md`.
+
+### Owner scope decision — Spark academic demo (2026-12-12)
+- Decision: FoodLink is a **university semester project / academic
+  demonstration only**, not a commercial or public production
+  service. Firebase stays on the **free Spark plan**: do not upgrade
+  to Blaze, add billing, create billable resources, or deploy Cloud
+  Functions or any Blaze-requiring service. Features that depended
+  on Functions/Storage are redesigned free-plan-compatible while
+  keeping secure Donor/NGO/Admin/Guest access and SRS alignment;
+  Blaze-gated features are documented with their free alternatives
+  (`docs/firebase/final-report.md` §2). Test via the Emulator Suite
+  (`demo-foodlink`) and the actual free projects.
+- Decided by / date: project owner (Muhammad Adeel), 2026-12-12.
+  Supersedes the production-release framing of 2026-12-12 earlier
+  that day and every earlier plan that treated Blaze, deployed
+  Functions, custom claims or a Storage bucket as required.
+- Rationale: a semester demonstration does not justify billing or
+  production operations; everything the demo must show works on
+  Spark with rules-enforced client writes.
+- Affected requirements / docs updated: DEC-05, DEC-09, DEC-10
+  (below); `docs/firebase/final-report.md` (status READY FOR
+  ACADEMIC DEMO SETUP), `admin-provisioning.md`, `storage.md`,
+  `functions/README.md`, root `README.md`; superseded banners on
+  `notifications.md`, `firestore-profiles.md`, `security-audit.md`,
+  `firebase-implementation-plan.md`, `pickup-requests.md`,
+  `firestore-rules.md`, `security-strategy.md`.
+
+### DEC-05 — Update: demo/dev on Spark, no Blaze (2026-12-12)
+- Decision: Two free Spark projects — academic demo
+  `foodlink-donor-app-2026`, development
+  `foodlink-donor-app-dev-2026` — plus the Emulator Suite project
+  `demo-foodlink`. **No Blaze on either project**, no billing, no
+  billable resources, no Cloud Functions or Storage bucket
+  deployment. Deploys are Firestore rules + indexes only, always
+  naming `--project` explicitly. (`.firebaserc` aliases `demo`/`dev`
+  with `default` = dev; `demo` is `foodlink-donor-app-2026`.)
+  The earlier "separate dev/prod, Blaze needs approval" decision is
+  superseded: there is no prod, and Blaze is not pending approval —
+  it is out of scope unless the owner reverses the scope decision.
+  Backup/PITR are unavailable on Spark and accepted as such for
+  disposable demo data.
+- Decided by / date: project owner, 2026-12-12 (scope decision
+  above).
+- Affected requirements / docs updated: §8.3, NFR-13;
+  `docs/firebase/final-report.md` §2/§4.
+
+### DEC-09 — Update: Functions optional, not deployed (2026-12-12)
+- Decision: The TypeScript + Node 22 + asia-south1 choices stand
+  for the `functions/` source, but **Cloud Functions are optional,
+  not deployed, and not required** for the academic demo. Nothing
+  in the demo may depend on a deployed function: registration,
+  Admin provisioning, NGO verification/suspension, expiry, photos
+  and notifications are client-side under Firestore rules. The
+  source is kept as a documented future Blaze path
+  (`functions/README.md`); deploying it needs a future explicit
+  owner decision reversing the Spark scope.
+- Decided by / date: project owner, 2026-12-12 (scope decision
+  above). This also supersedes the "Registration path" entry above
+  (trusted Functions registration): registration is now a
+  rules-validated client write of `users/{uid}` (Donor/NGO only,
+  never Admin, role immutable, `accountStatus: 'active'`).
+- Affected requirements / docs updated: §8.1, FR-01, FR-04, FR-24;
+  `functions/README.md`, `docs/firebase/final-report.md` §1–§3.
+
+### DEC-10 — Update: document-based roles, no claims (2026-12-12)
+- Decision: `users/{uid}.role` remains the single source of truth,
+  and for the demo it is the **only** mechanism — **no custom
+  claims** are written or read. Donor/NGO role documents are
+  created by the registering client under rules (never Admin, role
+  immutable); Admin documents are written manually by the owner in
+  the Firebase Console (`docs/firebase/admin-provisioning.md`).
+  Rules read the `users`/`ngoProfiles` documents directly, so
+  suspension/demotion/verification changes take effect immediately
+  with no claims-refresh lag. The earlier "mirrored into custom
+  claims by trusted logic" half of DEC-10 is superseded for the
+  demo; claims mirroring remains only in the optional Functions
+  path.
+- Decided by / date: project owner, 2026-12-12 (scope decision
+  above).
+- Affected requirements / docs updated: FR-04, FR-23, FR-66;
+  `docs/firebase/final-report.md` §1, `admin-provisioning.md`,
+  `firestore-profiles.md` (banner).

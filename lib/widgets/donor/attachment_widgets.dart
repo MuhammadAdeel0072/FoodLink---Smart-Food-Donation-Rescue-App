@@ -12,8 +12,8 @@ import 'donor_components.dart';
 
 /// Shared widgets for attachments: donation photos (SRS FR-13) and
 /// NGO verification documents (FR-21), decision DEC-19. Donation
-/// photos upload to Firebase Storage (Phase 7); verification
-/// documents stay device-local until their storage phase.
+/// photos upload as base64 slots in Firestore (Spark plan);
+/// verification documents stay device-local.
 
 /// Shows one local image file. If the file is missing, moved or cannot
 /// be decoded, a "Photo unavailable" tile is shown instead of an error.
@@ -95,9 +95,9 @@ class LocalPhoto extends StatelessWidget {
   );
 }
 
-/// One uploaded donation photo, resolved from its storage path
-/// through the image store under the viewer's own auth (Storage
-/// rules apply at display time). A missing/forbidden object shows
+/// One uploaded donation photo, resolved from its slot reference
+/// through the image store under the viewer's own auth (Firestore
+/// rules apply at display time). A missing/forbidden photo shows
 /// the same "Photo unavailable" tile as a missing local file.
 class StoredPhoto extends StatelessWidget {
   const StoredPhoto({
@@ -232,7 +232,7 @@ class DonationPhotosField extends StatefulWidget {
   final ValueChanged<List<LocalAttachment>> onChanged;
 
   /// Already-uploaded photos kept on the donation (Phase 7).
-  /// Removing one here deletes its Storage object on save.
+  /// Removing one here deletes its stored slot on save.
   final List<String> existingRefs;
   final ValueChanged<List<String>>? onExistingRefsChanged;
   final DonationImageStore? store;

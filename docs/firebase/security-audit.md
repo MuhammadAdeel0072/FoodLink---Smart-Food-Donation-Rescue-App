@@ -1,5 +1,14 @@
 # FoodLink — Phase 8 Security Rules and Authorization Audit
 
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
 Status: audit + in-repo fixes complete (2026-12-11), plus the
 production-release code fixes below. **Nothing in this document
 has been deployed.** Firestore rules, Storage rules and Cloud

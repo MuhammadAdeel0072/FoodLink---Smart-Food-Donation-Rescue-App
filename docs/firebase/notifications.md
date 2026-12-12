@@ -1,6 +1,21 @@
 # FoodLink — Push Notifications (Phase 9, FR-56)
 
-**Status: code, rules, Functions source and tests only. Push is NOT
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
+**Current status (Spark demo): in-app realtime notifications are
+the notification system and work on the free plan. FCM push
+*sending* is Blaze/Functions-gated, optional, and not deployed** —
+a closed app receives nothing until reopened. The push design
+below is the optional future path.
+
+**Historical status: code, rules, Functions source and tests only. Push is NOT
 operational.** Nothing is deployed: delivery needs the Cloud
 Functions deployment (Blaze billing, DEC-05 + DEC-09), the rules
 deployment, and the Console/platform configuration listed at the

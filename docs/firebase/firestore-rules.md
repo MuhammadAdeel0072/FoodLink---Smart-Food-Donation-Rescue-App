@@ -1,5 +1,14 @@
 # FoodLink — Firestore Security Rules (Phases 4–9)
 
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
 Source of truth: `firestore.rules` in the repo root. Deploy (owner
 only, after review):
 

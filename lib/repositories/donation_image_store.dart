@@ -1,37 +1,48 @@
-import 'dart:math';
 import 'dart:typed_data';
 
 import '../models/local_attachment.dart';
 
-/// Donation photo storage (Phase 7, SRS FR-13, DEC-19).
-///
-/// Objects live at `donations/{donorUid}/{donationId}/images/{imageId}`
-/// in Firebase Storage. The donor UID segment is deliberate (the
-/// implementation plan §5 sketched `donations/{donationId}/images/…`):
-/// it lets `storage.rules` prove ownership from the path alone, with
-/// no cross-service Firestore read on every write, and it matches the
-/// "structured by authenticated UID and donation ID" requirement.
-///
-/// The donation document's `imageRefs` holds these storage **paths**
-/// (references), never image binaries and never download URLs: a
-/// download URL carries a token that bypasses Storage rules for
-/// anyone holding it (Phase 8), so display downloads the bytes
+/// Donation photo storage on the Firebase Spark plan (no Storage
+/// bucket, which requires Blaze): photos live as base64 in one
+/// Firestore document per donation, `donationImages/{donationId}`,
+/// with fixed slots `data1..data5` / `type1..type5` (see
+/// `firestore.rules`). The donation document's `imageRefs` holds
+/// slot references `donationImages/{donationId}/imageN` (N=1..5),
+/// never binaries and never download URLs: display reads the bytes
 /// through [DonationImageStore.downloadBytes] under the caller's
-/// own auth and no bearer URL ever exists.
+/// own auth, so the rules (owner / admin / verified NGO while the
+/// donation is open or locked) apply on every display.
 ///
-/// Every write names its [actorUid] and ownership is enforced here,
-/// in the repository, as well as in `storage.rules`: only the owning
-/// donor uploads, replaces or deletes. DEC-19 limits (JPEG/PNG only,
-/// at most 5 MB each, at most 5 per donation) are validated BEFORE
-/// upload — content type is sniffed from the bytes, never trusted
-/// from a name. Violations throw [ArgumentError] (bad file) or
-/// [StateError] (ownership/count) with user-readable messages; they
-/// are never silently accepted or truncated.
+/// Slots fill contiguously from slot 1 and deletions compact the
+/// remaining slots down, so a reference names a position, not a
+/// permanent identity: after a deletion, later photos move to
+/// lower slot numbers and the caller must rewrite `imageRefs` to
+/// `image1..imageK` for the K remaining photos (DonorState's image
+/// sync does exactly that).
+///
+/// Caps (DEC-19, Spark revision): JPEG/PNG only, at most 5 photos,
+/// each at most [maxDonationImageBytes] binary bytes
+/// ([maxDonationImageBase64Chars] base64 chars, the rules cap),
+/// and at most [maxDonationImagesTotalBase64Chars] base64 chars
+/// across all slots of one donation. The total cap is the app's:
+/// 5 slots at the per-slot rules cap would be 1,200,000 chars,
+/// over Firestore's 1 MiB document limit, so the write would fail
+/// server-side; 900,000 chars leaves headroom for the other
+/// fields. The picker compresses to 1280px / quality 70 first
+/// (see attachment_picker.dart); anything still over a cap is
+/// refused with a clear message, never silently truncated.
+///
+/// Every write names its [actorUid] and ownership is enforced
+/// here, in the repository, as well as in `firestore.rules`:
+/// only the owning donor uploads, replaces or deletes. Violations
+/// throw [ArgumentError] (bad/oversized file) or [StateError]
+/// (ownership/count) with user-readable messages.
 abstract class DonationImageStore {
-  /// Uploads one photo and returns its storage path (the reference
-  /// stored in `imageRefs`). [existingCount] is how many images the
-  /// donation already has; the DEC-19 maximum is enforced against
-  /// it. [onProgress] reports 0.0–1.0 as bytes move.
+  /// Appends one photo in the next free slot and returns its slot
+  /// reference (the value stored in `imageRefs`). [existingCount]
+  /// is how many images the donation already references; the
+  /// 5-photo maximum is enforced against it and against the
+  /// slots actually stored. [onProgress] reports 0.0–1.0.
   Future<String> uploadImage({
     required String actorUid,
     required String donorUid,
@@ -42,9 +53,8 @@ abstract class DonationImageStore {
     void Function(double progress)? onProgress,
   });
 
-  /// Replaces [oldRef] with a new upload and deletes the old object,
-  /// so a replace never orphans the previous photo. Returns the new
-  /// storage path. The count does not change, so no count check.
+  /// Replaces the photo in [oldRef]'s slot in place and returns
+  /// the same reference. The count does not change.
   Future<String> replaceImage({
     required String actorUid,
     required String donorUid,
@@ -55,17 +65,21 @@ abstract class DonationImageStore {
     void Function(double progress)? onProgress,
   });
 
-  /// Deletes the object at [ref]. Deleting an already-missing object
-  /// succeeds (cleanup is idempotent); deleting another donor's
-  /// object throws.
+  /// Deletes the photo at [ref] and compacts the later slots
+  /// down. Deleting an already-missing photo succeeds (cleanup
+  /// is idempotent); deleting another donor's photo throws.
   Future<void> deleteImage({
     required String actorUid,
     required String donorUid,
     required String ref,
   });
 
-  /// Deletes every object in [refs] (donation cancel/delete
-  /// cleanup). Each ref must belong to [donorUid]/[donationId].
+  /// Deletes every slot in [refs] in one batch (compaction is
+  /// computed once, so the refs are read against the slots as
+  /// they are before the call). Each ref must belong to
+  /// [donationId]; invalid refs are reported after the valid
+  /// ones were still deleted. When no slot remains, the whole
+  /// `donationImages/{donationId}` document is deleted.
   Future<void> deleteDonationImages({
     required String actorUid,
     required String donorUid,
@@ -73,36 +87,63 @@ abstract class DonationImageStore {
     required List<String> refs,
   });
 
-  /// Downloads the photo bytes for display under the caller's
-  /// auth (Storage rules apply on every display; no token URL).
+  /// Reads the photo bytes for display under the caller's auth
+  /// (Firestore rules apply on every display; no token URL).
   Future<Uint8List> downloadBytes(String ref);
 }
 
-/// Storage path for one donation image (see the layout note above).
-String donationImagePath({
-  required String donorUid,
-  required String donationId,
-  required String imageId,
-  required AttachmentType type,
-}) =>
-    'donations/$donorUid/$donationId/images/$imageId'
-    '.${type == AttachmentType.png ? 'png' : 'jpg'}';
+/// Per-slot binary cap: 180,000 bytes encode to exactly
+/// [maxDonationImageBase64Chars] base64 chars.
+const int maxDonationImageBytes = 180000;
 
-/// Whether [ref] is an image path owned by [donorUid] (and, when
-/// given, belonging to [donationId]).
-bool isOwnedDonationImageRef(
-  String ref, {
-  required String donorUid,
-  String? donationId,
-}) {
+/// Per-slot base64 cap enforced by `firestore.rules`.
+const int maxDonationImageBase64Chars = 240000;
+
+/// Total base64 cap across all slots of one donation, enforced
+/// by the app (the rules cap each slot only; 5 full slots would
+/// exceed Firestore's 1 MiB document limit).
+const int maxDonationImagesTotalBase64Chars = 900000;
+
+/// DEC-19 maximum photos per donation (also the slot count).
+const int maxDonationImages = 5;
+
+/// Base64 length of [byteCount] binary bytes, without encoding.
+int donationImageBase64Length(int byteCount) => ((byteCount + 2) ~/ 3) * 4;
+
+/// Slot reference for [slot] (1..5) of [donationId].
+String donationImageRef({required String donationId, required int slot}) =>
+    'donationImages/$donationId/image$slot';
+
+/// The first [count] slot references of [donationId], in order:
+/// the coherent `imageRefs` value for a donation whose stored
+/// slots are exactly its referenced photos.
+List<String> donationImageRefs({
+  required String donationId,
+  required int count,
+}) => [
+  for (var slot = 1; slot <= count; slot++)
+    donationImageRef(donationId: donationId, slot: slot),
+];
+
+/// Parses a slot reference into its donation ID and slot number
+/// (1..5), or null when [ref] is not a slot reference.
+({String donationId, int slot})? parseDonationImageRef(String ref) {
   final parts = ref.split('/');
-  if (parts.length != 5) return false;
-  if (parts[0] != 'donations' || parts[3] != 'images') return false;
-  if (parts[1] != donorUid || parts[2].isEmpty || parts[4].isEmpty) {
-    return false;
-  }
-  if (donationId != null && parts[2] != donationId) return false;
-  return true;
+  if (parts.length != 3 || parts[0] != 'donationImages') return null;
+  if (parts[1].isEmpty) return null;
+  final match = RegExp(r'^image([1-5])$').firstMatch(parts[2]);
+  if (match == null) return null;
+  return (donationId: parts[1], slot: int.parse(match.group(1)!));
+}
+
+/// Whether [ref] is a slot reference for [donationId] (any
+/// donation when omitted). The donor UID is not part of a slot
+/// reference; ownership is proven by the rules against the
+/// donation document, and write paths check `actorUid` here.
+bool isDonationImageRef(String ref, {String? donationId}) {
+  final parsed = parseDonationImageRef(ref);
+  if (parsed == null) return false;
+  return donationId == null || parsed.donationId == donationId;
 }
 
 /// Strips location-bearing metadata before upload (Phase 8):
@@ -154,16 +195,10 @@ Uint8List sanitizeDonationImageBytes(Uint8List bytes, AttachmentType type) {
   return bytes;
 }
 
-/// Unguessable image ID (Phase 8): 128 bits from Random.secure.
-String newDonationImageId() {
-  final random = Random.secure();
-  final bytes = List<int>.generate(16, (_) => random.nextInt(256));
-  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  return 'img-$hex';
-}
-
 /// Shared pre-upload validation for every [DonationImageStore]
-/// implementation (DEC-19). Throws with a user-readable message.
+/// implementation. [bytes] must already be sanitized, so the
+/// per-slot cap is measured on exactly what will be stored.
+/// Throws with a user-readable message.
 void validateDonationImageUpload({
   required String actorUid,
   required String donorUid,
@@ -183,16 +218,16 @@ void validateDonationImageUpload({
   if (bytes.isEmpty) {
     throw ArgumentError('This photo is empty.');
   }
-  if (bytes.length > purpose.maxBytes) {
+  if (bytes.length > maxDonationImageBytes ||
+      donationImageBase64Length(bytes.length) > maxDonationImageBase64Chars) {
     throw ArgumentError(
-      'This photo is larger than ${purpose.maxSizeText}. '
-      'Choose a smaller file.',
+      'This photo is too large after compression. '
+      'Choose a smaller photo.',
     );
   }
   // §13.3: decide the type from the content, never the name. The
   // declared type must match the sniffed type, so a renamed file
-  // cannot smuggle another format past the rules' content-type
-  // check either.
+  // cannot smuggle another format past the rules' type check.
   final sniffed = sniffAttachmentType(bytes);
   if (sniffed == null || sniffed != type) {
     throw ArgumentError(
@@ -204,29 +239,91 @@ void validateDonationImageUpload({
 
 /// DEC-19 count check for adding one more image.
 void validateDonationImageCount(int existingCount) {
-  const purpose = AttachmentPurpose.donationPhoto;
-  if (existingCount >= purpose.maxCount) {
+  if (existingCount >= maxDonationImages) {
     throw StateError(
-      'You can attach at most ${purpose.maxCount} ${purpose.noun}s. '
+      'You can attach at most $maxDonationImages photos. '
       'Remove one to add another.',
     );
   }
 }
 
-/// In-memory [DonationImageStore]: the test fake. Holds the uploaded
-/// bytes keyed by storage path, reports progress, and can be told to
-/// fail the next upload ([failNextUpload]) so failure handling is
-/// testable without a network. Never the production store.
-class InMemoryDonationImageStore implements DonationImageStore {
-  InMemoryDonationImageStore({this._idGenerator});
+/// Total-cap check: [existingBase64Chars] already stored (minus
+/// [replacedBase64Chars] when a slot is being replaced) plus the
+/// new photo must stay within
+/// [maxDonationImagesTotalBase64Chars].
+void validateDonationImagesTotal({
+  required int existingBase64Chars,
+  required int newByteCount,
+  int replacedBase64Chars = 0,
+}) {
+  final total =
+      existingBase64Chars -
+      replacedBase64Chars +
+      donationImageBase64Length(newByteCount);
+  if (total > maxDonationImagesTotalBase64Chars) {
+    throw ArgumentError(
+      'These photos are too large together after compression. '
+      'Remove a photo or choose smaller photos.',
+    );
+  }
+}
 
-  final String Function()? _idGenerator;
-  final Map<String, Uint8List> objects = {};
+/// One stored photo slot: sanitized bytes plus their type.
+typedef DonationImageSlot = ({Uint8List bytes, AttachmentType type});
+
+/// Total base64 chars of [slots].
+int donationImageSlotsBase64Chars(List<DonationImageSlot> slots) => slots.fold(
+  0,
+  (sum, slot) => sum + donationImageBase64Length(slot.bytes.length),
+);
+
+/// In-memory [DonationImageStore]: the test fake. Holds the same
+/// slot layout, reference format and caps as the Firestore store
+/// and can be told to fail the next upload ([failNextUpload]) so
+/// failure handling is testable without a network. Never the
+/// production store.
+class InMemoryDonationImageStore implements DonationImageStore {
+  final Map<String, List<DonationImageSlot>> _slotsByDonation = {};
+  final Map<String, String> _donorByDonation = {};
 
   /// When set, the next upload throws this instead of storing.
   Object? failNextUpload;
 
-  String _nextId() => _idGenerator?.call() ?? newDonationImageId();
+  /// Stored photos keyed by slot reference, as the donation's
+  /// `imageRefs` would name them.
+  Map<String, Uint8List> get objects => {
+    for (final entry in _slotsByDonation.entries)
+      for (var i = 0; i < entry.value.length; i++)
+        donationImageRef(donationId: entry.key, slot: i + 1):
+            entry.value[i].bytes,
+  };
+
+  List<DonationImageSlot> _slots(String donationId) =>
+      _slotsByDonation[donationId] ?? const [];
+
+  void _checkOwner(String donationId, String donorUid) {
+    final owner = _donorByDonation[donationId];
+    if (owner != null && owner != donorUid) {
+      throw StateError(
+        'Only the donor who owns this donation can '
+        'change its photos.',
+      );
+    }
+  }
+
+  void _store(
+    String donationId,
+    String donorUid,
+    List<DonationImageSlot> slots,
+  ) {
+    if (slots.isEmpty) {
+      _slotsByDonation.remove(donationId);
+      _donorByDonation.remove(donationId);
+    } else {
+      _slotsByDonation[donationId] = slots;
+      _donorByDonation[donationId] = donorUid;
+    }
+  }
 
   @override
   Future<String> uploadImage({
@@ -238,28 +335,31 @@ class InMemoryDonationImageStore implements DonationImageStore {
     required int existingCount,
     void Function(double progress)? onProgress,
   }) async {
+    final sanitized = sanitizeDonationImageBytes(bytes, type);
     validateDonationImageUpload(
       actorUid: actorUid,
       donorUid: donorUid,
-      bytes: bytes,
+      bytes: sanitized,
       type: type,
     );
     validateDonationImageCount(existingCount);
+    _checkOwner(donationId, donorUid);
+    final slots = List<DonationImageSlot>.of(_slots(donationId));
+    validateDonationImageCount(slots.length);
+    validateDonationImagesTotal(
+      existingBase64Chars: donationImageSlotsBase64Chars(slots),
+      newByteCount: sanitized.length,
+    );
     final failure = failNextUpload;
     if (failure != null) {
       failNextUpload = null;
       throw failure;
     }
     onProgress?.call(0.5);
-    final ref = donationImagePath(
-      donorUid: donorUid,
-      donationId: donationId,
-      imageId: _nextId(),
-      type: type,
-    );
-    objects[ref] = sanitizeDonationImageBytes(bytes, type);
+    slots.add((bytes: sanitized, type: type));
+    _store(donationId, donorUid, slots);
     onProgress?.call(1.0);
-    return ref;
+    return donationImageRef(donationId: donationId, slot: slots.length);
   }
 
   @override
@@ -272,26 +372,33 @@ class InMemoryDonationImageStore implements DonationImageStore {
     required AttachmentType type,
     void Function(double progress)? onProgress,
   }) async {
-    if (!isOwnedDonationImageRef(
-      oldRef,
-      donorUid: donorUid,
-      donationId: donationId,
-    )) {
+    final parsed = parseDonationImageRef(oldRef);
+    if (parsed == null || parsed.donationId != donationId) {
       throw StateError('That photo does not belong to this donation.');
     }
-    // Upload first, then delete the old object: a failed upload
-    // leaves the existing photo (and its reference) untouched.
-    final ref = await uploadImage(
+    final sanitized = sanitizeDonationImageBytes(bytes, type);
+    validateDonationImageUpload(
       actorUid: actorUid,
       donorUid: donorUid,
-      donationId: donationId,
-      bytes: bytes,
+      bytes: sanitized,
       type: type,
-      existingCount: 0,
-      onProgress: onProgress,
     );
-    await deleteImage(actorUid: actorUid, donorUid: donorUid, ref: oldRef);
-    return ref;
+    _checkOwner(donationId, donorUid);
+    final slots = List<DonationImageSlot>.of(_slots(donationId));
+    if (parsed.slot > slots.length) {
+      throw StateError('That photo could not be found.');
+    }
+    validateDonationImagesTotal(
+      existingBase64Chars: donationImageSlotsBase64Chars(slots),
+      newByteCount: sanitized.length,
+      replacedBase64Chars: donationImageBase64Length(
+        slots[parsed.slot - 1].bytes.length,
+      ),
+    );
+    slots[parsed.slot - 1] = (bytes: sanitized, type: type);
+    _store(donationId, donorUid, slots);
+    onProgress?.call(1.0);
+    return oldRef;
   }
 
   @override
@@ -300,16 +407,16 @@ class InMemoryDonationImageStore implements DonationImageStore {
     required String donorUid,
     required String ref,
   }) async {
-    if (actorUid != donorUid) {
-      throw StateError(
-        'Only the donor who owns this donation can '
-        'change its photos.',
-      );
-    }
-    if (!isOwnedDonationImageRef(ref, donorUid: donorUid)) {
+    final parsed = parseDonationImageRef(ref);
+    if (parsed == null) {
       throw StateError('That photo does not belong to this donor.');
     }
-    objects.remove(ref);
+    await deleteDonationImages(
+      actorUid: actorUid,
+      donorUid: donorUid,
+      donationId: parsed.donationId,
+      refs: [ref],
+    );
   }
 
   @override
@@ -319,30 +426,49 @@ class InMemoryDonationImageStore implements DonationImageStore {
     required String donationId,
     required List<String> refs,
   }) async {
+    if (actorUid != donorUid) {
+      throw StateError(
+        'Only the donor who owns this donation can '
+        'change its photos.',
+      );
+    }
+    _checkOwner(donationId, donorUid);
+    // Batch semantics: refs name slots as they are before the
+    // call; compaction happens once, after every listed slot is
+    // removed. Invalid refs are reported only after the valid
+    // ones were deleted.
+    final removeSlots = <int>{};
     Object? firstError;
     for (final ref in refs) {
-      try {
-        if (!isOwnedDonationImageRef(
-          ref,
-          donorUid: donorUid,
-          donationId: donationId,
-        )) {
-          throw StateError('That photo does not belong to this donation.');
-        }
-        await deleteImage(actorUid: actorUid, donorUid: donorUid, ref: ref);
-      } catch (e) {
-        firstError ??= e;
+      final parsed = parseDonationImageRef(ref);
+      if (parsed == null || parsed.donationId != donationId) {
+        firstError ??= StateError(
+          'That photo does not belong to this donation.',
+        );
+      } else {
+        removeSlots.add(parsed.slot);
       }
+    }
+    final slots = _slots(donationId);
+    final kept = <DonationImageSlot>[
+      for (var i = 0; i < slots.length; i++)
+        if (!removeSlots.contains(i + 1)) slots[i],
+    ];
+    if (kept.length != slots.length) {
+      _store(donationId, donorUid, kept);
     }
     if (firstError != null) throw firstError;
   }
 
   @override
   Future<Uint8List> downloadBytes(String ref) async {
-    final bytes = objects[ref];
-    if (bytes == null) {
+    final parsed = parseDonationImageRef(ref);
+    final slots = parsed == null
+        ? const <DonationImageSlot>[]
+        : _slots(parsed.donationId);
+    if (parsed == null || parsed.slot > slots.length) {
       throw StateError('That photo could not be found.');
     }
-    return bytes;
+    return slots[parsed.slot - 1].bytes;
   }
 }

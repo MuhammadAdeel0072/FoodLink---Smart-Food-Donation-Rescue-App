@@ -1,23 +1,19 @@
 // Shared harness for the FoodLink emulator rules tests.
 //
-// Trusted documents (users.role/accountStatus/emailVerified,
-// ngoProfiles.verificationStatus, donation counters, locks,
-// markers, allocations, private docs) are seeded with
-// withSecurityRulesDisabled, exactly as trusted logic (Cloud
-// Functions / owner Admin SDK script) would write them. Client
-// writes under test always go through an authenticated (or guest)
+// Seeded documents (users, ngoProfiles, donation counters,
+// locks, markers, allocations, private docs) are written with
+// withSecurityRulesDisabled, as the Firebase Console / owner
+// would provision them (notably the Admin account). Client writes
+// under test always go through an authenticated (or guest)
 // context so the real firestore.rules / storage.rules decide.
 //
-// Contexts carry the full mirrored claims object (DEC-10:
-// {role, accountStatus, verificationStatus}, verificationStatus
-// null for Donor/Admin) exactly as trusted Functions write it,
-// matching each actor's seeded documents — except the named
-// claim/document mismatch actors (adminNoClaim, adminClaimOnly,
-// and the storage claim-matrix actors below), which exist so
-// claim-vs-document combinations can be tested separately.
-// storage.rules authorises verified-NGO photo reads from claims
-// alone (production 2-document limit); firestore.rules and the
-// admin storage path still require the trusted documents.
+// Spark model: firestore.rules is document-based only — no custom
+// claims, no emailVerified mirror. Contexts still carry mirrored
+// claims ({role, accountStatus, verificationStatus}) ONLY because
+// the legacy storage.rules (out of scope for the Spark redesign,
+// Storage unused) authorises from claims; the mismatch actors
+// (adminNoClaim = Admin document, no claims; adminClaimOnly =
+// Admin claims, Donor document) prove Firestore ignores claims.
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -121,6 +117,7 @@ const ACTORS = {
   },
   unprovisioned: {},
   shellUser: {},
+  shellUser2: {},
   newUser: {},
 };
 
@@ -161,7 +158,6 @@ function userDoc(displayName, role, accountStatus, extra = {}) {
     donorType: role === 'Donor' ? 'Household' : '',
     ...(role ? { role } : {}),
     ...(accountStatus ? { accountStatus } : {}),
-    emailVerified: true,
     createdAt: hours(-24),
     updatedAt: hours(-24),
     ...extra,
@@ -386,16 +382,15 @@ async function seedBase(d) {
     ngo2: userDoc('NGO Two', 'NGO', 'active'),
     ngoUnverified: userDoc('NGO Unverified', 'NGO', 'active'),
     ngoSuspended: userDoc('NGO Suspended', 'NGO', 'suspended'),
-    ngoNoEmail: userDoc('NGO No Email', 'NGO', 'active', {
-      emailVerified: false,
-    }),
+    ngoNoEmail: userDoc('NGO No Email', 'NGO', 'active'),
     admin1: userDoc('Admin One', 'Admin', 'active'),
     adminNoClaim: userDoc('Admin No Claim', 'Admin', 'active'),
-    // Claim says Admin, trusted document says Donor: must fail.
+    // Claim says Admin, document says Donor: Firestore must fail.
     adminClaimOnly: userDoc('Claim Only', 'Donor', 'active'),
     adminSuspended: userDoc('Admin Suspended', 'Admin', 'suspended'),
-    // Registered shell: no trusted role/accountStatus yet.
+    // Legacy shells: no role/accountStatus keys yet.
     shellUser: userDoc('Shell User', null, null),
+    shellUser2: userDoc('Shell User Two', null, null),
     // unprovisioned / newUser deliberately have no document.
   };
   for (const [uid, data] of Object.entries(users)) {

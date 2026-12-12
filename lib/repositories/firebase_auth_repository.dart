@@ -8,7 +8,6 @@ import '../models/user_model.dart';
 import '../models/user_role.dart';
 import 'auth_repository.dart';
 import 'profile_repository.dart';
-import 'registration_provisioning.dart';
 
 /// Production authentication: Firebase Authentication email/password.
 ///
@@ -21,25 +20,21 @@ import 'registration_provisioning.dart';
 /// account whose profile was created in an earlier session fails closed
 /// (see [login]) instead of guessing a role.
 ///
-/// Phase 4 (DEC-10): profiles persist in Firestore
-/// ([ProfileRepository]) and `users/{uid}.role` is the role source of
-/// truth. [login] resolves the profile from the document — a
-/// malformed document fails closed, and a suspended document fails
-/// closed — and [register] writes the client-owned profile fields
-/// (never role, status or verification: those are trusted fields,
-/// written only by the Cloud Functions or an owner-run script),
-/// then calls the `completeRegistration` callable
-/// ([RegistrationProvisioner]) to provision the role, forces an
-/// ID-token refresh so the mirrored custom claim applies, and
-/// re-reads the profile document. If the callable is unavailable
-/// (Functions not deployed yet, DEC-05 billing), the session stays
-/// provisioning-pending (Phase 8): the requested role is
-/// display-only, the gate shows no dashboard, and the security
-/// rules deny privileged writes — but it is never a dead end:
-/// `refreshCurrentUser` (the gate's "Check again"), the next
-/// [login] and a restored session all retry provisioning from the
-/// registration shell instead of signing the account out.
-///
+/// Spark free-plan redesign (no Cloud Functions): profiles persist
+/// in Firestore ([ProfileRepository]) and `users/{uid}.role` is the
+/// role source of truth. [register] creates the Auth user, writes
+/// the account's own Donor/NGO profile document directly
+/// (`firestore.rules` allows exactly that create, never `Admin`),
+/// then re-reads the document for the session profile. [login] and
+/// a restored session resolve the profile from the document; a
+/// legacy role-less shell whose registered role can be inferred
+/// (NGO shell, or donor type with no NGO shell) is completed
+/// client-side the same way, while an ambiguous shell — an
+/// owner-provisioned Admin shell looks like that — stays
+/// provisioning-pending and is never auto-completed as Donor/NGO.
+/// A malformed document fails closed and a suspended document
+/// cannot sign in. `emailVerified` comes from the Firebase Auth
+/// user only; it is never stored in or read from Firestore.
 /// Phase 5 (DEC-18): the demo preview and one-tap sample sign-in
 /// are removed. No sample account exists in this repository; every
 /// session comes from a real Firebase credential check.
@@ -53,39 +48,20 @@ class FirebaseAuthRepository implements AuthRepository {
   /// [auth] is the Firebase Auth instance to use (tests inject the
   /// fake-platform instance); [secondaryAuth] is the Auth instance
   /// used for admin creation (see [addUser]); [profiles] is the
-  /// Firestore profile store (tests inject a fake-backed one);
-  /// [provisioner] is the trusted-provisioning callable seam
-  /// (tests inject a fake). All default to the real Firebase
-  /// instances, resolved lazily.
+  /// Firestore profile store (tests inject a fake-backed one). All
+  /// default to the real Firebase instances, resolved lazily.
   FirebaseAuthRepository({
     FirebaseAuth? auth,
     FirebaseAuth? secondaryAuth,
     ProfileRepository? profiles,
-    RegistrationProvisioner? provisioner,
   }) : _authOverride = auth,
        _secondaryAuthOverride = secondaryAuth,
        _profilesOverride = profiles,
-       _provisionerOverride = provisioner,
        _profiles = <String, UserModel>{};
 
   final FirebaseAuth? _authOverride;
   final FirebaseAuth? _secondaryAuthOverride;
   final ProfileRepository? _profilesOverride;
-  final RegistrationProvisioner? _provisionerOverride;
-
-  /// Lazily created Cloud Functions provisioner, used only when no
-  /// [RegistrationProvisioner] was injected.
-  RegistrationProvisioner? _functionsProvisioner;
-
-  /// The trusted-provisioning callable seam, or null when there is
-  /// no Firebase app in this process (tests without Firebase):
-  /// registration then stays provisioning-pending exactly as it did
-  /// before the callable was wired, and no network is touched.
-  RegistrationProvisioner? get _provisioner {
-    if (_provisionerOverride != null) return _provisionerOverride;
-    if (Firebase.apps.isEmpty) return null;
-    return _functionsProvisioner ??= FirebaseRegistrationProvisioner();
-  }
 
   /// Lazily created Firestore-backed profile store, used only when
   /// no [ProfileRepository] was injected. Null means "no Firestore
@@ -215,7 +191,7 @@ class FirebaseAuthRepository implements AuthRepository {
           }
           final cached = _profiles[fbUser.uid];
           if (cached != null) {
-            controller.add(_syncEmailVerified(cached, fbUser));
+            controller.add(_withAuthEmailVerified(cached, fbUser));
             return;
           }
           final resolved = await _resolveRestoredSession(fbUser);
@@ -233,7 +209,7 @@ class FirebaseAuthRepository implements AuthRepository {
 
   /// Returns the cached profile with the verification flag re-synced
   /// from the Firebase user (Phase 3), storing the synced copy.
-  UserModel _syncEmailVerified(UserModel profile, User fbUser) {
+  UserModel _withAuthEmailVerified(UserModel profile, User fbUser) {
     if (profile.emailVerified == fbUser.emailVerified) return profile;
     final synced = profile.copyWith(emailVerified: fbUser.emailVerified);
     _profiles[fbUser.uid] = synced;
@@ -243,25 +219,26 @@ class FirebaseAuthRepository implements AuthRepository {
   /// Resolves a restored Firebase session (cold start) from the
   /// Firestore profile document.
   ///
-  /// * Registered but not yet provisioned (registration shell with
-  ///   no trusted role, or no document at all): a
+  /// * Legacy role-less shell with an inferable registered role:
+  ///   completed client-side (see [_attemptClientCompletion]) and
+  ///   resolved to the completed document.
+  /// * No document, or an ambiguous shell (empty donor type, no
+  ///   NGO shell — possibly an owner-provisioned Admin): a
   ///   provisioning-pending profile. The gate shows its
   ///   pending-setup screen — no dashboard — and "Check again"
-  ///   retries the `completeRegistration` callable, so a cold start
-  ///   is not a role-less dead end. Cached, so the retry knows the
-  ///   requested role; a pending record is never mistaken for a
-  ///   resolved one (the gate keys on `provisioningPending`).
-  /// * Malformed trusted document (a role value is present but the
+  ///   retries; the account is never auto-completed as Donor/NGO.
+  /// * Malformed document (a role value is present but the
   ///   document does not parse): a minimal profile with no role
   ///   (`role: ''`, not pending). The gate treats that as
   ///   unresolvable — it ends the session and shows its error
-  ///   screen instead of silently bouncing to Welcome (Phase 2
-  ///   follow-up). The profile is not cached.
+  ///   screen instead of silently bouncing to Welcome. The profile
+  ///   is not cached.
   /// * Suspended document: the session is ended here (local session
   ///   cleared, Firebase sign-out best effort) and null is returned,
   ///   so no dashboard is ever shown for a suspended account. The
   ///   next sign-in reports the suspension precisely (see [login]).
-  /// * Valid document: the resolved profile, cached for the session.
+  /// * Valid document: the resolved profile, cached for the
+  ///   session. An admin session also loads the user directory.
   Future<UserModel?> _resolveRestoredSession(User fbUser) async {
     final repo = _profileRepo;
     if (repo == null) {
@@ -281,7 +258,17 @@ class FirebaseAuthRepository implements AuthRepository {
       final pending = _pendingProfile(fbUser, shell);
       _profiles[fbUser.uid] = pending;
       _currentUser = pending;
-      return pending;
+      if (shell?.requestedRole == null) return pending;
+      // Legacy shell with a known registered role: complete it
+      // now instead of parking the account on the pending screen.
+      final completed = await _attemptClientCompletion(fbUser, pending);
+      if (completed.status == AccountStatus.suspended) {
+        _profiles.remove(fbUser.uid);
+        _setCurrentUser(null);
+        await _signOutBestEffort();
+        return null;
+      }
+      return completed;
     }
     if (resolved.status == AccountStatus.suspended) {
       if (_auth.currentUser?.uid == fbUser.uid) {
@@ -291,17 +278,18 @@ class FirebaseAuthRepository implements AuthRepository {
       return null;
     }
     _profiles[fbUser.uid] = resolved;
-    _syncEmailVerifiedMirror();
+    _currentUser = resolved;
+    await _loadAdminDirectory(resolved);
     return resolved;
   }
 
   /// A provisioning-pending profile for [fbUser]: the requested
-  /// role and client-owned fields come from the registration
-  /// [shell] when one exists. Without a shell the role is unknown
-  /// (`''`) — the gate still shows the pending screen (never a
-  /// dashboard) and "Check again" re-reads the document, but the
-  /// callable cannot be retried until a shell or a provisioned
-  /// document exists.
+  /// role and client fields come from the registration [shell]
+  /// when one exists. Without a shell — or with an ambiguous one —
+  /// the role is unknown (`''`): the gate still shows the pending
+  /// screen (never a dashboard) and "Check again" re-reads the
+  /// document, but nothing is completed until a document with a
+  /// role exists (owner provisioning for an Admin).
   UserModel _pendingProfile(User fbUser, ProvisioningShell? shell) {
     return UserModel(
       id: fbUser.uid,
@@ -317,83 +305,69 @@ class FirebaseAuthRepository implements AuthRepository {
     );
   }
 
-  /// Best-effort refresh of the trusted `users/{uid}.emailVerified`
-  /// mirror via the `syncEmailVerified` callable (see
-  /// [RegistrationProvisioner]). The client cannot write that field
-  /// itself — `firestore.rules` denies it, by design, so the mirror
-  /// donor-approval checks read cannot be forged — and the mirror
-  /// otherwise never updates after the user verifies their email.
-  /// Fire-and-forget: a failure (Functions not deployed yet) must
-  /// never break sign-in or a verification refresh; the mirror
-  /// simply stays stale until the callable lands.
-  void _syncEmailVerifiedMirror() {
-    final provisioner = _provisioner;
-    if (provisioner == null) return;
-    unawaited(
-      provisioner.syncEmailVerified().then<void>(
-        (_) {},
-        onError: (Object _) {},
-      ),
-    );
-  }
-
-  /// Attempts trusted provisioning for a provisioning-pending
-  /// [pending] session: calls `completeRegistration`, forces an
-  /// ID-token refresh so the mirrored role claim applies, then
-  /// re-reads the profile document. Returns the resolved profile
-  /// on success (cached and emitted as the session), or [pending]
-  /// unchanged when provisioning cannot complete yet — callable
-  /// unavailable (Functions not deployed), a failure, or the
-  /// document not readable yet. `already-exists` means the role
-  /// was provisioned by an earlier attempt, so it falls through
-  /// to the token refresh and document re-read. Never throws and
+  /// Attempts client-side completion for a provisioning-pending
+  /// [pending] session whose registered role is known (Donor/NGO
+  /// from the registration form or inferred from a legacy shell):
+  /// writes/completes the profile document via
+  /// [ProfileRepository.createProfile], then re-reads it. Returns
+  /// the resolved profile on success (cached and emitted as the
+  /// session), or [pending] unchanged when completion cannot land
+  /// yet — no Firestore in this process, no known role (ambiguous
+  /// shell: never auto-completed), or the write/read failed. The
+  /// gate's "Check again" retries the same path. Never throws and
   /// never grants a role locally: the resolved profile comes from
-  /// the trusted document or not at all.
-  Future<UserModel> _attemptProvisioning(User fbUser, UserModel pending) async {
-    final provisioner = _provisioner;
-    final role = switch (pending.role) {
-      'Donor' => UserRole.donor,
-      'NGO' => UserRole.ngo,
-      _ => null,
-    };
-    if (provisioner == null || role == null || pending.name.trim().isEmpty) {
-      return pending;
-    }
-    try {
-      await provisioner.completeRegistration(
-        role: role,
-        displayName: pending.name.trim(),
-        phone: pending.phone.trim(),
-        donorType: pending.donorType,
-      );
-    } on ProvisioningException catch (e) {
-      if (e.code != 'already-exists') return pending;
-    } catch (_) {
-      return pending;
-    }
-    // The Function mirrored the role into custom claims; without a
-    // forced refresh the current token keeps the old (role-less)
-    // claims and claim-reading rules keep denying. Best effort:
-    // the document is the role source of truth, so a refresh
-    // failure must not discard a provisioned profile.
-    try {
-      await fbUser.getIdToken(true);
-    } catch (_) {
-      // See above.
-    }
+  /// the document or not at all.
+  Future<UserModel> _attemptClientCompletion(
+    User fbUser,
+    UserModel pending,
+  ) async {
     final repo = _profileRepo;
-    if (repo == null) return pending;
+    if (repo == null ||
+        (pending.role != 'Donor' && pending.role != 'NGO') ||
+        pending.name.trim().isEmpty) {
+      return pending;
+    }
+    try {
+      await repo.createProfile(pending.copyWith(provisioningPending: false));
+    } catch (_) {
+      return pending;
+    }
     final resolved = await repo.fetchProfile(
       fbUser.uid,
       emailVerified: fbUser.emailVerified,
     );
     if (resolved == null) return pending;
-    final merged = _mergePendingTrustedChanges(resolved);
-    _profiles[fbUser.uid] = merged;
+    _profiles[fbUser.uid] = resolved;
     if (_auth.currentUser?.uid == fbUser.uid) {
-      _setCurrentUser(merged);
+      _setCurrentUser(resolved);
     }
-    return merged;
+    return resolved;
+  }
+
+  /// Loads every account profile into the session cache for an
+  /// admin session, so the admin screens (which read [users])
+  /// show real accounts instead of only whoever signed in on this
+  /// device. Rules allow an active Admin to read each profile
+  /// document; for anyone else this is a no-op. Best effort: a
+  /// failed directory read must not break the admin's sign-in —
+  /// the directory reloads on the next refresh. The admin's own
+  /// record (with its Auth email-verification flag) is never
+  /// overwritten by the listed copy.
+  Future<void> _loadAdminDirectory(UserModel admin) async {
+    if (admin.role != 'Admin' || admin.status != AccountStatus.active) {
+      return;
+    }
+    final repo = _profileRepo;
+    if (repo == null) return;
+    try {
+      final all = await repo.fetchAllProfiles();
+      for (final profile in all) {
+        if (profile.id != admin.id) _profiles[profile.id] = profile;
+      }
+      _profiles[admin.id] = admin;
+    } catch (_) {
+      // Best effort only — see above.
+    }
   }
 
   /// A profile for a Firebase user the app has no resolved profile
@@ -488,32 +462,30 @@ class FirebaseAuthRepository implements AuthRepository {
       email: cleanEmail,
       phone: phone.trim(),
       role: role.label,
-      // An NGO shell carries an empty donor type (as the Function
-      // stores it); that is also how a later sign-in tells an
-      // unprovisioned NGO shell from a donor shell when retrying
-      // provisioning (see ProvisioningShell).
+      // An NGO document carries an empty donor type; that is also
+      // how a later sign-in tells a legacy NGO shell from a donor
+      // shell when completing it (see ProvisioningShell).
       donorType: role == UserRole.ngo ? '' : (donorType ?? 'Household'),
       emailVerified: fbUser.emailVerified,
       provisioningPending: true,
     );
     _profiles[fbUser.uid] = user;
-    _setCurrentUser(user);
-    // Phase 4 (DEC-10): persist the client-owned profile fields to
-    // Firestore. The document carries no role, status or
-    // verification — trusted provisioning (the `completeRegistration`
-    // Function, or an owner-run script) fills those in afterwards.
-    // A failed write is best effort, like the display-name and
-    // verification-email writes below: the account already exists,
-    // and the callable below writes the document itself.
-    await _writeProfileBestEffort((repo) => repo.createProfile(user));
-    // Provision the trusted role now. On success the session
-    // resolves to the document profile (dashboard); on any failure
-    // — Functions not deployed yet (DEC-05), network, a document
-    // not yet readable — the session stays provisioning-pending
-    // and the gate's "Check again" retries (see
-    // _attemptProvisioning). Registration itself never fails here:
-    // the account exists either way.
-    final provisioned = await _attemptProvisioning(fbUser, user);
+    // No session emission yet: completion below emits the resolved
+    // profile (or the pending one if the write could not land),
+    // so the gate never flashes the pending screen on a normal
+    // registration.
+    _currentUser = user;
+    // Write the account's own profile document (full Donor/NGO
+    // registration document; rules allow exactly this create),
+    // then re-read it for the session profile. If the write or
+    // re-read fails, the session stays provisioning-pending and
+    // the gate's "Check again" retries the same completion —
+    // registration itself never fails here, because the Auth
+    // account already exists either way.
+    final provisioned = await _attemptClientCompletion(fbUser, user);
+    if (provisioned.provisioningPending) {
+      _setCurrentUser(provisioned);
+    }
     if (provisioned.status == AccountStatus.suspended) {
       // A pre-suspended account stays suspended through
       // registration; end the session like a suspended login.
@@ -564,7 +536,7 @@ class FirebaseAuthRepository implements AuthRepository {
     final fbUser = credential.user!;
     // Phase 4 (DEC-10): the profile is resolved from the Firestore
     // document, not from the session cache — a restart must not lose
-    // it, and the role comes from the trusted document.
+    // it, and the role comes from the document.
     final profile = await _resolveSignedInProfile(fbUser);
     if (_auth.currentUser?.uid != fbUser.uid) {
       // The session moved on while the profile was read (sign-out
@@ -576,13 +548,14 @@ class FirebaseAuthRepository implements AuthRepository {
       // The Firebase credential is valid, but there is no resolved
       // profile document. Two different situations hide here:
       //
-      // * Registered but never provisioned (the registration shell
-      //   has no trusted role, or there is no document yet): NOT a
-      //   dead end. Establish the provisioning-pending session and
-      //   retry the `completeRegistration` callable; the gate
-      //   shows the pending-setup screen (no dashboard) until
-      //   provisioning lands, and "Check again" retries.
-      // * Malformed trusted document (a role value is present but
+      // * Registered but role not written yet (a legacy shell, or
+      //   no document): NOT a dead end. Establish the
+      //   provisioning-pending session and attempt client-side
+      //   completion when the shell establishes the registered
+      //   role; an ambiguous shell (possibly an Admin awaiting
+      //   owner provisioning) is never auto-completed, and the
+      //   gate's "Check again" retries.
+      // * Malformed document (a role value is present but
       //   the document does not parse): fail closed rather than
       //   guess a role or re-register over it, and end the
       //   Firebase session we just opened.
@@ -599,7 +572,7 @@ class FirebaseAuthRepository implements AuthRepository {
       }
       if (repo == null) {
         // No Firestore in this process and no session profile:
-        // nothing to provision against (Phase 1 behaviour).
+        // nothing to complete against (Phase 1 behaviour).
         await _signOutBestEffort();
         throw ArgumentError(
           'We couldn\'t find your account profile on this device. '
@@ -608,8 +581,13 @@ class FirebaseAuthRepository implements AuthRepository {
       }
       final pending = _pendingProfile(fbUser, shell);
       _profiles[fbUser.uid] = pending;
-      _setCurrentUser(pending);
-      final provisioned = await _attemptProvisioning(fbUser, pending);
+      // Emit only the outcome (resolved or still pending), so a
+      // legacy-shell completion does not flash the pending screen.
+      _currentUser = pending;
+      final provisioned = await _attemptClientCompletion(fbUser, pending);
+      if (provisioned.provisioningPending) {
+        _setCurrentUser(provisioned);
+      }
       if (provisioned.status == AccountStatus.suspended) {
         _profiles.remove(fbUser.uid);
         _setCurrentUser(null);
@@ -624,10 +602,9 @@ class FirebaseAuthRepository implements AuthRepository {
     }
     _profiles[fbUser.uid] = profile;
     _setCurrentUser(profile);
-    // The emailVerified mirror may be stale (verified since the
-    // last sign-in); refresh it through trusted logic, best
-    // effort, without delaying the sign-in.
-    _syncEmailVerifiedMirror();
+    // An admin session loads the full user directory so the
+    // admin screens list real accounts (best effort).
+    await _loadAdminDirectory(profile);
     return profile;
   }
 
@@ -662,53 +639,11 @@ class FirebaseAuthRepository implements AuthRepository {
     }
   }
 
-  /// UIDs whose account status or NGO verification status changed
-  /// through [updateTrustedFields] in this process and may not be
-  /// durable yet (the Functions own the durable write). At sign-in
-  /// their cached values are overlaid on the document's, so an
-  /// admin's decision is not undone by a re-login in the same
-  /// session. An entry clears once a document read agrees with the
-  /// cached values — the change is durable then, and the document is
-  /// authoritative again.
-  final Set<String> _trustedChangedInSession = <String>{};
-
-  /// Pending trusted values by UID (status + verification only, no
-  /// profile data), retained across logout so an in-session
-  /// suspension is not undone by signing out and back in before
-  /// the Function write lands (Phase 8).
-  final Map<
-    String,
-    ({AccountStatus status, NgoVerificationStatus verification})
-  >
-  _pendingTrustedOverlay = {};
-
-  /// Merges a freshly read document profile with any pending
-  /// in-session trusted change for its UID (see
-  /// [_trustedChangedInSession]). Returns the profile the session
-  /// should use.
-  UserModel _mergePendingTrustedChanges(UserModel docProfile) {
-    final overlay = _pendingTrustedOverlay[docProfile.id];
-    if (overlay == null) return docProfile;
-    if (docProfile.status == AccountStatus.suspended) {
-      // A durable suspension always wins over an in-session
-      // activation overlay (Phase 8).
-      _trustedChangedInSession.remove(docProfile.id);
-      _pendingTrustedOverlay.remove(docProfile.id);
-      return docProfile;
-    }
-    if (overlay.status == docProfile.status &&
-        overlay.verification == docProfile.verificationStatus) {
-      // The durable store caught up with the in-session change:
-      // the document is authoritative again.
-      _trustedChangedInSession.remove(docProfile.id);
-      _pendingTrustedOverlay.remove(docProfile.id);
-      return docProfile;
-    }
-    return docProfile.copyWith(
-      status: overlay.status,
-      verificationStatus: overlay.verification,
-    );
-  }
+  /// Session-record snapshots taken by [updateTrustedFields],
+  /// keyed by UID, so a durable persist that fails can roll the
+  /// session record back to the pre-decision values instead of
+  /// showing a decision that never landed in Firestore.
+  final Map<String, UserModel> _preTrustedChange = <String, UserModel>{};
 
   /// Resolves the signed-in user's profile for [login]: a fresh read
   /// of the Firestore document (Phase 4, DEC-10). Returns null when
@@ -725,14 +660,9 @@ class FirebaseAuthRepository implements AuthRepository {
       // Phase 3: the verification flag is read from the Firebase
       // user, so a verification completed since the profile was
       // stored is visible immediately after sign-in.
-      return _syncEmailVerified(cached, fbUser);
+      return _withAuthEmailVerified(cached, fbUser);
     }
-    final resolved = await repo.fetchProfile(
-      fbUser.uid,
-      emailVerified: fbUser.emailVerified,
-    );
-    if (resolved == null) return null;
-    return _mergePendingTrustedChanges(resolved);
+    return repo.fetchProfile(fbUser.uid, emailVerified: fbUser.emailVerified);
   }
 
   @override
@@ -747,7 +677,7 @@ class FirebaseAuthRepository implements AuthRepository {
       await _auth.signOut();
     }
     _profiles.clear();
-    // _pendingTrustedOverlay (enums only) survives logout; see above.
+    _preTrustedChange.clear();
     _setCurrentUser(null);
   }
 
@@ -798,14 +728,14 @@ class FirebaseAuthRepository implements AuthRepository {
     // current verification flag.
     final fresh = _auth.currentUser;
     if (fresh == null) return null;
-    // Phase 4: re-read the profile document as well, so a role or
-    // verification provisioned since sign-in (or an admin decision
-    // made elsewhere) reaches the session without a re-login. The
-    // document wins for the role; a pending in-session trusted
-    // change (see _mergePendingTrustedChanges) is kept. Phase 8:
-    // an explicitly suspended document ends the session here; a
-    // missing document (which a read failure also produces) does
-    // not, so a network blip cannot sign the user out.
+    // Re-read the profile document as well, so a role written
+    // since sign-in (owner provisioning for an Admin) or an admin
+    // decision made elsewhere reaches the session without a
+    // re-login; the document wins. An explicitly suspended
+    // document ends the session here; a missing document (which a
+    // read failure also produces) does not, so a network blip
+    // cannot sign the user out. `emailVerified` comes from the
+    // reloaded Auth user only.
     final repo = _profileRepo;
     final docProfile = repo == null
         ? null
@@ -815,25 +745,30 @@ class FirebaseAuthRepository implements AuthRepository {
           );
     if (docProfile != null && docProfile.status == AccountStatus.suspended) {
       _profiles.remove(fresh.uid);
-      _trustedChangedInSession.remove(fresh.uid);
-      _pendingTrustedOverlay.remove(fresh.uid);
+      _preTrustedChange.remove(fresh.uid);
       _setCurrentUser(null);
       await _signOutBestEffort();
       return null;
     }
-    // The verification flag was just re-read from Auth; refresh
-    // the trusted mirror to match (best effort — the client
-    // cannot write it, and donor approval reads the mirror).
-    _syncEmailVerifiedMirror();
     final profile = _profiles[fresh.uid];
     if (docProfile == null && profile != null && profile.provisioningPending) {
       // The gate's "Check again" on the pending-setup screen:
-      // retry trusted provisioning, not just the document re-read.
-      // A still-unavailable callable leaves the pending session
-      // exactly as it was — retryable, never a dead end.
-      final pending = _syncEmailVerified(profile, fresh);
+      // retry client-side completion, not just the document
+      // re-read. A shell that has appeared since sign-in may now
+      // establish the registered role; an ambiguous shell still
+      // completes nothing. A failed attempt leaves the pending
+      // session exactly as it was — retryable, never a dead end.
+      var pending = _withAuthEmailVerified(profile, fresh);
+      if (pending.role.isEmpty && repo != null) {
+        final shell = await repo.fetchProvisioningShell(fresh.uid);
+        if (shell != null &&
+            !shell.hasTrustedRole &&
+            shell.requestedRole != null) {
+          pending = _pendingProfile(fresh, shell);
+        }
+      }
       _profiles[fresh.uid] = pending;
-      final provisioned = await _attemptProvisioning(fresh, pending);
+      final provisioned = await _attemptClientCompletion(fresh, pending);
       if (provisioned.status == AccountStatus.suspended) {
         _profiles.remove(fresh.uid);
         _setCurrentUser(null);
@@ -851,9 +786,11 @@ class FirebaseAuthRepository implements AuthRepository {
     }
     final UserModel updated;
     if (docProfile != null) {
-      updated = _mergePendingTrustedChanges(docProfile);
+      updated = docProfile;
+      // Keep the admin user directory current too.
+      await _loadAdminDirectory(updated);
     } else if (profile != null) {
-      updated = _syncEmailVerified(profile, fresh);
+      updated = _withAuthEmailVerified(profile, fresh);
     } else {
       // Restored session with no local profile: report the live flag
       // without changing the session — the gate already fails such
@@ -940,7 +877,7 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   UserModel updateTrustedFields(UserModel user) {
-    // Phase 8: trusted-field changes require an active admin,
+    // Status/verification changes require an active admin,
     // except an NGO submitting its own verification (status
     // unchanged, verification -> pending only).
     final actor = _currentUser;
@@ -965,25 +902,107 @@ class FirebaseAuthRepository implements AuthRepository {
       throw StateError('User not found.');
     }
     AuthRepository.checkTrustedUpdateAllowed(existing: existing, updated: user);
+    // Snapshot for rollback if the durable persist fails (see
+    // [_preTrustedChange]); the workflow calls persistAccountStatus
+    // / persistNgoVerification immediately after this.
+    _preTrustedChange[user.id] = existing;
     _profiles[user.id] = user;
     if (_currentUser?.id == user.id) {
       _setCurrentUser(user);
     }
-    // Session record only — deliberately no Firestore write: the
-    // account status and NGO verification status are trusted fields
-    // (DEC-10) and `firestore.rules` denies client writes to them.
-    // The durable write belongs to the Cloud Functions
-    // (`setAccountStatus`, `reviewNGOVerification`), which are not
-    // deployed until Blaze billing is approved (DEC-05). The change
-    // is recorded as pending (see [_trustedChangedInSession]) so a
-    // re-login in this session does not undo it; the next sign-in
-    // re-reads the document.
-    _trustedChangedInSession.add(user.id);
-    _pendingTrustedOverlay[user.id] = (
-      status: user.status,
-      verification: user.verificationStatus,
-    );
     return user;
+  }
+
+  @override
+  Future<void> persistAccountStatus(
+    UserModel user, {
+    required String reason,
+  }) async {
+    final actor = _currentUser;
+    final repo = _profileRepo;
+    if (actor == null ||
+        actor.role != 'Admin' ||
+        actor.status != AccountStatus.active ||
+        repo == null) {
+      _rollbackTrustedChange(user);
+      throw StateError(
+        'Only an administrator can change account status or '
+        'verification.',
+      );
+    }
+    try {
+      await repo.adminSetAccountStatus(
+        user.id,
+        user.status,
+        actorUid: actor.id,
+        reason: reason,
+      );
+      _preTrustedChange.remove(user.id);
+    } catch (_) {
+      _rollbackTrustedChange(user);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> persistNgoVerification(
+    UserModel user, {
+    required String reason,
+    required bool adminDecision,
+  }) async {
+    final actor = _currentUser;
+    final repo = _profileRepo;
+    final allowed =
+        actor != null &&
+        repo != null &&
+        (adminDecision
+            ? actor.role == 'Admin' && actor.status == AccountStatus.active
+            : actor.id == user.id &&
+                  actor.role == 'NGO' &&
+                  user.verificationStatus == NgoVerificationStatus.pending);
+    if (!allowed) {
+      _rollbackTrustedChange(user);
+      throw StateError(
+        'Only an administrator can change account status or '
+        'verification.',
+      );
+    }
+    try {
+      if (adminDecision) {
+        await repo.adminSetNgoVerification(
+          user.id,
+          user.verificationStatus,
+          actorUid: actor.id,
+          reason: reason,
+        );
+      } else {
+        await repo.submitNgoVerification(user.id);
+      }
+      _preTrustedChange.remove(user.id);
+    } catch (_) {
+      _rollbackTrustedChange(user);
+      rethrow;
+    }
+  }
+
+  /// Restores the session record snapshot taken by
+  /// [updateTrustedFields] after a failed durable persist, so the
+  /// app never shows a status/verification decision that did not
+  /// land in Firestore. A newer change to the same record (the
+  /// cached record no longer matches [attempted]) is left alone.
+  void _rollbackTrustedChange(UserModel attempted) {
+    final previous = _preTrustedChange.remove(attempted.id);
+    if (previous == null) return;
+    final cached = _profiles[attempted.id];
+    if (cached == null ||
+        cached.status != attempted.status ||
+        cached.verificationStatus != attempted.verificationStatus) {
+      return;
+    }
+    _profiles[attempted.id] = previous;
+    if (_currentUser?.id == attempted.id) {
+      _setCurrentUser(previous);
+    }
   }
 
   @override
@@ -1020,11 +1039,12 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   Future<UserModel> addUser(UserModel user, {required String password}) async {
-    // Phase 8 / DEC-06: this path is owner provisioning support,
-    // never a public registration route. Only a signed-in active
-    // admin may call it, inputs are validated, and the created
-    // account still has no trusted role until the owner provisions
-    // it — the session cache never grants Admin by itself.
+    // DEC-06: this path is owner provisioning support, never a
+    // public registration route. Only a signed-in active admin
+    // may call it and inputs are validated. An Admin account gets
+    // no client-written document at all — the owner creates its
+    // `users/{uid}` document (role Admin) outside the app — so the
+    // session cache never grants Admin by itself.
     final actor = _currentUser;
     if (actor == null ||
         actor.role != 'Admin' ||
@@ -1072,20 +1092,23 @@ class FirebaseAuthRepository implements AuthRepository {
       final stored = user.copyWith(
         id: fbUser.uid,
         email: cleanEmail,
-        // An Admin shell carries an empty donor type and no NGO
-        // profile, which the provisioning-shell inference reads
-        // as "no inferable role": a sign-in before owner
-        // provisioning stays pending and never auto-provisions
-        // the account as Donor/NGO (DEC-06).
-        donorType: user.role == 'Admin' ? '' : user.donorType,
+        donorType: user.role == 'Donor' ? user.donorType : '',
       );
       _profiles[fbUser.uid] = stored;
-      // Phase 4: persist the client-owned profile fields. The
-      // document carries no role — an admin account's role is set
-      // only by owner provisioning (DEC-06), so the new admin
-      // cannot sign in until the owner provisions them (the
-      // `provisionAdmin` Function, or an owner-run script).
-      await _writeProfileBestEffort((repo) => repo.createProfile(stored));
+      if (user.role != 'Admin') {
+        // Donor/NGO: attempt the profile document. Rules only
+        // allow an account to create its OWN document, so in
+        // production this write is denied and the new account
+        // stays provisioning-pending until the owner creates its
+        // document (or the person self-registers instead); the
+        // attempt keeps the session record and document coherent
+        // wherever the write is allowed.
+        await _writeProfileBestEffort((repo) => repo.createProfile(stored));
+      }
+      // Admin: no document is written here. A sign-in before the
+      // owner creates the Admin document finds no shell, stays
+      // provisioning-pending with no inferred role, and is never
+      // auto-completed as Donor/NGO (DEC-06).
       return stored;
     } on FirebaseAuthException catch (e) {
       if (e.code == 'email-already-in-use') {

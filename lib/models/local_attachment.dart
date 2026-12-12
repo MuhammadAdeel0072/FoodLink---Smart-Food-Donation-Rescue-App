@@ -1,15 +1,16 @@
 /// Files attached on the device: donation photographs (SRS FR-13) and NGO
 /// verification documents (FR-21). Decision DEC-19 (2026-12-10):
 ///
-/// * photos — JPEG or PNG, at most 5 MB each, at most 5 per donation;
+/// * photos — JPEG or PNG, at most 180 KB each after the picker's
+///   compression (Spark plan: base64 in Firestore, at most 5 per
+///   donation; see donation_image_store.dart for the slot caps);
 /// * documents — PDF, JPEG or PNG, at most 10 MB each, at most 5 per
 ///   verification submission.
 ///
 /// The file type is decided from the file's content (its first bytes),
 /// never from the name alone (§13.3 "don't trust extensions"); the
-/// extension must also agree with the content. Prototype: the file stays
-/// on the device at [LocalAttachment.path]. Firebase Storage, with rules
-/// enforcing the same limits, replaces this later (§12).
+/// extension must also agree with the content. The file stays on
+/// the device at [LocalAttachment.path] until upload.
 library;
 
 /// Content types FoodLink accepts.
@@ -61,9 +62,8 @@ extension AttachmentPurposeRules on AttachmentPurpose {
       ? const {AttachmentType.jpeg, AttachmentType.png}
       : const {AttachmentType.pdf, AttachmentType.jpeg, AttachmentType.png};
 
-  int get maxBytes => this == AttachmentPurpose.donationPhoto
-      ? 5 * 1024 * 1024
-      : 10 * 1024 * 1024;
+  int get maxBytes =>
+      this == AttachmentPurpose.donationPhoto ? 180000 : 10 * 1024 * 1024;
 
   int get maxCount => 5;
 
@@ -72,7 +72,7 @@ extension AttachmentPurposeRules on AttachmentPurpose {
       : 'PDF, JPEG or PNG';
 
   String get maxSizeText =>
-      this == AttachmentPurpose.donationPhoto ? '5 MB' : '10 MB';
+      this == AttachmentPurpose.donationPhoto ? '180 KB' : '10 MB';
 
   String get noun =>
       this == AttachmentPurpose.donationPhoto ? 'photo' : 'document';
@@ -151,7 +151,11 @@ LocalAttachment validateAttachment({
   }
   if (sizeBytes > purpose.maxBytes) {
     throw ArgumentError(
-      '$name is larger than ${purpose.maxSizeText}. Choose a smaller file.',
+      purpose == AttachmentPurpose.donationPhoto
+          ? '$name is too large after compression '
+                '(over ${purpose.maxSizeText}). Choose a smaller photo.'
+          : '$name is larger than ${purpose.maxSizeText}. '
+                'Choose a smaller file.',
     );
   }
   final type = sniffAttachmentType(header);

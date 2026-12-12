@@ -1,3 +1,5 @@
+> **Spark academic-demo scope (2026-12-12):** Firestore rules tests are current. Storage-rules tests cover the optional Blaze-gated `storage.rules` only — not deployed; demo images are base64 in Firestore `donationImages`. Admin is document-based; no custom claims are required for Firestore.
+
 # FoodLink security-rules tests (Firebase Emulator Suite)
 
 Emulator tests for the Phase 8 hardened `firestore.rules` and

@@ -65,26 +65,23 @@ class AccountFieldError extends ArgumentError {
 ///   profiles (login fails closed with a clear message instead of
 ///   guessing a role).
 ///
-/// Phase 4 (DEC-10) closes that gap: profiles persist in Firestore
-/// ([ProfileRepository]) and `users/{uid}.role` is the role source of
-/// truth. [FirebaseAuthRepository] resolves the profile from the
-/// document on sign-in; a missing or malformed document fails closed
-/// (sign out, no dashboard). Client-owned profile fields are written
-/// through [ProfileRepository] only; role, account status, NGO
-/// verification status and [UserModel.emailVerified] can never be
-/// written by client code — [checkUpdateAllowed] refuses them through
-/// [updateUser], and the only path that touches status/verification
-/// is [updateTrustedFields], reserved for the guarded admin and
-/// verification workflows ([DonorState.suspendUser] /
-/// `activateUser`, `reviewNgoVerification`, `submitVerification`).
-/// In the Firebase implementation that method updates the session
-/// record only: the durable write belongs to the Cloud Functions
-/// (`functions/`), which are not deployed until Blaze billing is
-/// approved (DEC-05) — so an admin decision made in the app is
-/// visible in this session and is re-read from the document at the
-/// next sign-in. [firestore.rules] denies the same writes
-/// server-side, so the repository guard is defence in depth, not
-/// the enforcement.
+/// Spark free-plan redesign (no Cloud Functions): profiles persist
+/// in Firestore ([ProfileRepository]) and `users/{uid}.role` is the
+/// role source of truth. Registration writes the account's own
+/// Donor/NGO document directly — `firestore.rules` allows exactly
+/// that create (and legacy role-less shell completion) and denies
+/// `Admin`, role changes and every other privileged write.
+/// [FirebaseAuthRepository] resolves the profile from the document
+/// on sign-in; a missing document whose shell establishes no role
+/// (for example an owner-provisioned Admin shell) stays
+/// provisioning-pending, and a malformed document fails closed.
+/// Account-status and NGO-verification changes are durable
+/// Firestore writes guarded by rules (active Admin only, never
+/// self; an NGO may move its own verification to pending), made
+/// through [persistAccountStatus] / [persistNgoVerification] after
+/// the guarded workflow updates the session record via
+/// [updateTrustedFields]. [UserModel.emailVerified] comes from the
+/// Firebase Auth user only and is never stored in Firestore.
 abstract class AuthRepository {
   /// Shown when a registration email is already taken. It does not say
   /// whose account it is or anything about it (FR-09).
@@ -158,22 +155,45 @@ abstract class AuthRepository {
   /// never here. Throws [StateError] when the ID is unknown.
   UserModel updateUser(UserModel user);
 
-  /// Applies a record change that touches server-owned fields
-  /// (account status or NGO verification status). Only the guarded
+  /// Applies a record change that touches account status or NGO
+  /// verification status to the session record. Only the guarded
   /// admin and verification workflow methods may call it
   /// ([DonorState.suspendUser] / `activateUser`,
   /// `reviewNgoVerification`, `submitVerification`) — never a
   /// profile-edit screen and never a user on their own record
   /// outside those workflows. [checkTrustedUpdateAllowed] still
   /// refuses ID, email, role and email-verification changes: a role
-  /// change has no client path at all (DEC-10).
-  ///
-  /// What it persists depends on the implementation: the test fake
-  /// stores the record; the Firebase implementation updates the
-  /// session record only — the durable write belongs to the Cloud
-  /// Functions, which are not deployed until Blaze billing is
-  /// approved (DEC-05). Throws [StateError] when the ID is unknown.
+  /// change has no client path at all. The workflow then makes the
+  /// change durable with [persistAccountStatus] or
+  /// [persistNgoVerification]. Throws [StateError] when the ID is
+  /// unknown.
   UserModel updateTrustedFields(UserModel user);
+
+  /// Makes an account-status change (already applied to the
+  /// session record by [updateTrustedFields]) durable. The
+  /// Firebase implementation writes Firestore and appends the
+  /// audit entry; `firestore.rules` allows it only for an active
+  /// Admin acting on another account. The test fake is already the
+  /// whole store, so the default implementation does nothing.
+  /// Implementations roll the session record back if the durable
+  /// write fails, so the app never shows a decision that did not
+  /// land.
+  Future<void> persistAccountStatus(
+    UserModel user, {
+    required String reason,
+  }) async {}
+
+  /// Makes an NGO verification change (already applied to the
+  /// session record by [updateTrustedFields]) durable.
+  /// [adminDecision] distinguishes an administrator's review
+  /// decision (audited) from the NGO's own submission, which may
+  /// only move its verification to pending. Same rollback contract
+  /// as [persistAccountStatus].
+  Future<void> persistNgoVerification(
+    UserModel user, {
+    required String reason,
+    required bool adminDecision,
+  }) async {}
 
   /// Looks up an account by ID, or null when unknown.
   UserModel? getUserById(String id);
@@ -289,10 +309,10 @@ abstract class AuthRepository {
   /// role, account status, NGO verification status and
   /// email-verification flag cannot change. Only profile fields may
   /// change through [updateUser]; everything else goes through the
-  /// dedicated methods ([updateTrustedFields] for the guarded admin
-  /// and verification workflows, trusted Functions for the durable
-  /// write). [emailVerified] is read from Firebase only (Phase 3:
-  /// `reload()`), never written by client code. Throws
+  /// dedicated methods ([updateTrustedFields] plus the durable
+  /// persist calls for the guarded admin and verification
+  /// workflows). [emailVerified] is read from the Firebase Auth
+  /// user only, never written by client code. Throws
   /// [ArgumentError] on a forbidden change.
   static void checkUpdateAllowed({
     required UserModel existing,
@@ -318,8 +338,8 @@ abstract class AuthRepository {
   /// and verification workflows may change account status and NGO
   /// verification status, but ID, email, role and the
   /// email-verification flag still cannot change through any client
-  /// path — a role change belongs to trusted provisioning only
-  /// (DEC-10). Throws [ArgumentError] on a forbidden change.
+  /// path — a role never changes in the app. Throws
+  /// [ArgumentError] on a forbidden change.
   static void checkTrustedUpdateAllowed({
     required UserModel existing,
     required UserModel updated,

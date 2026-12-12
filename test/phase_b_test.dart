@@ -167,13 +167,11 @@ void main() {
       );
     });
 
-    test('size limits: 5 MB per photo, 10 MB per document', () {
+    test('size limits: 180 KB per photo after compression, '
+        '10 MB per document', () {
       const mb = 1024 * 1024;
-      expect(attachment('a.jpg', sizeBytes: 5 * mb).sizeBytes, 5 * mb);
-      expect(
-        () => attachment('a.jpg', sizeBytes: 5 * mb + 1),
-        throwsArgumentError,
-      );
+      expect(attachment('a.jpg', sizeBytes: 180000).sizeBytes, 180000);
+      expect(() => attachment('a.jpg', sizeBytes: 180001), throwsArgumentError);
       expect(() => attachment('a.jpg', sizeBytes: 0), throwsArgumentError);
       final doc = attachment(
         'cert.pdf',

@@ -1,82 +1,94 @@
-# FoodLink — Admin Provisioning (Phase 4, DEC-06)
+# FoodLink — Admin Provisioning (Spark demo, DEC-06)
 
-Decision: **Option B — only the project owner provisions Admin
-accounts. No in-app Admin creation.**
+Decision: **only the project owner provisions Admin accounts. No
+in-app Admin creation, ever.** Under the 2026-12-12 Spark scope
+decision this is done by hand in the Firebase Console — no Cloud
+Functions, no Admin SDK script, no custom claims, no billing.
 
 ## Why
 
 Admin is the highest-privilege role: admins review NGO
-verifications, suspend accounts, and read the audit log. If any
-client path could create an Admin, the whole role system would be
-only as strong as the weakest client — which is why the decision
-register forbids it and the security rules deny every client write
-to `users/{uid}.role`.
+verifications, suspend accounts, moderate listings and read the
+audit log. If any client path could create an Admin, the whole role
+system would only be as strong as the weakest client. So
+`firestore.rules` allows client registration with role **Donor or
+NGO only** and makes `role` immutable; the only way an Admin
+document comes to exist is the owner writing it in the Console,
+which bypasses security rules. Authorisation is document-based: a
+signed-in user is an Admin exactly when their `users/{uid}`
+document says `role: 'Admin'` and `accountStatus: 'active'` — so
+suspending or demoting an Admin in the Console takes effect
+immediately, with no token/claims lag.
 
-## The trusted process
+## Procedure (exact)
 
-### 1. The owner provisions the first (and every) Admin
+Do this in the demo project **`foodlink-donor-app-2026`** (repeat in
+`foodlink-donor-app-dev-2026` only if a dev Admin is needed; UIDs
+differ per project).
 
-There are two trusted paths. Both write the same thing — the
-`users/{uid}` document with `role: Admin` and the mirrored custom
-claim `{role: "Admin"}` — and both are audited.
+1. **Create the Auth account first.** Either register in the app as
+   a Donor with the Admin's email/password, or Firebase Console →
+   Authentication → Users → Add user. Note the account's **User
+   UID** (Console → Authentication → Users).
+2. **Open the profile document.** Console → Firestore Database →
+   `users` collection → document with ID = that UID.
+   - If the account registered in the app, the document already
+     exists with role `Donor` (or `NGO`): edit it in place.
+   - If the Auth user was created in the Console, no document
+     exists yet: add a document with **Document ID = the UID**
+     (do not use auto-ID) and add every field below.
+3. **Set exactly these fields** (types matter — strings unless
+   noted):
 
-**A. The `provisionAdmin` Function (preferred, once deployed).**
-Needs Blaze billing (DEC-05) and the owner's explicit approval to
-deploy; see `functions/README.md`.
+   | Field | Type | Value |
+   |---|---|---|
+   | `displayName` | string | The Admin's name, e.g. `FoodLink Admin` |
+   | `phone` | string | Contact phone, or `''` if none |
+   | `email` | string | The Auth account's email, exactly as registered |
+   | `donorType` | string | `''` (empty — donor types are for Donors only) |
+   | `role` | string | `Admin` |
+   | `accountStatus` | string | `active` |
+   | `createdAt` | timestamp | When the account was created (keep the existing value if editing) |
+   | `updatedAt` | timestamp | Now |
 
-1. The owner sets the secret once (never commit it):
-   ```powershell
-   firebase functions:secrets:set OWNER_UID
-   # paste the owner's Firebase Auth UID
-   ```
-2. The owner calls the function (Firebase console → Functions →
-   `provisionAdmin` → Test, or a small Admin SDK script) with:
-   ```json
-   { "email": "new-admin@example.com", "displayName": "New Admin", "password": "…" }
-   ```
-   `password` (at least 8 characters) is required only when the
-   account does not exist yet. An existing account is promoted
-   in place.
-3. The function refuses every caller whose UID is not
-   `OWNER_UID`, refuses a missing `OWNER_UID` configuration, and
-   writes an audit entry (`adminAccountCreated` or
-   `adminAccountPromoted`).
+   No other fields. In particular there is no `emailVerified` or
+   `verificationStatus` field on `users` — email verification comes
+   from the Auth token, and Admins have no NGO profile.
+4. **Sign in** in the app with that account. The Admin dashboard
+   opens. If sign-in fails closed ("couldn't find your account
+   profile" / suspended), re-check: document ID is the UID, `role`
+   is exactly `Admin` (case-sensitive), `accountStatus` is exactly
+   `active`, `email` matches the Auth email, timestamps are
+   timestamp-typed (not strings).
 
-**B. Owner-run Admin SDK script (fallback, works today).**
-Until the Functions are deployed, the owner runs a one-off script
-with the Admin SDK (service-account credentials on the owner's
-machine only — never in the repo) that does the same three
-writes: `users/{uid}.role = "Admin"`, custom claim
-`{role: "Admin"}`, audit entry. The script is not in this repo:
-it needs the owner's credentials, so the owner writes (or asks
-for) it when the first Admin is needed.
+## Rules that keep this safe
 
-### 2. In-app Admin creation: removed (Phase 5, DEC-06)
+- **Never client-create an Admin.** Registration rules reject
+  `role: 'Admin'`; role is immutable for clients, so a Donor/NGO
+  cannot promote themselves, and an Admin cannot promote anyone
+  from the app either. Promotion/demotion is Console-only, by the
+  owner.
+- The in-app Admin `addUser` path does not create a usable account
+  by itself: the new account stays **pending** (cannot sign in)
+  until a valid `users/{uid}` document exists — via the user
+  registering themselves, or via this Console procedure for an
+  Admin.
+- An Admin can suspend/reactivate **other** accounts from the app
+  (`accountStatus` only, under rules, audited in append-only
+  `auditLogs`); an Admin cannot suspend themselves. To suspend or
+  demote an Admin, the owner edits the document in the Console
+  (`accountStatus: 'suspended'`, or change `role`).
+- Admin remains monitoring/moderation only for pickup requests:
+  never submits, approves or rejects a request, never marks
+  Collected/Delivered, never changes request ownership or workflow.
+- Whether NGO approval is any-Admin or a designated approver is
+  still undecided (DEC-06 remnant); interim behaviour is any
+  signed-in active Admin may review.
 
-There is no in-app Admin creation. `DonorState.createAdminAccount`
-was removed in Phase 5; the repository-level `addUser` path
-requires a signed-in active Admin (Phase 8 guard) and still
-writes a role-less profile document — the new account cannot
-sign in until the owner provisions the role through path A or B
-above. A session-cache role never grants Admin by itself: rules
-require the mirrored claim **and** the active Admin document.
+## Optional future path (Blaze, not deployed)
 
-### 3. NGO approval: still any Admin (open question)
-
-Whether NGO approval is any-Admin or a designated approver is
-**not decided** (DEC-06 open remnant). The current interim —
-any signed-in Admin may review — continues, in-app and in the
-`reviewNGOVerification` Function, until the owner decides.
-
-## Checklist for the owner (first Admin)
-
-1. Create your own Firebase Auth account (register as a Donor in
-   the app, or create the user in the console).
-2. Provision it as Admin through path A or B above.
-3. Sign in with it: the Admin dashboard opens; the role in
-   `users/{uid}` reads `Admin` and the custom claim is set.
-4. Sign in as that Admin and suspend a test account, then sign in
-   as the test account: it reports "This account is suspended."
-   (Before the Functions deploy, the suspension is session-only
-   in the app — the durable `setAccountStatus` Function is what
-   makes it stick across restarts.)
+`functions/` contains a `provisionAdmin` callable (owner-UID
+secret, claims mirroring) from the earlier production-oriented
+plan. It is **optional, not deployed, and not required** for the
+academic demo; deploying it would need a future explicit owner
+decision to enable Blaze. See `functions/README.md`.

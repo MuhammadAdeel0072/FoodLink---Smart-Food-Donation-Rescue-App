@@ -85,6 +85,7 @@ describe('guest reads: no existence oracle', () => {
     'notifications/n1', 'notifications/nope',
     'distributionRecords/req1', 'distributionRecords/nope',
     'auditLogs/a1', 'auditLogs/nope',
+    'donationImages/don1', 'donationImages/nope',
     'ngoVerifications/v1', 'ngoVerifications/nope',
     'unknownCollection/x1',
   ];
@@ -129,9 +130,55 @@ describe('guest reads: no existence oracle', () => {
   });
 });
 
-describe('trusted fields cannot be self-written', () => {
+describe('registration, shell completion and account status', () => {
   it('shell user cannot self-promote to Admin', async () => {
-    await assertFails(upd('shellUser', 'users/shellUser', { role: 'Admin' }));
+    await assertFails(
+      upd('shellUser', 'users/shellUser', {
+        role: 'Admin',
+        accountStatus: 'active',
+      }),
+    );
+  });
+  it('legacy shell completion as Donor succeeds, then role is immutable',
+    async () => {
+      await assertSucceeds(
+        upd('shellUser', 'users/shellUser', {
+          role: 'Donor',
+          accountStatus: 'active',
+          donorType: 'Household',
+        }),
+      );
+      await assertFails(
+        upd('shellUser', 'users/shellUser', { role: 'NGO' }),
+      );
+      await assertFails(
+        upd('shellUser', 'users/shellUser', {
+          accountStatus: 'suspended',
+        }),
+      );
+    });
+  it('shell completion as Admin or suspended is denied', async () => {
+    await assertFails(
+      upd('shellUser2', 'users/shellUser2', {
+        role: 'Admin',
+        accountStatus: 'active',
+        donorType: '',
+      }),
+    );
+    await assertFails(
+      upd('shellUser2', 'users/shellUser2', {
+        role: 'NGO',
+        accountStatus: 'suspended',
+        donorType: '',
+      }),
+    );
+    await assertSucceeds(
+      upd('shellUser2', 'users/shellUser2', {
+        role: 'NGO',
+        accountStatus: 'active',
+        donorType: '',
+      }),
+    );
   });
   it('donor cannot change own role', async () => {
     await assertFails(upd('donor1', 'users/donor1', { role: 'NGO' }));
@@ -143,7 +190,7 @@ describe('trusted fields cannot be self-written', () => {
       }),
     );
   });
-  it('NGO cannot set own emailVerified mirror', async () => {
+  it('NGO cannot add an emailVerified mirror key', async () => {
     await assertFails(
       upd('ngoNoEmail', 'users/ngoNoEmail', { emailVerified: true }),
     );
@@ -161,24 +208,78 @@ describe('trusted fields cannot be self-written', () => {
   it('admin cannot write user roles from the client', async () => {
     await assertFails(upd('admin1', 'users/donor1', { role: 'Admin' }));
   });
+  it('admin suspends and reactivates another account; self-suspend denied',
+    async () => {
+      await assertSucceeds(
+        upd('admin1', 'users/donor1', { accountStatus: 'suspended' }),
+      );
+      await assertSucceeds(
+        upd('admin1', 'users/donor1', { accountStatus: 'active' }),
+      );
+      await assertFails(
+        upd('admin1', 'users/admin1', { accountStatus: 'suspended' }),
+      );
+      // A role-less shell cannot be status-managed by an admin.
+      await assertFails(
+        upd('admin1', 'users/shellUser', { accountStatus: 'suspended' }),
+      );
+      // Non-admin cannot suspend anyone.
+      await assertFails(
+        upd('donor2', 'users/donor1', { accountStatus: 'suspended' }),
+      );
+    });
   const shell = (overrides = {}) => ({
     displayName: 'New User',
     phone: '',
     email: 'newUser@example.com',
     donorType: 'Household',
+    role: 'Donor',
+    accountStatus: 'active',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     ...overrides,
   });
-  it('new user can create a client-only shell', async () => {
-    await assertSucceeds(setDoc(ref('newUser', 'users/newUser'), shell()));
-  });
-  it('shell create with a trusted role key is denied', async () => {
-    await assertFails(
-      setDoc(ref('newUser', 'users/newUser'), shell({ role: 'Admin' })),
-    );
-  });
-  it('shell create with mismatched email is denied', async () => {
+  it('new user can register as Donor with the exact contract keys',
+    async () => {
+      await assertSucceeds(setDoc(ref('newUser', 'users/newUser'), shell()));
+    });
+  it('registration as Admin is denied (Console provisioning only)',
+    async () => {
+      await assertFails(
+        setDoc(
+          ref('newUser', 'users/newUser'),
+          shell({ role: 'Admin', donorType: '' }),
+        ),
+      );
+    });
+  it('registration suspended / with mirror keys / wrong donorType denied',
+    async () => {
+      await assertFails(
+        setDoc(
+          ref('newUser', 'users/newUser'),
+          shell({ accountStatus: 'suspended' }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          ref('newUser', 'users/newUser'),
+          shell({ emailVerified: true }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          ref('newUser', 'users/newUser'),
+          shell({ role: 'NGO' }), // donorType Household invalid for NGO
+        ),
+      );
+      await assertFails(
+        setDoc(
+          ref('newUser', 'users/newUser'),
+          shell({ donorType: '' }), // Donor needs a donorType
+        ),
+      );
+    });
+  it('registration with mismatched email is denied', async () => {
     await assertFails(
       setDoc(
         ref('newUser', 'users/newUser'),
@@ -186,19 +287,109 @@ describe('trusted fields cannot be self-written', () => {
       ),
     );
   });
-  it('NGO cannot self-verify its profile', async () => {
-    await assertFails(
+  const ngoProfileCreate = (overrides = {}) => ({
+    organizationName: 'Org',
+    contactPerson: '',
+    officialEmail: '',
+    phone: '',
+    address: '',
+    serviceArea: '',
+    description: '',
+    workingArea: '',
+    communitiesServed: '',
+    verificationStatus: 'notSubmitted',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  });
+  it('NGO registers, creates profile notSubmitted, submits to pending',
+    async () => {
+      await assertSucceeds(
+        setDoc(ref('unprovisioned', 'users/unprovisioned'), {
+          displayName: 'New NGO',
+          phone: '',
+          email: 'unprovisioned@example.com',
+          donorType: '',
+          role: 'NGO',
+          accountStatus: 'active',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        setDoc(
+          ref('unprovisioned', 'ngoProfiles/unprovisioned'),
+          ngoProfileCreate({ verificationStatus: 'verified' }),
+        ),
+      );
+      await assertSucceeds(
+        setDoc(
+          ref('unprovisioned', 'ngoProfiles/unprovisioned'),
+          ngoProfileCreate(),
+        ),
+      );
+      await assertSucceeds(
+        upd('unprovisioned', 'ngoProfiles/unprovisioned', {
+          verificationStatus: 'pending',
+        }),
+      );
+      // Once pending, the owner cannot move it again.
+      await assertFails(
+        upd('unprovisioned', 'ngoProfiles/unprovisioned', {
+          verificationStatus: 'pending',
+        }),
+      );
+    });
+  it('NGO cannot self-verify, self-reject or self-suspend its profile',
+    async () => {
+      for (const status of ['verified', 'rejected', 'suspended']) {
+        await assertFails(
+          upd('ngoUnverified', 'ngoProfiles/ngoUnverified', {
+            verificationStatus: status,
+          }),
+        );
+      }
+    });
+  it('rejected NGO can resubmit to pending', async () => {
+    await seedDoc('ngoProfiles/ngoUnverified', {
+      organizationName: 'Org',
+      contactPerson: '',
+      officialEmail: '',
+      phone: '',
+      address: '',
+      serviceArea: '',
+      description: '',
+      workingArea: '',
+      communitiesServed: '',
+      verificationStatus: 'rejected',
+      createdAt: hours(-24),
+      updatedAt: hours(-24),
+    });
+    await assertSucceeds(
       upd('ngoUnverified', 'ngoProfiles/ngoUnverified', {
-        verificationStatus: 'verified',
+        verificationStatus: 'pending',
       }),
     );
   });
-  it('profile create carrying verificationStatus is denied', async () => {
-    await assertFails(
-      setDoc(ref('unprovisioned', 'ngoProfiles/unprovisioned'), {
-        organizationName: 'Org',
+  it('admin decides verification but cannot edit org content', async () => {
+    await assertSucceeds(
+      upd('admin1', 'ngoProfiles/ngoUnverified', {
         verificationStatus: 'verified',
-        updatedAt: serverTimestamp(),
+      }),
+    );
+    await assertSucceeds(
+      upd('admin1', 'ngoProfiles/ngoUnverified', {
+        verificationStatus: 'suspended',
+      }),
+    );
+    await assertFails(
+      upd('admin1', 'ngoProfiles/ngoUnverified', {
+        organizationName: 'Hijack',
+      }),
+    );
+    await assertFails(
+      upd('admin1', 'ngoProfiles/ngoUnverified', {
+        verificationStatus: 'notSubmitted',
       }),
     );
   });
@@ -207,12 +398,9 @@ describe('trusted fields cannot be self-written', () => {
       upd('ngo1', 'ngoProfiles/ngo1', { organizationName: 'NGO Uno' }),
     );
   });
-  it('a trusted Donor cannot create an NGO profile shell', async () => {
+  it('a Donor cannot create an NGO profile', async () => {
     await assertFails(
-      setDoc(ref('donor1', 'ngoProfiles/donor1'), {
-        organizationName: 'Org',
-        updatedAt: serverTimestamp(),
-      }),
+      setDoc(ref('donor1', 'ngoProfiles/donor1'), ngoProfileCreate()),
     );
   });
 });
@@ -228,7 +416,7 @@ describe('donation create', () => {
       setDoc(
         ref('donor1', 'donations/donNew'),
         donationCreate('donNew', {
-          imageRefs: ['donations/donor1/donNew/images/a.jpg'],
+          imageRefs: ['donationImages/donNew/image1', 'donationImages/donNew/image2'],
         }),
       ),
     );
@@ -291,22 +479,12 @@ describe('donation create', () => {
       ),
     );
   });
-  it('foreign imageRef path is denied', async () => {
-    await assertFails(
-      setDoc(
-        ref('donor1', 'donations/donNew'),
-        donationCreate('donNew', {
-          imageRefs: ['donations/donor2/donNew/images/a.jpg'],
-        }),
-      ),
-    );
-  });
   it('imageRef for another donation is denied', async () => {
     await assertFails(
       setDoc(
         ref('donor1', 'donations/donNew'),
         donationCreate('donNew', {
-          imageRefs: ['donations/donor1/donOther/images/a.jpg'],
+          imageRefs: ['donationImages/donOther/image1'],
         }),
       ),
     );
@@ -316,30 +494,27 @@ describe('donation create', () => {
       setDoc(
         ref('donor1', 'donations/donNew'),
         donationCreate('donNew', {
-          imageRefs: [1, 2, 3, 4, 5, 6].map(
-            (n) => `donations/donor1/donNew/images/${n}.jpg`,
+          imageRefs: [1, 2, 3, 4, 5, 1].map(
+            (n) => `donationImages/donNew/image${n}`,
           ),
         }),
       ),
     );
   });
-  it('imageRef URL / wrong extension is denied', async () => {
-    await assertFails(
-      setDoc(
-        ref('donor1', 'donations/donNew'),
-        donationCreate('donNew', {
-          imageRefs: ['https://example.com/a.jpg'],
-        }),
-      ),
-    );
-    await assertFails(
-      setDoc(
-        ref('donor1', 'donations/donNew'),
-        donationCreate('donNew', {
-          imageRefs: ['donations/donor1/donNew/images/a.gif'],
-        }),
-      ),
-    );
+  it('imageRef URL / legacy storage path / bad slot is denied', async () => {
+    for (const bad of [
+      'https://example.com/a.jpg',
+      'donations/donor1/donNew/images/a.jpg',
+      'donationImages/donNew/image6',
+      'donationImages/donNew/image0',
+    ]) {
+      await assertFails(
+        setDoc(
+          ref('donor1', 'donations/donNew'),
+          donationCreate('donNew', { imageRefs: [bad] }),
+        ),
+      );
+    }
   });
   it('past safe-use deadline is denied', async () => {
     await assertFails(
@@ -368,22 +543,23 @@ describe('donation create', () => {
 });
 
 describe('donation read model', () => {
-  it('owner and admin (claim + active doc) can read', async () => {
+  it('owner and admin (active Admin document) can read', async () => {
     await assertSucceeds(getDoc(ref('donor1', 'donations/don1')));
     await assertSucceeds(getDoc(ref('admin1', 'donations/don1')));
   });
   it('another donor cannot read', async () => {
     await assertFails(getDoc(ref('donor2', 'donations/don1')));
   });
-  it('admin doc without claim cannot read a closed donation', async () => {
-    await seedDoc('donations/don1', donationDoc({ status: 'draft' }));
-    await assertFails(getDoc(ref('adminNoClaim', 'donations/don1')));
-  });
-  it('admin claim without trusted Admin doc cannot read', async () => {
+  it('admin document without any claim can read (doc-based admin)',
+    async () => {
+      await seedDoc('donations/don1', donationDoc({ status: 'draft' }));
+      await assertSucceeds(getDoc(ref('adminNoClaim', 'donations/don1')));
+    });
+  it('admin claim without an Admin document cannot read', async () => {
     await seedDoc('donations/don1', donationDoc({ status: 'draft' }));
     await assertFails(getDoc(ref('adminClaimOnly', 'donations/don1')));
   });
-  it('suspended admin cannot read despite claim', async () => {
+  it('suspended admin cannot read', async () => {
     await seedDoc('donations/don1', donationDoc({ status: 'draft' }));
     await assertFails(getDoc(ref('adminSuspended', 'donations/don1')));
   });
@@ -1066,8 +1242,9 @@ describe('Admin moderation limits', () => {
       }),
     );
   });
-  it('moderation requires claim + active Admin doc', async () => {
-    for (const actor of ['adminNoClaim', 'adminClaimOnly', 'adminSuspended']) {
+  it('moderation is document-based: claim-only/suspended denied, '
+      + 'claim-less Admin doc allowed', async () => {
+    for (const actor of ['adminClaimOnly', 'adminSuspended']) {
       await assertFails(
         upd(actor, 'donations/don1', {
           status: 'underReview',
@@ -1076,6 +1253,13 @@ describe('Admin moderation limits', () => {
         }),
       );
     }
+    await assertSucceeds(
+      upd('adminNoClaim', 'donations/don1', {
+        status: 'underReview',
+        statusBeforeReview: 'available',
+        moderationReason: 'Check',
+      }),
+    );
   });
   it('admin moderation cannot move counters', async () => {
     await assertFails(
@@ -1167,7 +1351,7 @@ describe('distribution records are create-only and must match', () => {
   });
 });
 
-describe('server-only collections', () => {
+describe('auditLogs append-only / ngoVerifications server-only', () => {
   beforeEach(async () =>
     reset(async (d) => {
       await setDoc(doc(d, 'auditLogs/a1'), { action: 'x', actorUid: 'admin1' });
@@ -1177,13 +1361,40 @@ describe('server-only collections', () => {
       });
     }),
   );
-  it('auditLogs: admin read only, no client writes', async () => {
-    await assertSucceeds(getDoc(ref('admin1', 'auditLogs/a1')));
-    await assertFails(getDoc(ref('donor1', 'auditLogs/a1')));
-    await assertFails(setDoc(ref('admin1', 'auditLogs/a2'), { action: 'y' }));
-    await assertFails(upd('admin1', 'auditLogs/a1', { action: 'y' }));
-    await assertFails(deleteDoc(ref('admin1', 'auditLogs/a1')));
-  });
+  it('auditLogs: admin appends and reads; never edits or deletes',
+    async () => {
+      await assertSucceeds(getDoc(ref('admin1', 'auditLogs/a1')));
+      await assertFails(getDoc(ref('donor1', 'auditLogs/a1')));
+      const entry = (over = {}) => ({
+        actorUid: 'admin1',
+        actorRole: 'Admin',
+        action: 'accountSuspended',
+        targetType: 'account',
+        targetId: 'donor1',
+        targetUid: 'donor1',
+        fromState: 'active',
+        toState: 'suspended',
+        reason: 'Policy',
+        createdAt: serverTimestamp(),
+        ...over,
+      });
+      await assertSucceeds(setDoc(ref('admin1', 'auditLogs/a2'), entry()));
+      // Forged actor, non-admin author, extra keys: denied.
+      await assertFails(
+        setDoc(ref('admin1', 'auditLogs/a3'), entry({ actorUid: 'donor1' })),
+      );
+      await assertFails(
+        setDoc(
+          ref('donor1', 'auditLogs/a4'),
+          entry({ actorUid: 'donor1', actorRole: 'Donor' }),
+        ),
+      );
+      await assertFails(
+        setDoc(ref('admin1', 'auditLogs/a5'), entry({ pickupCode: '123456' })),
+      );
+      await assertFails(upd('admin1', 'auditLogs/a1', { action: 'y' }));
+      await assertFails(deleteDoc(ref('admin1', 'auditLogs/a1')));
+    });
   it('ngoVerifications: own/admin read, no client writes', async () => {
     await assertSucceeds(getDoc(ref('ngo1', 'ngoVerifications/v1')));
     await assertSucceeds(getDoc(ref('admin1', 'ngoVerifications/v1')));
@@ -1246,6 +1457,124 @@ describe('delete is denied everywhere', () => {
       await assertFails(deleteDoc(ref(actor, path)));
     });
   }
+});
+
+describe('donationImages base64 slots', () => {
+  const imgDoc = (over = {}) => ({
+    donorUid: 'donor1',
+    count: 1,
+    data1: 'aGVsbG8=',
+    data2: '',
+    data3: '',
+    data4: '',
+    data5: '',
+    type1: 'image/jpeg',
+    type2: '',
+    type3: '',
+    type4: '',
+    type5: '',
+    updatedAt: serverTimestamp(),
+    ...over,
+  });
+  it('owner creates, reads, updates and deletes own images', async () => {
+    await assertSucceeds(setDoc(ref('donor1', 'donationImages/don1'), imgDoc()));
+    await assertSucceeds(getDoc(ref('donor1', 'donationImages/don1')));
+    await assertSucceeds(
+      setDoc(
+        ref('donor1', 'donationImages/don1'),
+        imgDoc({
+          count: 2,
+          data2: 'd29ybGQ=',
+          type2: 'image/png',
+        }),
+      ),
+    );
+    await assertSucceeds(deleteDoc(ref('donor1', 'donationImages/don1')));
+  });
+  it('verified NGO reads open donation images; admin reads; others denied',
+    async () => {
+      await seedDoc('donationImages/don1', imgDoc({ updatedAt: hours(-1) }));
+      await assertSucceeds(getDoc(ref('ngo1', 'donationImages/don1')));
+      await assertSucceeds(getDoc(ref('admin1', 'donationImages/don1')));
+      await assertFails(getDoc(ref('ngoUnverified', 'donationImages/don1')));
+      await assertFails(getDoc(ref('donor2', 'donationImages/don1')));
+      await assertFails(getDoc(ref('guest', 'donationImages/don1')));
+      await assertFails(getDoc(ref('ngoSuspended', 'donationImages/don1')));
+    });
+  it('closed donation images need an active lock for a verified NGO',
+    async () => {
+      await reset(async (d) => {
+        await setDoc(
+          doc(d, 'donations/don1'),
+          donationDoc({
+            status: 'reserved',
+            allocatedQuantity: 100,
+            reservedQuantity: 100,
+            remainingQuantity: 0,
+          }),
+        );
+        await setDoc(doc(d, 'donationImages/don1'), imgDoc({ updatedAt: hours(-1) }));
+      });
+      await assertFails(getDoc(ref('ngo1', 'donationImages/don1')));
+      await seedDoc('activePickupRequests/don1_ngo1', lockDoc());
+      await assertSucceeds(getDoc(ref('ngo1', 'donationImages/don1')));
+    });
+  it('only the donation owner can write; spoofing and orphans denied',
+    async () => {
+      await assertFails(setDoc(ref('donor2', 'donationImages/don1'), imgDoc()));
+      await assertFails(
+        setDoc(
+          ref('donor1', 'donationImages/don1'),
+          imgDoc({ donorUid: 'donor2' }),
+        ),
+      );
+      await assertFails(
+        setDoc(ref('donor1', 'donationImages/donNope'), imgDoc()),
+      );
+      await assertFails(setDoc(ref('ngo1', 'donationImages/don1'), imgDoc()));
+      await assertFails(setDoc(ref('admin1', 'donationImages/don1'), imgDoc()));
+    });
+  it('oversize, count mismatch, bad type and gaps are denied', async () => {
+    await assertFails(
+      setDoc(
+        ref('donor1', 'donationImages/don1'),
+        imgDoc({ data1: 'A'.repeat(240001) }),
+      ),
+    );
+    await assertSucceeds(
+      setDoc(
+        ref('donor1', 'donationImages/don1'),
+        imgDoc({ data1: 'A'.repeat(240000) }),
+      ),
+    );
+    await assertFails(
+      setDoc(ref('donor1', 'donationImages/don1'), imgDoc({ count: 2 })),
+    );
+    await assertFails(
+      setDoc(
+        ref('donor1', 'donationImages/don1'),
+        imgDoc({ type1: 'image/gif' }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        ref('donor1', 'donationImages/don1'),
+        imgDoc({
+          count: 1,
+          data1: '',
+          type1: '',
+          data2: 'aGVsbG8=',
+          type2: 'image/png',
+        }),
+      ),
+    );
+    await assertFails(
+      setDoc(
+        ref('donor1', 'donationImages/don1'),
+        imgDoc({ extra: 'x' }),
+      ),
+    );
+  });
 });
 
 describe('deviceTokens: own-token only (Phase 9)', () => {

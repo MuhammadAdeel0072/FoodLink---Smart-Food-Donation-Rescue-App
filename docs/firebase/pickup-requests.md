@@ -1,5 +1,14 @@
 # FoodLink — Pickup Requests (Phase 6)
 
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
 Phase 6 persists the pickup workflow in Firestore: an eligible NGO
 requests (part of) a donation, the donor approves, pickup is
 coordinated and collected, and the NGO records distribution.

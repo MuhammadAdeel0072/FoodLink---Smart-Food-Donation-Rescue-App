@@ -1,5 +1,14 @@
 # FoodLink — Security & Privacy Strategy
 
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
 SRS: §3.1 authorization principles, §8.3 architecture/security rules, §13 security,
 privacy and abuse prevention, NFR-02/03/04/09/10/14, BR-04/08/15/16/18,
 TC-02/03/06/09/17/18/21. Working checklist: `.claude/skills/firebase-security/SKILL.md`.

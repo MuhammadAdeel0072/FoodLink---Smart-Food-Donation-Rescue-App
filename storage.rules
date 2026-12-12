@@ -1,6 +1,13 @@
 // FoodLink — Firebase Storage security rules (Phase 7, DEC-19;
 // Phase 8 security audit; production-release claims fix).
 //
+// OPTIONAL / NOT DEPLOYED (2026-12-12 Spark scope decision):
+// FoodLink is an academic demo on the free Spark plan. Creating a
+// Storage bucket requires Blaze, so donation photos are base64 in
+// Firestore donationImages/{donationId} (docs/firebase/storage.md).
+// These rules are kept only for a possible future Blaze path; do
+// not deploy them for the demo.
+//
 // Deny by default: nothing grants access except the explicit rules
 // below, and the catch-all at the end denies every other path.
 //

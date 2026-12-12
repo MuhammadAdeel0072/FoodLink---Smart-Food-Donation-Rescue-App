@@ -138,11 +138,28 @@ void main() {
   });
 
   group('image store hardening', () {
-    test('image ids are unguessable 128-bit hex', () {
-      final a = newDonationImageId();
-      final b = newDonationImageId();
-      expect(a, matches(RegExp(r'^img-[0-9a-f]{32}$')));
-      expect(a, isNot(b));
+    test('slot references parse strictly; foreign refs refused', () {
+      // Spark base64 slots: refs name a position in one
+      // donation's image document, nothing else parses.
+      expect(parseDonationImageRef('donationImages/don-1/image3'), (
+        donationId: 'don-1',
+        slot: 3,
+      ));
+      for (final bad in [
+        'donationImages/don-1/image0',
+        'donationImages/don-1/image6',
+        'donationImages/don-1/images/x.jpg',
+        'donations/donor-a/don-1/images/img-1.jpg',
+        'https://example.com/photo.jpg',
+        'donationImages//image1',
+      ]) {
+        expect(parseDonationImageRef(bad), isNull, reason: bad);
+        expect(isDonationImageRef(bad, donationId: 'don-1'), isFalse);
+      }
+      expect(
+        isDonationImageRef('donationImages/don-2/image1', donationId: 'don-1'),
+        isFalse,
+      );
     });
 
     test('EXIF APP1 segment is stripped from JPEG bytes', () async {
@@ -205,7 +222,7 @@ void main() {
           actorUid: 'donor-a',
           donorUid: 'donor-a',
           donationId: 'don-1',
-          refs: ['donations/other/don-1/images/x.jpg', ref],
+          refs: ['donationImages/other-don/image1', ref],
         ),
         throwsStateError,
       );
@@ -239,8 +256,12 @@ void main() {
       expect(firestore, contains('(resource == null && isSignedIn())'));
     });
 
-    test('admin requires claim AND active trusted document', () {
-      expect(firestore, contains('hasAdminClaim() && hasActiveRole'));
+    test('admin is document-based only (Spark, no claims)', () {
+      expect(
+        firestore,
+        contains("function isAdmin() { return hasActiveRole('Admin'); }"),
+      );
+      expect(firestore.contains('hasAdminClaim'), isFalse);
       expect(storage, contains("hasActiveRole('Admin')"));
     });
 
@@ -273,21 +294,14 @@ void main() {
       // already spend that budget, so NGO authorisation must come
       // from the mirrored claims triple alone.
       expect(storage, contains('hasVerifiedNgoClaim()'));
+      expect(storage, contains("request.auth.token.get('role', '') == 'NGO'"));
       expect(
         storage,
-        contains("request.auth.token.get('role', '') == 'NGO'"),
+        contains("request.auth.token.get('accountStatus', '') == 'active'"),
       );
       expect(
         storage,
-        contains(
-          "request.auth.token.get('accountStatus', '') == 'active'",
-        ),
-      );
-      expect(
-        storage,
-        contains(
-          "request.auth.token.get('verificationStatus', '')",
-        ),
+        contains("request.auth.token.get('verificationStatus', '')"),
       );
       expect(storage, isNot(contains('documents/ngoProfiles')));
     });
@@ -298,7 +312,10 @@ void main() {
           .replaceAll('\r\n', '\n');
       expect(config, contains('"rules": "firestore.rules"'));
       expect(config, contains('"indexes": "firestore.indexes.json"'));
-      expect(config, contains('"rules": "storage.rules"'));
+      // Spark-only demo: no Storage/Functions deploy sections, so a
+      // bare deploy can never attempt a Blaze-gated service.
+      expect(config, isNot(contains('"rules": "storage.rules"')));
+      expect(config, isNot(contains('"functions"')));
       expect(config, isNot(contains('"hosting"')));
       final indexes = File('firestore.indexes.json')
           .readAsStringSync()
@@ -309,16 +326,13 @@ void main() {
       expect(indexes, contains('"fieldOverrides": []'));
     });
 
-    test('.firebaserc defaults to dev, never prod', () {
+    test('.firebaserc defaults to dev, never demo', () {
       final rc = File('.firebaserc')
           .readAsStringSync()
           .replaceAll('\r\n', '\n');
-      expect(
-        rc,
-        contains('"default": "foodlink-donor-app-dev-2026"'),
-      );
+      expect(rc, contains('"default": "foodlink-donor-app-dev-2026"'));
       expect(rc, contains('"dev": "foodlink-donor-app-dev-2026"'));
-      expect(rc, contains('"prod": "foodlink-donor-app-2026"'));
+      expect(rc, contains('"demo": "foodlink-donor-app-2026"'));
     });
   });
 

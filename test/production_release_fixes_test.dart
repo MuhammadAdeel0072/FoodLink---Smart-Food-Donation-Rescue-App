@@ -1,13 +1,8 @@
-import 'dart:async';
-
-import 'package:fake_cloud_firestore/fake_cloud_firestore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/models/donation_model.dart';
 import 'package:foodlink/models/user_model.dart';
 import 'package:foodlink/repositories/donation_repository.dart';
-import 'package:foodlink/repositories/firestore_device_token_store.dart';
 import 'package:foodlink/repositories/local_auth_repository.dart';
-import 'package:foodlink/repositories/push_notification_service.dart';
 import 'package:foodlink/state/donor_state.dart';
 
 /// Production-release regression tests (chunk A):
@@ -19,8 +14,8 @@ import 'package:foodlink/state/donor_state.dart';
 ///    discarding even their own donations. The client must scope
 ///    the query to what the role may read, and roles that may read
 ///    nothing get a graceful empty state, not an error.
-/// 2. Device-token platform casing: rules allow lowercase only
-///    ('ios', 'macos'); `TargetPlatform.name` yields 'iOS'/'macOS'.
+/// (The former device-token platform-casing group went with the
+/// Spark revision: no FCM, notifications are in-app only.)
 
 /// A [DonationStore] that records which queries ran and can be
 /// told to fail them, standing in for the live rules denial.
@@ -259,98 +254,4 @@ void main() {
       );
     });
   });
-
-  group('device-token platform casing', () {
-    test('push service normalises TargetPlatform names to the '
-        'lowercase rule enum', () {
-      for (final (input, expected) in [
-        ('iOS', 'ios'),
-        ('macOS', 'macos'),
-        ('android', 'android'),
-        ('windows', 'windows'),
-        ('linux', 'linux'),
-      ]) {
-        final service = PushNotificationService(
-          client: _FakePushClient(),
-          tokenStore: _CapturingTokenStore(),
-          platform: input,
-        );
-        expect(service.platform, expected, reason: input);
-      }
-    });
-
-    test('sign-in stores the token with a lowercase platform', () async {
-      final store = _CapturingTokenStore();
-      final service = PushNotificationService(
-        client: _FakePushClient(),
-        tokenStore: store,
-        platform: 'iOS',
-      );
-      await service.onSignedIn(uid: 'donor-1', role: 'Donor');
-      expect(store.savedPlatforms, ['ios']);
-    });
-
-    test('Firestore token store lowercases at the write boundary', () async {
-      final firestore = FakeFirebaseFirestore();
-      final store = FirestoreDeviceTokenStore(firestore: firestore);
-      await store.saveToken(
-        actorUid: 'donor-1',
-        uid: 'donor-1',
-        token: 'token-1',
-        platform: 'macOS',
-      );
-      final docs = await firestore.collection('deviceTokens').get();
-      expect(docs.docs.single.data()['platform'], 'macos');
-    });
-  });
-}
-
-class _FakePushClient implements PushMessagingClient {
-  @override
-  Future<PushPermissionStatus> requestPermission() async =>
-      PushPermissionStatus.authorized;
-
-  @override
-  Future<String?> getToken() async => 'token-1';
-
-  @override
-  Stream<String> get onTokenRefresh => const Stream<String>.empty();
-
-  @override
-  Stream<PushMessage> get onForegroundMessage =>
-      const Stream<PushMessage>.empty();
-
-  @override
-  Stream<PushMessage> get onMessageOpenedApp =>
-      const Stream<PushMessage>.empty();
-
-  @override
-  Future<PushMessage?> getInitialMessage() async => null;
-}
-
-class _CapturingTokenStore implements DeviceTokenStore {
-  final List<String> savedPlatforms = [];
-
-  @override
-  Future<void> saveToken({
-    required String actorUid,
-    required String uid,
-    required String token,
-    required String platform,
-  }) async {
-    savedPlatforms.add(platform);
-  }
-
-  @override
-  Future<void> removeToken({
-    required String actorUid,
-    required String uid,
-    required String token,
-  }) async {}
-
-  @override
-  Future<List<String>> tokensForOwnUser({
-    required String actorUid,
-    required String uid,
-  }) async => const [];
 }

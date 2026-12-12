@@ -53,7 +53,7 @@ void main() {
         packagingCondition: 'Sealed',
       ),
       declarationAccepted: true,
-      imageRefs: ['donations/$donorId/$id/images/img-1.jpg'],
+      imageRefs: ['donationImages/$id/image1'],
     );
   }
 
@@ -65,8 +65,8 @@ void main() {
   group('FirestoreDonationRepository', () {
     test('create persists the SRS fields with server timestamps', () async {
       await repo.createDonation(donation(), actorUid: 'donor-a');
-      final data =
-          (await firestore.collection('donations').doc('don-x').get()).data()!;
+      final data = (await firestore.collection('donations').doc('don-x').get())
+          .data()!;
       expect(data['donorUid'], 'donor-a');
       expect(data['foodName'], 'Cooked Rice');
       expect(data['description'], 'Still warm');
@@ -75,7 +75,7 @@ void main() {
       expect(data['unit'], 'portions');
       expect(data['generalArea'], 'G-9, Islamabad');
       expect(data['status'], 'available');
-      expect(data['imageRefs'], ['donations/donor-a/don-x/images/img-1.jpg']);
+      expect(data['imageRefs'], ['donationImages/don-x/image1']);
       expect(data['createdAt'], isA<Timestamp>());
       expect(data['updatedAt'], isA<Timestamp>());
       // No exact address or donor contact is ever persisted on the
@@ -114,7 +114,7 @@ void main() {
       expect(read.quantity, 8);
       expect(read.donorId, 'donor-a');
       expect(read.pickupArea, 'G-9, Islamabad');
-      expect(read.imageRefs, ['donations/donor-a/don-x/images/img-1.jpg']);
+      expect(read.imageRefs, ['donationImages/don-x/image1']);
     });
 
     test("edit another donor's donation is refused", () async {
@@ -289,8 +289,7 @@ void main() {
       );
     });
 
-    test('loadDonations merges persisted donations for NGO browse',
-        () async {
+    test('loadDonations merges persisted donations for NGO browse', () async {
       await repo.createDonation(donation(), actorUid: 'donor-a');
       final s = stateWithStore();
       loginAsSampleNgo(s);
@@ -309,22 +308,19 @@ void main() {
   });
 
   group('DEC-06: no in-app Admin creation surface', () {
-    testWidgets('admin dashboard and More show no Create Admin entry',
-        (tester) async {
+    testWidgets('admin dashboard and More show no Create Admin entry', (
+      tester,
+    ) async {
       tester.view.physicalSize = const Size(800, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final s = testState();
       loginAsSampleAdmin(s);
-      await tester.pumpWidget(
-        MaterialApp(home: AdminDashboard(state: s)),
-      );
+      await tester.pumpWidget(MaterialApp(home: AdminDashboard(state: s)));
       await tester.pumpAndSettle();
       expect(find.text('Create Admin Account'), findsNothing);
-      await tester.pumpWidget(
-        MaterialApp(home: AdminMoreScreen(state: s)),
-      );
+      await tester.pumpWidget(MaterialApp(home: AdminMoreScreen(state: s)));
       await tester.pumpAndSettle();
       expect(find.text('Create Admin Account'), findsNothing);
     });

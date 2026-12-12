@@ -1,10 +1,19 @@
 # FoodLink — Firebase Implementation Plan
 
+> **Superseded in part (2026-12-12 Spark scope decision).**
+> FoodLink is a university semester project / academic demo on the
+> free Spark plan: no Blaze, no Cloud Functions deployment, no
+> Storage bucket, no custom claims. Where this document describes
+> Blaze/Functions/claims/Storage as required or pending deployment,
+> it is historical. Current design and status:
+> `final-report.md` (READY FOR ACADEMIC DEMO SETUP).
+
+
 Status: **final (Phase 10, 2026-12-11) — Phases 0–9 implemented
 in code, rules and Functions source and pushed to `main`
 (HEAD `1252978b`); Phase 10 acceptance verification complete in
 the build VM. Nothing is deployed.** Final status per
-`final-report.md`: **BLOCKED BY OWNER APPROVAL OR BILLING** —
+`final-report.md` (historical label, superseded — see banner above): **BLOCKED BY OWNER APPROVAL OR BILLING** —
 Firestore/Storage rules undeployed, Cloud Functions undeployed
 (Blaze + DEC-09 pending explicit owner approval), trusted role
 provisioning therefore not operational (registered users cannot

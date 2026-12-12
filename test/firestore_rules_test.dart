@@ -2,8 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// Static invariants over `firestore.rules` (Phases 4–6, DEC-10,
-/// DEC-12).
+/// Static invariants over `firestore.rules` (Spark free-plan
+/// redesign: document-based authorisation, no claims/Functions).
 ///
 /// These do NOT prove the rules engine enforces anything — that
 /// needs the Firebase Emulator Suite with
@@ -41,45 +41,89 @@ void main() {
     expect(rules.contains('allow read: if true'), isFalse);
   });
 
-  test('no client write may touch a trusted field', () {
-    // Every client-writable key list is a hasOnly([...]) list on a
-    // create rule, or an affectedKeys().hasOnly([...]) list on an
-    // update rule. No such list may name a trusted field.
-    const trusted = [
-      'role',
-      'accountStatus',
-      'emailVerified',
-      'verificationStatus',
-    ];
+  test('trusted fields are writable only in their guarded branches',
+      () {
+    // Spark model: role/accountStatus/verificationStatus appear in
+    // allowlists, but only inside value-guarded branches (owner
+    // Donor/NGO registration or one-time shell completion, admin
+    // suspend, owner submit-to-pending, admin verification). The
+    // emulator suite proves enforcement; here we pin the guards.
+    expect(rules.contains('hasAdminClaim'), isFalse);
+    expect(
+      rules.contains("request.auth.token.get('role'"),
+      isFalse,
+    );
+    // No emailVerified mirror key is ever writable.
     final lists = RegExp(
       r'hasOnly\(\[(.*?)\]',
       dotAll: true,
     ).allMatches(rules).map((m) => m.group(1)!);
     expect(lists, isNotEmpty);
     for (final list in lists) {
-      for (final field in trusted) {
-        expect(
-          list.contains("'$field'"),
-          isFalse,
-          reason:
-              'Trusted field $field must never be client-writable: '
-              'found in [$list]',
-        );
-      }
+      expect(list.contains("'emailVerified'"), isFalse);
     }
+    // Role creation/completion is Donor/NGO only, never Admin.
+    expect(rules, contains('function validRoleDonorType()'));
+    expect(
+      rules,
+      contains("request.resource.data.get('role', '') == 'Donor'"),
+    );
+    expect(
+      rules,
+      contains("request.resource.data.get('role', '') == 'NGO'"),
+    );
+    // 'Admin' as a written role value never appears in a branch.
+    expect(rules.contains("get('role', '') == 'Admin'"), isFalse);
+    // Shell completion only while both keys are absent.
+    expect(rules, contains("!('role' in resource.data)"));
+    expect(rules, contains("!('accountStatus' in resource.data)"));
+    // Admin cannot suspend self; verification submit is pending-only.
+    expect(rules, contains('request.auth.uid != uid'));
+    expect(
+      rules,
+      contains("oldVerificationStatus() in ['notSubmitted', 'rejected']"),
+    );
   });
 
-  test('deletes are denied and server-only collections are closed '
-      'to clients', () {
+  test('deletes are denied; auditLogs is admin append-only and '
+      'ngoVerifications stays server-only', () {
     expect(rules, contains('allow delete: if false;'));
     expect(rules, contains('match /ngoVerifications/{id}'));
     expect(rules, contains('match /auditLogs/{id}'));
     expect(rules, contains('allow create, update, delete: if false;'));
+    final audit = rules.substring(
+      rules.indexOf('match /auditLogs/{id}'),
+      rules.indexOf('// ---- Phase 5/6 shared helpers'),
+    );
+    expect(audit, contains('allow create: if isAdmin()'));
+    expect(audit, contains('allow update, delete: if false;'));
+    expect(
+      audit,
+      contains(
+        "request.resource.data.get('actorUid', '')\n"
+        '             == request.auth.uid',
+      ),
+    );
   });
 
-  test('admin checks read the mirrored custom claim, never a '
-      'client-supplied role', () {
-    expect(rules, contains("request.auth.token.get('role', '') == 'Admin'"));
+  test('admin is document-based only, never a custom claim', () {
+    expect(
+      rules,
+      contains("function isAdmin() { return hasActiveRole('Admin'); }"),
+    );
+    expect(rules.contains('hasAdminClaim'), isFalse);
+    expect(rules.contains("token.get('role'"), isFalse);
+  });
+
+  test('donationImages fixed-slot base64 shape is pinned', () {
+    expect(rules, contains('match /donationImages/{donationId}'));
+    expect(rules, contains('boundedString(data, 0, 240000)'));
+    expect(rules, contains("'data1', 'data2', 'data3', 'data4',"));
+    expect(rules, contains("'type1', 'type2', 'type3', 'type4', 'type5',"));
+    // Slot refs on donations: donationImages/{id}/imageN.
+    expect(rules, contains("'^donationImages/' + donationId"));
+    expect(rules, contains(r"'/image[1-5]$'"));
+    expect(rules.contains('/images/'), isFalse);
   });
 
   test('profile reads are owner-or-admin only', () {
@@ -317,12 +361,13 @@ void main() {
           : requests.substring(start, end);
     }
 
-    // Dispute close: claim-gated branch discriminator, trusted
-    // isAdmin() recheck, disputed old status only.
+    // Dispute close: admin-actor branch discriminator (actor is
+    // document-based isAdmin() in the dispatcher), isAdmin()
+    // recheck, disputed old status only.
     final disputeClose = branchFn('reqDisputeClose');
     expect(
       disputeClose,
-      contains("let branch = oldStatus() == 'disputed' && hasAdminClaim();"),
+      contains("let branch = oldStatus() == 'disputed' && actor == 'admin';"),
     );
     expect(disputeClose, contains('isAdmin()'));
     expect(disputeClose, contains("newStatus() == 'cancelled'"));
@@ -333,7 +378,7 @@ void main() {
     );
     expect(requests, contains("oldStatus() == 'disputed'"));
     expect(requests, contains("oldStatus() == 'pending'"));
-    expect('isAdmin()'.allMatches(requests).length, 5);
+    expect('isAdmin()'.allMatches(requests).length, 6);
     // No admin approval/rejection/collection/delivery branch:
     // those branch functions never consult isAdmin at all.
     for (final name in [
@@ -348,7 +393,7 @@ void main() {
         reason: '$name must not grant Admin a workflow transition',
       );
       expect(
-        branchFn(name).contains('hasAdminClaim()'),
+        branchFn(name).contains("actor == 'admin'"),
         isFalse,
         reason: '$name must not grant Admin a workflow transition',
       );
@@ -371,7 +416,12 @@ void main() {
   test('phase 6 reconciliation: client and rules shapes agree', () {
     // Null-or-zero request-create quantities (model null semantics).
     expect(rules, contains('nullOrZero('));
-    expect(rules, contains('nullOrNonNegNumber('));
+    // Counter arithmetic is validated by countersValid; the unused
+    // nullOrNonNegNumber helper was removed because the production
+    // rules compiler rejects too many database-scope functions
+    // (emulator compiled it — production did not).
+    expect(rules, contains('function countersValid(d)'));
+    expect(rules.contains('nullOrNonNegNumber('), isFalse);
     // Client-recorded instants, server-stamped creation fields.
     expect(rules, contains('function clientTimestamp(v)'));
     expect(rules, contains("duration.value(5, 'm')"));
@@ -430,5 +480,52 @@ void main() {
     // Legacy donation counters may land in the creation batch:
     // the NGO workflow branch recognises the same-batch lock.
     expect(rules, contains('hasDonationLockAfter(id)'));
+  });
+
+  test('production compiler: helpers live in their match blocks', () {
+    // The production rules compiler rejects the ruleset when too
+    // many functions are declared at database scope ("Ruleset is
+    // too complex to compile"), even though the emulator accepts
+    // it. Single-match helpers must stay inside their match block
+    // (6-space indent); only shared helpers remain at database
+    // scope (4-space indent), capped at the count production
+    // accepted on the dev project (30).
+    final databaseScope = RegExp(
+      r'^    function \w+\(',
+      multiLine: true,
+    ).allMatches(rules).length;
+    expect(databaseScope, lessThanOrEqualTo(30));
+    for (final helper in [
+      'validNgoProfileFields',
+      'isDonationOwner',
+      'isOpenDonation',
+      'hasDonationLock',
+      'donationTransitionLegal',
+      'validImageRef',
+      'validImageRefs',
+      'validDonationContent',
+      'donationStatusPlausible',
+      'namedWorkflowDeltaMatches',
+      'validProposal',
+      'validNoShowReport',
+      'validCollectionRejection',
+      'validHandover',
+      'lockReleasedAfter',
+      'markerInactiveAfter',
+      'markerActiveAfter',
+      'allocationAfterStatus',
+      'validPickupInstant',
+    ]) {
+      expect(
+        rules,
+        contains('\n      function $helper('),
+        reason: '$helper must be declared inside its match block',
+      );
+      expect(
+        rules.contains('\n    function $helper('),
+        isFalse,
+        reason: '$helper must not return to database scope',
+      );
+    }
   });
 }

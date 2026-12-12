@@ -85,10 +85,20 @@ class FirestoreDonationRepository implements DonationStore {
     if (d.imageRefs.length > 5) {
       throw ArgumentError('At most 5 photos per donation (DEC-19).');
     }
+    // Slot references only (Spark base64 images): each ref must
+    // name a slot of THIS donation and no slot may repeat — the
+    // same coherence firestore.rules' validImageRefs requires.
+    // (Contiguity from image1 is the image sync's job; an edit
+    // transiently persists the kept refs before compaction.)
     final refPattern = RegExp(
-      '^donations/${RegExp.escape(d.donorId)}/${RegExp.escape(d.id)}'
-      r'/images/[^/]+\.(jpg|png)$',
+      '^donationImages/${RegExp.escape(d.id)}/image[1-5]\$',
     );
+    if (d.imageRefs.toSet().length != d.imageRefs.length) {
+      throw ArgumentError(
+        'A photo reference does not belong to '
+        'this donation.',
+      );
+    }
     for (final ref in d.imageRefs) {
       if (!refPattern.hasMatch(ref)) {
         throw ArgumentError(

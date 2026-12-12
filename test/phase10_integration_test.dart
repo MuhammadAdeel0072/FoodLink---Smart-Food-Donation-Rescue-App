@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:foodlink/models/food_info.dart';
 import 'package:foodlink/models/local_attachment.dart';
 import 'package:foodlink/models/pickup_request_model.dart';
-import 'package:foodlink/repositories/donation_image_store.dart';
+import 'package:foodlink/repositories/firestore_donation_image_store.dart';
 import 'package:foodlink/repositories/firestore_donation_repository.dart';
 import 'package:foodlink/repositories/firestore_pickup_request_repository.dart';
 import 'package:foodlink/state/donor_state.dart';
@@ -23,7 +23,7 @@ import 'support/test_auth.dart';
 /// no live Firebase project is touched.
 void main() {
   late FakeFirebaseFirestore firestore;
-  late InMemoryDonationImageStore images;
+  late FirestoreDonationImageStore images;
   final jpegBytes = Uint8List.fromList(<int>[...jpegHeader, 1, 2, 3]);
 
   DonorState device() => DonorState(
@@ -48,7 +48,7 @@ void main() {
 
   setUp(() {
     firestore = FakeFirebaseFirestore();
-    images = InMemoryDonationImageStore();
+    images = FirestoreDonationImageStore(firestore: firestore);
   });
 
   test(
@@ -82,8 +82,8 @@ void main() {
       final refsBefore = List<String>.of(
         donor.donationRepository.getById(donation.id)!.imageRefs,
       );
-      expect(refsBefore, hasLength(1));
-      expect(images.objects.keys, containsAll(refsBefore));
+      expect(refsBefore, ['donationImages/${donation.id}/image1']);
+      expect(await images.downloadBytes(refsBefore.single), jpegBytes);
 
       await donor.auth.logout();
       expect(donor.auth.currentUser, isNull);
@@ -98,7 +98,12 @@ void main() {
       expect(restored, hasLength(1));
       expect(restored.single.foodName, 'Phase 10 Rice');
       expect(restored.single.imageRefs, refsBefore);
-      expect(images.objects.keys, containsAll(restored.single.imageRefs));
+      // The photo bytes themselves survive in the Firestore
+      // donationImages document, readable after the restart.
+      expect(
+        await images.downloadBytes(restored.single.imageRefs.single),
+        jpegBytes,
+      );
     },
   );
 

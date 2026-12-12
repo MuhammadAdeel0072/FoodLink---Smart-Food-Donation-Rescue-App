@@ -15,11 +15,15 @@ const pngHeader = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 PickedFileData picked(
   String name, {
   List<int> header = jpegHeader,
-  int sizeBytes = 200 * 1024,
+  int? sizeBytes,
 }) => PickedFileData(
   path: '/device/files/$name',
   name: name,
-  sizeBytes: sizeBytes,
+  // Photos stay under the 180 KB compressed cap; documents keep
+  // the 200 KB fixture size other tests assert on.
+  sizeBytes:
+      sizeBytes ??
+      (name.toLowerCase().endsWith('.pdf') ? 200 * 1024 : 120 * 1024),
   header: header,
 );
 
@@ -28,12 +32,14 @@ LocalAttachment attachment(
   String name, {
   AttachmentPurpose purpose = AttachmentPurpose.donationPhoto,
   List<int>? header,
-  int sizeBytes = 200 * 1024,
+  int? sizeBytes,
 }) => validateAttachment(
   purpose: purpose,
   path: '/device/files/$name',
   fileName: name,
-  sizeBytes: sizeBytes,
+  sizeBytes:
+      sizeBytes ??
+      (purpose == AttachmentPurpose.donationPhoto ? 120 * 1024 : 200 * 1024),
   header:
       header ??
       (name.toLowerCase().endsWith('.pdf')

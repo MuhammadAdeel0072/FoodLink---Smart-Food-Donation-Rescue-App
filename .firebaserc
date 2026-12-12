@@ -2,6 +2,6 @@
   "projects": {
     "default": "foodlink-donor-app-dev-2026",
     "dev": "foodlink-donor-app-dev-2026",
-    "prod": "foodlink-donor-app-2026"
+    "demo": "foodlink-donor-app-2026"
   }
 }

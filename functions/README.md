@@ -1,4 +1,23 @@
-# FoodLink Cloud Functions (Phases 4 + 6 + 9)
+# FoodLink Cloud Functions — OPTIONAL Blaze path (not deployed)
+
+> **Not required for the academic demo.** Owner scope decision
+> 2026-12-12: FoodLink is a university semester project on the free
+> Spark plan — no Blaze billing and no Cloud Functions deployment.
+> Registration, Admin provisioning, NGO verification/suspension,
+> expiry, photos and notifications are implemented client-side
+> under Firestore rules (see `docs/firebase/final-report.md`).
+> This directory is kept as a documented future option only.
+>
+> What deploying it would add, if the owner ever explicitly
+> approves Blaze: server-written trusted fields and custom-claims
+> mirroring, callable pickup workflow with full counter derivation,
+> scheduled expiry (`expireDonations`), FCM push sending
+> (`sendPushForNotification`), Auth-user disable on suspension,
+> server-written audit entries, and Admin provisioning via
+> `provisionAdmin`. None of that is needed for, or part of, the
+> Spark demo. Do not deploy from this repo without that decision.
+
+# FoodLink Cloud Functions (Phases 4 + 6 + 9) — original design
 
 Trusted server logic for FoodLink: the **only** writers of the
 trusted fields (`users/{uid}.role`, `accountStatus`,
@@ -292,10 +311,13 @@ the callables above enforce nothing in production.
   counters/status on `donations`, `pickupEvents`, `auditLogs`,
   `notifications` or `distributionRecords` directly.
 
-## Status: source only — NOT deployed
+## Status: source only — NOT deployed, NOT required (Spark demo)
 
-Deploying needs **Blaze billing** (DEC-05) and the owner's
-explicit approval. Do not deploy from this machine without it.
+Deploying would need **Blaze billing** and a future explicit owner
+decision reversing the 2026-12-12 Spark scope. The sections below
+are the historical deployment procedure for that optional path;
+they are not demo setup steps. Demo setup is
+`docs/firebase/final-report.md` §4.
 
 ## Before deploying (owner)
 
@@ -312,7 +334,7 @@ explicit approval. Do not deploy from this machine without it.
    fails `unavailable`/`not-found`. TypeScript is the scaffold
    language; the rules in `src/validation.ts` do not change with
    runtime/region.
-2. **Environments** (DEC-05): production project
+2. **Environments** (DEC-05): academic demo project
    `foodlink-donor-app-2026`, development project
    `foodlink-donor-app-dev-2026`. Deploy to dev first
    (`firebase deploy --only functions --project

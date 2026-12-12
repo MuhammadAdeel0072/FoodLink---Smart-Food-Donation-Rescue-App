@@ -131,7 +131,21 @@ Future<AttachmentPickResult> pickAttachments({
 
 /// The real pickers: `image_picker` for photos, `file_picker` for
 /// documents.
+///
+/// Donation photos are compressed by the picker itself (Spark
+/// plan: photos are base64 in Firestore, capped at 180 KB each —
+/// see donation_image_store.dart): resized to at most
+/// [photoMaxDimension]×[photoMaxDimension] and re-encoded at
+/// [photoQuality]. A photo still over the cap after compression
+/// is refused by validation with a clear message, never
+/// truncated. Verification documents are not compressed.
 class DeviceAttachmentPicker implements AttachmentPicker {
+  /// Longest edge of a picked donation photo, in pixels.
+  static const double photoMaxDimension = 1280;
+
+  /// JPEG quality for picked donation photos (0–100).
+  static const int photoQuality = 70;
+
   DeviceAttachmentPicker({ImagePicker? imagePicker})
     : _images = imagePicker ?? ImagePicker();
 
@@ -144,13 +158,28 @@ class DeviceAttachmentPicker implements AttachmentPicker {
   }) async {
     final List<XFile> files;
     if (camera) {
-      final shot = await _images.pickImage(source: ImageSource.camera);
+      final shot = await _images.pickImage(
+        source: ImageSource.camera,
+        maxWidth: photoMaxDimension,
+        maxHeight: photoMaxDimension,
+        imageQuality: photoQuality,
+      );
       files = shot == null ? const [] : [shot];
     } else if (limit == 1) {
-      final one = await _images.pickImage(source: ImageSource.gallery);
+      final one = await _images.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: photoMaxDimension,
+        maxHeight: photoMaxDimension,
+        imageQuality: photoQuality,
+      );
       files = one == null ? const [] : [one];
     } else {
-      files = await _images.pickMultiImage(limit: limit);
+      files = await _images.pickMultiImage(
+        limit: limit,
+        maxWidth: photoMaxDimension,
+        maxHeight: photoMaxDimension,
+        imageQuality: photoQuality,
+      );
     }
     return Future.wait(files.map(PickedFileData.fromXFile));
   }

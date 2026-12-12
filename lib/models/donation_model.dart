@@ -230,7 +230,7 @@ class DonationModel {
   final String cancellationReason;
 
   /// Donation photographs (SRS FR-13). Each was validated when attached:
-  /// JPEG or PNG content, at most 5 MB, at most 5 per donation (decision
+  /// JPEG or PNG content, at most 180 KB after compression, at most 5 per donation (decision
   /// DEC-19). Prototype: the files stay on the device; Firebase Storage
   /// replaces this later. Seeded listings have none.
   final List<LocalAttachment> photos;
