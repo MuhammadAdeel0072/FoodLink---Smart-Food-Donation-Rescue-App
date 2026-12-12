@@ -383,7 +383,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                   ],
                                 ),
                               ),
-                              const SizedBox(height: DonorSpace.lg),
+                              const SizedBox(height: DonorSpace.md),
                             ],
                             if (signup) ...[
                               TextFormField(
@@ -410,7 +410,6 @@ class _AuthScreenState extends State<AuthScreen> {
                                   // Reserved helper line: an error
                                   // appearing/clearing never shifts
                                   // the fields below it.
-                                  helperText: ' ',
                                   errorMaxLines: 2,
                                 ),
                                 validator: (value) =>
@@ -421,7 +420,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                           : 'full name',
                                     ),
                               ),
-                              const SizedBox(height: DonorSpace.lg),
+                              const SizedBox(height: DonorSpace.md),
                               TextFormField(
                                 key: const ValueKey('signup-phone-field'),
                                 controller: _phoneController,
@@ -446,14 +445,13 @@ class _AuthScreenState extends State<AuthScreen> {
                                       : 'Phone (optional)',
                                   hintText: 'e.g. 0300-1234567',
                                   prefixIcon: const Icon(Icons.phone_outlined),
-                                  helperText: ' ',
                                   errorMaxLines: 2,
                                 ),
                                 validator: _isNgoSignup
                                     ? Validators.validatePhoneNumber
                                     : Validators.validateOptionalPhone,
                               ),
-                              const SizedBox(height: DonorSpace.lg),
+                              const SizedBox(height: DonorSpace.md),
                               if (widget.role == 'Donor') ...[
                                 const _Label(AccountStrings.donorTypeLabel),
                                 DonorTypeSelector(
@@ -467,7 +465,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                   onOtherChanged: () =>
                                       _donorTypeTouched = true,
                                 ),
-                                const SizedBox(height: DonorSpace.lg),
+                                const SizedBox(height: DonorSpace.md),
                               ],
                             ],
                             TextFormField(
@@ -487,12 +485,11 @@ class _AuthScreenState extends State<AuthScreen> {
                               decoration: const InputDecoration(
                                 labelText: 'Email',
                                 prefixIcon: Icon(Icons.email_outlined),
-                                helperText: ' ',
                                 errorMaxLines: 2,
                               ),
                               validator: Validators.validateEmail,
                             ),
-                            const SizedBox(height: DonorSpace.lg),
+                            const SizedBox(height: DonorSpace.md),
                             TextFormField(
                               key: const ValueKey('auth-password-field'),
                               controller: _passwordController,
@@ -530,7 +527,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                 helperText: signup
                                     ? 'At least $_minPassword characters, '
                                           'with a letter and a number.'
-                                    : ' ',
+                                    : null,
                                 errorMaxLines: 2,
                                 prefixIcon: const Icon(Icons.lock_outline),
                                 suffixIcon: _passwordToggle(
@@ -554,7 +551,7 @@ class _AuthScreenState extends State<AuthScreen> {
                               },
                             ),
                             if (signup) ...[
-                              const SizedBox(height: DonorSpace.lg),
+                              const SizedBox(height: DonorSpace.md),
                               TextFormField(
                                 key: const ValueKey('signup-confirm-field'),
                                 controller: _confirmPasswordController,
@@ -589,7 +586,6 @@ class _AuthScreenState extends State<AuthScreen> {
                                 decoration: InputDecoration(
                                   labelText: 'Confirm password',
                                   prefixIcon: const Icon(Icons.lock_outline),
-                                  helperText: ' ',
                                   errorMaxLines: 2,
                                   suffixIcon: _passwordToggle(
                                     _showConfirm,
@@ -654,7 +650,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: DonorSpace.lg),
+                      const SizedBox(height: DonorSpace.md),
                       if (signup)
                         AuthBottomLink(
                           prompt: 'Already have an account?',
@@ -683,7 +679,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                           ),
                         ),
-                      const SizedBox(height: DonorSpace.lg),
+                      const SizedBox(height: DonorSpace.md),
                       const Text(
                         AccountStrings.authNote,
                         textAlign: TextAlign.center,

@@ -93,7 +93,7 @@ void main() {
       expect(find.text('Please enter a valid email address.'), findsNothing);
     });
 
-    testWidgets('error space is reserved so errors do not shift layout', (
+    testWidgets('compact layout: no reserved blank helper line under fields', (
       tester,
     ) async {
       final state = testState();
@@ -102,8 +102,8 @@ void main() {
         final textField = tester.widget<TextField>(
           find.descendant(of: field(key), matching: find.byType(TextField)),
         );
-        // A reserved helper line occupies the error line's space.
-        expect(textField.decoration?.helperText, ' ', reason: key);
+        // No blank helper line: fields stay compact like the older UI.
+        expect(textField.decoration?.helperText, isNot(' '), reason: key); // compact layout: no reserved blank helper line
         expect(textField.decoration?.errorMaxLines, 2, reason: key);
       }
     });
