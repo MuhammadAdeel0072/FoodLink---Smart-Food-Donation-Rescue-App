@@ -208,7 +208,7 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Align(
-                        alignment: Alignment.centerLeft,
+                        alignment: Alignment.center,
                         child: Container(
                           width: 52,
                           height: 52,
@@ -233,6 +233,7 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
                       Text(
                         AccountStrings.verifyEmailTitle,
                         style: theme.headlineMedium,
+                        textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 6),
                       Text(
@@ -240,6 +241,7 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
                         style: theme.bodyLarge?.copyWith(
                           color: DonorColors.muted,
                         ),
+                        textAlign: TextAlign.center,
                       ),
                       if (widget.email.isNotEmpty) ...[
                         const SizedBox(height: DonorSpace.lg),
