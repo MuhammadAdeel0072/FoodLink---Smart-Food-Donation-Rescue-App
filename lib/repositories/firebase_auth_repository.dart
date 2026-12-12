@@ -801,6 +801,18 @@ class FirebaseAuthRepository implements AuthRepository {
     // `reload()` refreshes the user in place; re-read it for the
     // current verification flag.
     final fresh = _auth.currentUser;
+    // Force-refresh the ID token too: Firestore rules read the
+    // token's `email_verified` claim, and `reload()` alone leaves
+    // the cached token (up to an hour old) claiming unverified —
+    // the gate would open on the fresh flag while every protected
+    // query is still denied (Admin dashboard load error).
+    if (fresh != null) {
+      try {
+        await fresh.getIdToken(true);
+      } on FirebaseAuthException catch (e) {
+        throw _mapVerificationError(e);
+      }
+    }
     if (fresh == null) return null;
     // Re-read the profile document as well, so a role written
     // since sign-in (owner provisioning for an Admin) or an admin

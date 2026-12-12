@@ -967,6 +967,9 @@ void main() {
       final updated = await repo.refreshCurrentUser();
       expect(updated?.emailVerified, isTrue);
       expect(repo.currentUser?.emailVerified, isTrue);
+      // The ID token must be force-refreshed so Firestore rules
+      // see email_verified=true, not the stale cached claim.
+      expect(authFake.idTokenRequests, contains(true));
     });
 
     test('login syncs the verified flag from Firebase', () async {
