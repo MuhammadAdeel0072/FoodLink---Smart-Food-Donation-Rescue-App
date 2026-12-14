@@ -1,7 +1,5 @@
----
 name: foodlink-ui-ux
 description: Preserve and extend the FoodLink "Warm Rescue" design consistently across the Donor, NGO and Admin screens. Use whenever creating or modifying any screen, widget, navigation, colours, spacing, copy, empty, error or loading states, or when reviewing UI changes.
----
 
 # FoodLink UI/UX
 
